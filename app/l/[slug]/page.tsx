@@ -8,6 +8,7 @@ import {
   Community,
   CommunityEvent,
   CommunityLink,
+  CommunityMembership,
   Contribution,
   Dispute,
   ExpertProfile,
@@ -16,6 +17,7 @@ import {
   NeedSignalRequest,
   Offer,
   OutcomeRecord,
+  PlanEntitlements,
   PlanTask,
   Poll,
   User
@@ -69,6 +71,8 @@ export default function ActionLinkPage() {
   const [expertProfiles, setExpertProfiles] = useState<ExpertProfile[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [memberships, setMemberships] = useState<CommunityMembership[]>([]);
+  const [entitlements, setEntitlements] = useState<PlanEntitlements | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -120,7 +124,7 @@ export default function ActionLinkPage() {
         }
 
         const commId = resolvedAccess.community.id;
-        const res = await fetch('/api/data?communityId=all', {
+        const res = await fetch(`/api/data?communityId=${encodeURIComponent(commId)}`, {
           credentials: 'include',
           cache: 'no-store'
         });
@@ -133,6 +137,8 @@ export default function ActionLinkPage() {
         const d = json.data;
         setAuthUser(d.authUser || null);
         setUsers(d.users || []);
+        setMemberships(d.memberships || []);
+        setEntitlements(d.entitlements || null);
         setCommunities(d.communities || []);
         setRequests((d.requests || []).filter((r: NeedSignalRequest) => r.communityId === commId));
         setOffers((d.offers || []).filter((o: Offer) => o.communityId === commId));
@@ -351,10 +357,29 @@ export default function ActionLinkPage() {
         )}
 
         {/* Main Card */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 sm:p-7 shadow-2xl space-y-5">
+        <div
+          className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 sm:p-7 shadow-2xl space-y-5"
+          style={
+            entitlements?.customBranding && community.branding?.accentColor
+              ? { borderColor: `${community.branding.accentColor}66` }
+              : undefined
+          }
+        >
+          {entitlements?.customBranding && community.branding?.customHeaderText && (
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-300">
+              {community.branding.customHeaderText}
+            </div>
+          )}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400 shrink-0">
+              <div
+                className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400 shrink-0"
+                style={
+                  entitlements?.customBranding && community.branding?.accentColor
+                    ? { backgroundColor: `${community.branding.accentColor}26`, color: community.branding.accentColor }
+                    : undefined
+                }
+              >
                 <ShieldCheck className="h-5 w-5" />
               </div>
               <div>
@@ -407,6 +432,7 @@ export default function ActionLinkPage() {
             link={link}
             community={community}
             communities={communities}
+            memberships={memberships}
             authUser={authUser}
             users={users}
             requests={requests}
@@ -436,14 +462,16 @@ export default function ActionLinkPage() {
         </div>
       </div>
 
-      <footer className="text-center py-5">
-        <Link href="/" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-indigo-400 font-mono">
-          <ShieldCheck className="h-4 w-4 text-indigo-400" />
-          <span>
-            Powered by <span className="font-bold text-slate-300">Community OS</span>
-          </span>
-        </Link>
-      </footer>
+      {!(entitlements?.showPoweredByBadge === false && community.branding?.hidePoweredByBadge) && (
+        <footer className="text-center py-5">
+          <Link href="/" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-indigo-400 font-mono">
+            <ShieldCheck className="h-4 w-4 text-indigo-400" />
+            <span>
+              Powered by <span className="font-bold text-slate-300">Community OS</span>
+            </span>
+          </Link>
+        </footer>
+      )}
     </div>
   );
 }

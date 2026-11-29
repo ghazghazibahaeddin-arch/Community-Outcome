@@ -3,9 +3,18 @@ import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDatabase, saveDatabase } from '@/lib/db/store';
-import { deleteSessionFromSupabase, deleteUserSessionsFromSupabase, isSupabaseConfigured } from '@/lib/db/supabase';
+import {
+  deleteSessionFromSupabase,
+  deleteUserSessionsFromSupabase,
+  deleteUserFromSupabase,
+  isSupabaseConfigured
+} from '@/lib/db/supabase';
 import { AuthAccount, AuthSession, User, UserRole, DevEmail } from '@/lib/types';
 import { getCloudflareExecutionContext, getRuntimeEnv, CloudflareEnv } from '../env';
+
+export function hashResetToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
 
 export const SESSION_COOKIE_NAME = 'community_os_session';
 export const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -339,23 +348,30 @@ export function destroyAllUserSessions(userId: string, explicitEnv?: CloudflareE
 }
 
 /**
- * Create a cryptographically secure, single-use, time-limited password reset token
+ * Create a cryptographically secure, single-use, time-limited password reset token.
+ * Stores only SHA-256 digest at rest and dispatches via Resend HTTP API when configured.
  */
-export function requestPasswordReset(
+export async function requestPasswordReset(
   email: string,
   appUrl: string,
   explicitEnv?: CloudflareEnv
-): {
+): Promise<{
   success: boolean;
   message: string;
   devToken?: string;
   devResetUrl?: string;
-  deliveredVia: 'dev_mock' | 'smtp';
-} {
+  deliveredVia: 'dev_mock' | 'resend';
+}> {
   const db = getDatabase();
   const normalizedEmail = email.trim().toLowerCase();
   if (!db.authAccounts) db.authAccounts = [];
   if (!db.devEmails) db.devEmails = [];
+
+  const env = getRuntimeEnv(explicitEnv);
+  const isProd = env.NODE_ENV === 'production';
+  const resendApiKey = env.RESEND_API_KEY?.trim();
+  const emailFrom =
+    env.EMAIL_FROM?.trim() || 'Community OS <noreply@community-outcome.ghazghazibahaeddin.workers.dev>';
 
   const account = db.authAccounts.find((a) => a.email.toLowerCase() === normalizedEmail);
 
@@ -364,24 +380,53 @@ export function requestPasswordReset(
     return {
       success: true,
       message: 'If that email address is in our database, we have sent a password reset link to it.',
-      deliveredVia: 'dev_mock'
+      deliveredVia: resendApiKey ? 'resend' : 'dev_mock'
     };
   }
 
-  // Generate 256-bit secure reset token
+  // Generate 256-bit secure reset token and store only its SHA-256 digest
   const resetToken = crypto.randomBytes(32).toString('hex');
+  const resetTokenHash = hashResetToken(resetToken);
   const expiry = new Date(Date.now() + RESET_TOKEN_DURATION_MS).toISOString();
 
-  account.resetToken = resetToken;
+  account.resetToken = resetTokenHash;
   account.resetTokenExpiry = expiry;
   account.updatedAt = new Date().toISOString();
 
   const baseUrl = appUrl.replace(/\/$/, '');
   const resetUrl = `${baseUrl}/auth/reset-password?token=${resetToken}`;
+  const html = `<p>Hello,</p><p>You requested a password reset for your Community OS account. Click the link below to set a new password:</p><p><a href="${resetUrl}">Reset Password</a></p><p>This link expires in 1 hour.</p>`;
+  const text = `You requested a password reset for your Community OS account. Visit: ${resetUrl} (Expires in 1 hour)`;
 
-  const env = getRuntimeEnv(explicitEnv);
-  const isProd = env.NODE_ENV === 'production';
-  const hasRealSmtp = Boolean(env.SMTP_HOST && env.SMTP_USER);
+  let deliveredViaResend = false;
+  let deliveryError: string | undefined;
+
+  if (resendApiKey) {
+    try {
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from: emailFrom,
+          to: [normalizedEmail],
+          subject: 'Community OS — Password Reset Request',
+          html,
+          text
+        })
+      });
+      if (resendRes.ok) {
+        deliveredViaResend = true;
+      } else {
+        const errBody = await resendRes.text().catch(() => '');
+        deliveryError = `HTTP ${resendRes.status}: ${errBody.slice(0, 120)}`;
+      }
+    } catch (err: any) {
+      deliveryError = err?.message || 'Resend network error';
+    }
+  }
 
   // Only store reset secrets in inspectable devEmails outside production
   if (!isProd) {
@@ -389,10 +434,13 @@ export function requestPasswordReset(
       id: `eml_${Date.now()}`,
       to: normalizedEmail,
       subject: 'Community OS — Password Reset Request',
-      html: `<p>Hello,</p><p>You requested a password reset for your Community OS account. Click the link below to set a new password:</p><p><a href="${resetUrl}">Reset Password</a></p><p>This link expires in 1 hour.</p>`,
-      text: `You requested a password reset for your Community OS account. Visit: ${resetUrl} (Expires in 1 hour)`,
+      html,
+      text,
       resetUrl,
       resetToken,
+      deliveryProvider: deliveredViaResend ? 'resend' : 'dev_inbox',
+      deliveryStatus: deliveredViaResend ? 'sent' : deliveryError ? 'failed' : 'queued',
+      deliveryError,
       sentAt: new Date().toISOString()
     };
     db.devEmails.unshift(devEmail);
@@ -401,18 +449,18 @@ export function requestPasswordReset(
 
   return {
     success: true,
-    message: hasRealSmtp
+    message: deliveredViaResend
       ? 'Password reset instructions have been dispatched to your email address.'
       : isProd
       ? 'If that email address is registered, password reset instructions have been queued.'
       : 'Password reset link generated. (External email provider not configured; viewable via development email inspector).',
     ...(isProd ? {} : { devToken: resetToken, devResetUrl: resetUrl }),
-    deliveredVia: hasRealSmtp ? 'smtp' : 'dev_mock'
+    deliveredVia: deliveredViaResend ? 'resend' : 'dev_mock'
   };
 }
 
 /**
- * Verify token and set new password
+ * Verify token (via SHA-256 hash) and set new password
  */
 export function resetPassword(
   token: string,
@@ -431,8 +479,9 @@ export function resetPassword(
   if (!db.authAccounts) return { success: false, error: 'Account database unavailable' };
 
   const now = new Date().toISOString();
+  const tokenDigest = hashResetToken(token);
   const account = db.authAccounts.find(
-    (a) => a.resetToken === token.trim() && a.resetTokenExpiry && a.resetTokenExpiry > now
+    (a) => a.resetToken === tokenDigest && a.resetTokenExpiry && a.resetTokenExpiry > now
   );
 
   if (!account) {
@@ -587,6 +636,11 @@ export function deleteUserAccount(
   }
 
   db.users.splice(userIndex, 1);
+  if (isSupabaseConfigured(explicitEnv)) {
+    const p = deleteUserFromSupabase(userId, explicitEnv).catch(() => {});
+    const cfCtx = getCloudflareExecutionContext();
+    if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+  }
   if (!db.auditLogs) db.auditLogs = [];
   db.auditLogs.unshift({
     id: `aud_del_${Date.now()}`,

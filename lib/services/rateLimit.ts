@@ -61,3 +61,39 @@ export function checkRateLimit(params: {
     retryAfterSeconds: 0
   };
 }
+
+export async function checkRateLimitAsync(
+  params: {
+    key: string;
+    limit: number;
+    windowMs: number;
+  },
+  explicitEnv?: any
+): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
+  try {
+    const { getSupabaseClient, isSupabaseConfigured } = await import('@/lib/db/supabase');
+    if (isSupabaseConfigured(explicitEnv)) {
+      const client = getSupabaseClient(explicitEnv);
+      if (client) {
+        const { data, error } = await client.rpc('check_rate_limit_atomic', {
+          p_bucket_key: params.key,
+          p_limit: params.limit,
+          p_window_ms: params.windowMs
+        });
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const row = data[0];
+          const resetMs = row.reset_at ? new Date(row.reset_at).getTime() - Date.now() : params.windowMs;
+          const retryAfterSeconds = row.allowed ? 0 : Math.max(1, Math.ceil(resetMs / 1000));
+          return {
+            allowed: Boolean(row.allowed),
+            remaining: Number(row.remaining || 0),
+            retryAfterSeconds
+          };
+        }
+      }
+    }
+  } catch {
+    // Fallback cleanly to sliding-window memory limiter
+  }
+  return checkRateLimit(params);
+}

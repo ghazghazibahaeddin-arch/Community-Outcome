@@ -27,6 +27,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
   onRefresh
 }) => {
   const t = translations[lang];
+  const isAr = lang === 'ar';
 
   const [activeTab, setActiveTab] = useState<'tasks' | 'handoffs' | 'intents'>('tasks');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id || null);
@@ -230,7 +231,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
       {feedback && (
         <div
           className={`rounded-xl border p-3 text-xs flex items-center justify-between gap-2 ${
@@ -247,14 +248,14 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       )}
       {/* Subnav: Tasks vs MoveSure Handoffs vs IntentReady */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-4 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
           <button
             onClick={() => setActiveTab('tasks')}
             className={`pb-2 transition-colors ${
               activeTab === 'tasks' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            QuestLoop Tasks ({tasks.length})
+            {isAr ? `مهام QuestLoop (${tasks.length})` : `QuestLoop Tasks (${tasks.length})`}
           </button>
           <button
             onClick={() => setActiveTab('handoffs')}
@@ -262,7 +263,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
               activeTab === 'handoffs' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            MoveSure Handoffs ({handoffs.length})
+            {isAr ? `تسليم المهام MoveSure (${handoffs.length})` : `MoveSure Handoffs (${handoffs.length})`}
           </button>
           <button
             onClick={() => setActiveTab('intents')}
@@ -270,7 +271,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
               activeTab === 'intents' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            IntentReady ({intents.length})
+            {isAr ? `الاستعداد والمبادرات (${intents.length})` : `IntentReady (${intents.length})`}
           </button>
         </div>
       </div>
@@ -311,7 +312,11 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                             : 'bg-slate-800 text-slate-400'
                         }`}
                       >
-                        {task.status.replace('_', ' ')}
+                        {task.status === 'completed'
+                          ? isAr ? 'مكتملة' : 'completed'
+                          : task.status === 'in_progress'
+                          ? isAr ? 'قيد التنفيذ' : 'in progress'
+                          : isAr ? 'مفتوحة' : task.status.replace('_', ' ')}
                       </span>
                     </div>
 
@@ -320,9 +325,12 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                     </p>
 
                     <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800/60">
-                      <span>Assignee: {task.assigneeId || 'Unassigned'}</span>
+                      <span>
+                        {isAr ? 'المكلف:' : 'Assignee:'}{' '}
+                        {task.assigneeId || (isAr ? 'غير معين' : 'Unassigned')}
+                      </span>
                       <span className="font-mono text-indigo-400">
-                        {completedCount}/{task.checklist.length} Milestones
+                        {completedCount}/{task.checklist.length} {isAr ? 'مراحل' : 'Milestones'}
                       </span>
                     </div>
                   </div>
@@ -356,11 +364,15 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
 
                   <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-800/40 p-3 rounded-lg border border-slate-800">
                     <div>
-                      <span className="font-semibold text-slate-300 block mb-0.5">Expected Output:</span>
+                      <span className="font-semibold text-slate-300 block mb-0.5">
+                        {isAr ? 'المخرج المتوقع:' : 'Expected Output:'}
+                      </span>
                       <span className="text-slate-400">{selectedTask.expectedOutput}</span>
                     </div>
                     <div>
-                      <span className="font-semibold text-slate-300 block mb-0.5">Acceptance Criteria:</span>
+                      <span className="font-semibold text-slate-300 block mb-0.5">
+                        {isAr ? 'معايير القبول:' : 'Acceptance Criteria:'}
+                      </span>
                       <span className="text-slate-400">{selectedTask.acceptanceCriteria}</span>
                     </div>
                   </div>
@@ -369,7 +381,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                 {/* Milestones Checklist */}
                 <div>
                   <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-3">
-                    Milestone Execution Checklist
+                    {isAr ? 'قائمة مراحل التنفيذ' : 'Milestone Execution Checklist'}
                   </h4>
                   <div className="space-y-2">
                     {selectedTask.checklist.map((item) => {
@@ -402,7 +414,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                     className="flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
-                    <span>Initiate MoveSure Handoff</span>
+                    <span>{isAr ? 'بدء تسليم المهمة (MoveSure)' : 'Initiate MoveSure Handoff'}</span>
                   </button>
 
                   {selectedTask.status !== 'completed' && (
@@ -411,7 +423,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                       className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
                     >
                       <UploadCloud className="h-3.5 w-3.5" />
-                      <span>Submit Deliverable with Evidence</span>
+                      <span>{isAr ? 'تسليم المخرج مع الدليل' : 'Submit Deliverable with Evidence'}</span>
                     </button>
                   )}
                 </div>
@@ -421,11 +433,11 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                   <form onSubmit={handleSubmitEvidence} className="rounded-lg border border-indigo-700/60 bg-indigo-950/20 p-4 space-y-3">
                     <h5 className="text-xs font-bold text-white flex items-center gap-1.5">
                       <Shield className="h-3.5 w-3.5 text-indigo-400" />
-                      <span>Submit Verifiable Evidence (SourceTrail)</span>
+                      <span>{isAr ? 'رفع دليل الإنجاز الموثق' : 'Submit Verifiable Evidence (SourceTrail)'}</span>
                     </h5>
                     <div>
                       <label className="text-[11px] text-slate-300 block mb-1">
-                        Verifiable Evidence URL (PR, Document, or Audit Report)
+                        {isAr ? 'رابط الدليل الموثق (PR أو مستند أو تقرير)' : 'Verifiable Evidence URL (PR, Document, or Audit Report)'}
                       </label>
                       <input
                         type="url"
@@ -438,13 +450,13 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                     </div>
                     <div>
                       <label className="text-[11px] text-slate-300 block mb-1">
-                        Completion Notes
+                        {isAr ? 'ملاحظات الإنجاز' : 'Completion Notes'}
                       </label>
                       <textarea
                         rows={2}
                         value={evidenceDesc}
                         onChange={(e) => setEvidenceDesc(e.target.value)}
-                        placeholder="Detail the work done against acceptance criteria..."
+                        placeholder={isAr ? 'اشرح ما تم إنجازه وفق معايير القبول...' : 'Detail the work done against acceptance criteria...'}
                         className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white"
                       />
                     </div>
@@ -460,7 +472,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                         type="submit"
                         className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                       >
-                        Submit to Contribution Ledger
+                        {isAr ? 'إرسال إلى سجل المساهمات' : 'Submit to Contribution Ledger'}
                       </button>
                     </div>
                   </form>
@@ -470,11 +482,11 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                 {isCreatingHandoff && (
                   <form onSubmit={handleCreateHandoff} className="rounded-lg border border-slate-700 bg-slate-800/60 p-4 space-y-3">
                     <h5 className="text-xs font-bold text-white">
-                      MoveSure — Structured Task Ownership Transfer
+                      {isAr ? 'MoveSure — نقل منظم لمسؤولية المهمة' : 'MoveSure — Structured Task Ownership Transfer'}
                     </h5>
                     <div>
                       <label className="text-[11px] text-slate-300 block mb-1">
-                        Transfer Responsibility To
+                        {isAr ? 'نقل المسؤولية إلى' : 'Transfer Responsibility To'}
                       </label>
                       <select
                         value={handoffNextOwner}
@@ -490,14 +502,14 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                     </div>
                     <div>
                       <label className="text-[11px] text-slate-300 block mb-1">
-                        Context & Handoff Notes
+                        {isAr ? 'السياق وملاحظات التسليم' : 'Context & Handoff Notes'}
                       </label>
                       <textarea
                         required
                         rows={2}
                         value={handoffNotes}
                         onChange={(e) => setHandoffNotes(e.target.value)}
-                        placeholder="Explain context, progress so far, and next steps..."
+                        placeholder={isAr ? 'اشرح السياق، التقدم الحالي، والخطوات التالية...' : 'Explain context, progress so far, and next steps...'}
                         className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white"
                       />
                     </div>
@@ -513,7 +525,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                         type="submit"
                         className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                       >
-                        Dispatch Handoff Request
+                        {isAr ? 'إرسال طلب التسليم' : 'Dispatch Handoff Request'}
                       </button>
                     </div>
                   </form>
@@ -521,7 +533,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
               </div>
             ) : (
               <div className="rounded-xl border border-slate-800 bg-slate-900/20 p-12 text-center text-xs text-slate-400">
-                Select a task to review deliverables and milestones.
+                {isAr ? 'اختر مهمة لمراجعة المخرجات والمراحل.' : 'Select a task to review deliverables and milestones.'}
               </div>
             )}
           </div>
@@ -532,11 +544,13 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       {activeTab === 'handoffs' && (
         <div className="space-y-3">
           <p className="text-xs text-slate-400">
-            MoveSure prevents lost context when tasks change hands between contributors.
+            {isAr
+              ? 'يمنع نظام MoveSure فقدان السياق عند انتقال المهام بين المساهمين.'
+              : 'MoveSure prevents lost context when tasks change hands between contributors.'}
           </p>
           {handoffs.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/20 p-8 text-center text-xs text-slate-400">
-              No task handoffs recorded.
+              {isAr ? 'لا توجد عمليات تسليم مهام مسجلة.' : 'No task handoffs recorded.'}
             </div>
           ) : (
             handoffs.map((h) => {
@@ -555,21 +569,21 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                         h.accepted ? 'bg-emerald-950 text-emerald-300' : 'bg-amber-950 text-amber-300'
                       }`}
                     >
-                      {h.accepted ? 'Accepted' : 'Pending Signoff'}
+                      {h.accepted ? (isAr ? 'مقبول' : 'Accepted') : (isAr ? 'بانتظار الاعتماد' : 'Pending Signoff')}
                     </span>
                   </div>
                   <p className="mt-2 text-xs text-slate-300 leading-relaxed">
                     {h.contextNotes}
                   </p>
                   <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Task: {h.taskId}</span>
+                    <span>{isAr ? 'المهمة:' : 'Task:'} {h.taskId}</span>
                     {!h.accepted && (
                       <button
                         onClick={() => handleAcceptHandoff(h.id)}
                         className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold"
                       >
                         <UserCheck className="h-3 w-3" />
-                        <span>Accept Handoff</span>
+                        <span>{isAr ? 'قبول التسليم' : 'Accept Handoff'}</span>
                       </button>
                     )}
                   </div>
@@ -583,46 +597,52 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       {/* Tab 3: IntentReady */}
       {activeTab === 'intents' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-slate-400">
-              IntentReady captures intentions to volunteer, attend, or help, turning sentiment into accountability.
+              {isAr
+                ? 'يوثّق IntentReady نوايا التطوع والحضور والمساعدة ليحول التفاعل إلى التزام فعلي.'
+                : 'IntentReady captures intentions to volunteer, attend, or help, turning sentiment into accountability.'}
             </p>
             <button
               onClick={() => setIsDeclaringIntent(true)}
               className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Declare Intent</span>
+              <span>{isAr ? 'إعلان نية مشاركة' : 'Declare Intent'}</span>
             </button>
           </div>
 
           {isDeclaringIntent && (
             <form onSubmit={handleDeclareIntent} className="rounded-xl border border-slate-700 bg-slate-800/60 p-4 space-y-3">
               <h5 className="text-xs font-bold text-white">
-                Declare Meaningful Intent to Action
+                {isAr ? 'تحويل النية إلى التزام عملي واضح' : 'Declare Meaningful Intent to Action'}
               </h5>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Intent Type</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isAr ? 'نوع المبادرة' : 'Intent Type'}
+                  </label>
                   <select
                     value={intentType}
                     onChange={(e) => setIntentType(e.target.value as any)}
-                    className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white capitalize"
+                    className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="volunteer">Volunteer for Initiative</option>
-                    <option value="attend_event">Attend Event</option>
-                    <option value="help_request">Help with Request</option>
-                    <option value="join_challenge">Join QuestLoop Challenge</option>
+                    <option value="volunteer">{isAr ? 'التطوع في مبادرة' : 'Volunteer for Initiative'}</option>
+                    <option value="attend_event">{isAr ? 'حضور فعالية' : 'Attend Event'}</option>
+                    <option value="help_request">{isAr ? 'المساعدة في طلب' : 'Help with Request'}</option>
+                    <option value="join_challenge">{isAr ? 'الانضمام لتحدي QuestLoop' : 'Join QuestLoop Challenge'}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Target Name</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isAr ? 'اسم المبادرة / الهدف' : 'Target Name'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={intentTitle}
                     onChange={(e) => setIntentTitle(e.target.value)}
-                    placeholder="e.g. Arabic Documentation Audit"
+                    placeholder={isAr ? 'مثال: مراجعة التوثيق العربي' : 'e.g. Arabic Documentation Audit'}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
@@ -639,7 +659,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                   type="submit"
                   className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                 >
-                  Confirm Intent
+                  {isAr ? 'تأكيد النية' : 'Confirm Intent'}
                 </button>
               </div>
             </form>
@@ -656,7 +676,8 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                   {item.targetTitle}
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Declared by {item.memberId} on {new Date(item.createdAt).toLocaleDateString()}
+                  {isAr ? 'أُعلن بواسطة' : 'Declared by'} {item.memberId} {isAr ? 'في' : 'on'}{' '}
+                  {new Date(item.createdAt).toLocaleDateString()}
                 </p>
               </div>
             ))}

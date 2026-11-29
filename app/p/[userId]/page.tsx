@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { User, Contribution, OutcomeRecord, Language } from '@/lib/types';
+import { User, Contribution, OutcomeRecord, Language, PlanEntitlements, Community } from '@/lib/types';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import {
   ShieldCheck,
@@ -27,6 +27,9 @@ export default function PublicPassportPage() {
   const [user, setUser] = useState<User | null>(null);
   const [contributions, setContributions] = useState<Contribution[]>([]);
   const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([]);
+  const [isRestricted, setIsRestricted] = useState(false);
+  const [entitlements, setEntitlements] = useState<PlanEntitlements | null>(null);
+  const [branding, setBranding] = useState<Community['branding'] | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
@@ -37,21 +40,20 @@ export default function PublicPassportPage() {
 
     const fetchProfile = async () => {
       try {
-        const res = await fetch('/api/data?communityId=all', { credentials: 'include', cache: 'no-store' });
+        const res = await fetch(`/api/data?publicPassportUserId=${encodeURIComponent(userId)}`, {
+          credentials: 'include',
+          cache: 'no-store'
+        });
         const json = (await res.json()) as any;
         if (json.success && json.data) {
           setViewer(json.data.authUser || null);
-          const found = (json.data.users || []).find((u: User) => u.id === userId);
-          if (found) {
-            setUser(found);
-            const userContributions = (json.data.contributions || []).filter(
-              (c: Contribution) => c.memberId === userId && c.reviewStatus === 'verified'
-            );
-            const userOutcomes = (json.data.outcomes || []).filter(
-              (o: OutcomeRecord) => o.shareable !== false && (o.participatingMemberIds || []).includes(userId)
-            );
-            setContributions(userContributions);
-            setOutcomes(userOutcomes);
+          setIsRestricted(Boolean(json.data.restricted));
+          setEntitlements(json.data.entitlements || null);
+          setBranding(json.data.branding || null);
+          if (json.data.user) {
+            setUser(json.data.user);
+            setContributions(json.data.contributions || []);
+            setOutcomes(json.data.outcomes || []);
           }
         }
       } catch (err) {
@@ -82,6 +84,29 @@ export default function PublicPassportPage() {
         <div className="text-xs font-mono text-slate-400 flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-indigo-500 animate-ping" />
           <span>{isRtl ? 'جاري التحقق من جواز السفر...' : 'Verifying Public Member Passport...'}</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (isRestricted) {
+    return (
+      <div dir={isRtl ? 'rtl' : 'ltr'} className="min-h-screen bg-[#090d16] text-white flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center space-y-4">
+          <Lock className="mx-auto h-10 w-10 text-amber-400" />
+          <h2 className="text-lg font-bold">{isRtl ? 'جواز سفر خاص' : 'Private Member Passport'}</h2>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            {isRtl
+              ? 'وفقاً لإعدادات الخصوصية، قام مالك هذا الجواز بتقييد العرض العام أو الاكتشاف.'
+              : 'In compliance with member privacy preferences, public discovery for this passport has been disabled by its owner.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push('/')}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+          >
+            {isRtl ? 'العودة للمنصة' : 'Return to Public Hub'}
+          </button>
         </div>
       </div>
     );
@@ -333,14 +358,16 @@ export default function PublicPassportPage() {
         )}
       </main>
 
-      <footer className="border-t border-slate-800/80 bg-slate-950 py-6 text-center space-y-2">
-        <Link href="/" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-indigo-400 transition-colors font-mono">
-          <ShieldCheck className="h-4 w-4 text-indigo-400" />
-          <span>
-            Powered by <span className="font-bold text-white">Community OS</span>
-          </span>
-        </Link>
-      </footer>
+      {!(entitlements?.showPoweredByBadge === false && branding?.hidePoweredByBadge) && (
+        <footer className="border-t border-slate-800/80 bg-slate-950 py-6 text-center space-y-2">
+          <Link href="/" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-indigo-400 transition-colors font-mono">
+            <ShieldCheck className="h-4 w-4 text-indigo-400" />
+            <span>
+              Powered by <span className="font-bold text-white">Community OS</span>
+            </span>
+          </Link>
+        </footer>
+      )}
     </div>
   );
 }

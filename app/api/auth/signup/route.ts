@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { registerUser, createSession, setSessionCookie } from '@/lib/services/auth';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { getRuntimeEnv } from '@/lib/env';
-import { checkRateLimit, getClientIp } from '@/lib/services/rateLimit';
+import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
     const clientIp = getClientIp(req);
-    const rl = checkRateLimit({ key: `auth_signup:${clientIp}`, limit: 15, windowMs: 60_000 });
+    const rl = await checkRateLimitAsync({ key: `auth_signup:${clientIp}`, limit: 15, windowMs: 60_000 }, env);
     if (!rl.allowed) {
       return NextResponse.json(
         { success: false, error: 'Too many registration attempts. Please try again later.' },
@@ -17,8 +18,11 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env);
-    const body = (await req.json()) as { email?: string; password?: string; name?: string; bio?: string };
-    const { email, password, name, bio } = body;
+    const parsedBody = await safeParseJsonBody<{ email?: string; password?: string; name?: string; bio?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { email, password, name, bio } = parsedBody.data;
 
     if (!email || !password || !name) {
       return NextResponse.json(
@@ -37,8 +41,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     // Auto-create session on successful registration
     const userAgent = req.headers.get('user-agent') || undefined;
-    const ip = req.headers.get('x-forwarded-for') || undefined;
-    const session = createSession(regResult.user.id, userAgent, ip);
+    const session = createSession(regResult.user.id, userAgent, clientIp);
     await persistDatabaseNow(env);
 
     const res = NextResponse.json(

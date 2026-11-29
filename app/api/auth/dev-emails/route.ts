@@ -5,17 +5,14 @@ import { getRuntimeEnv } from '@/lib/env';
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   if (env.NODE_ENV === 'production') {
-    return NextResponse.json(
-      { success: false, error: 'Development email inspector is disabled in production.' },
-      { status: 403 }
-    );
+    return NextResponse.json({ success: false, error: 'Not found' }, { status: 404 });
   }
   try {
     const db = getDatabase();
     const emails = db.devEmails || [];
     return NextResponse.json({
       success: true,
-      hasExternalSmtp: Boolean(env.SMTP_HOST && env.SMTP_USER),
+      hasExternalSmtp: Boolean(env.RESEND_API_KEY),
       emails: emails.slice(0, 10)
     });
   } catch (err: unknown) {

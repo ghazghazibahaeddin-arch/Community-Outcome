@@ -1,4 +1,4 @@
-// Community OS — Supabase PostgreSQL Client & Multi-Tenant Adapter
+// Community OS — Authoritative Supabase PostgreSQL Client & Multi-Tenant Adapter
 // Server-side only: never expose service role key to browser
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -10,22 +10,27 @@ let supabaseCacheKey: string | null = null;
 export function isSupabaseConfigured(explicitEnv?: CloudflareEnv): boolean {
   const env = getRuntimeEnv(explicitEnv);
   const url = env.SUPABASE_URL;
-  const key =
-    env.SUPABASE_SECRET_KEY ||
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    env.SUPABASE_PUBLISHABLE_KEY ||
-    env.SUPABASE_ANON_KEY;
+  const isProd = env.NODE_ENV === 'production';
+  const key = isProd
+    ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY
+    : env.SUPABASE_SECRET_KEY ||
+      env.SUPABASE_SERVICE_ROLE_KEY ||
+      env.SUPABASE_PUBLISHABLE_KEY ||
+      env.SUPABASE_ANON_KEY;
   return Boolean(url && url.trim().length > 0 && key && key.trim().length > 0 && !url.includes('your-project'));
 }
 
 export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient | null {
   const env = getRuntimeEnv(explicitEnv);
   const url = env.SUPABASE_URL?.trim();
+  const isProd = env.NODE_ENV === 'production';
   const key = (
-    env.SUPABASE_SECRET_KEY ||
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    env.SUPABASE_PUBLISHABLE_KEY ||
-    env.SUPABASE_ANON_KEY
+    isProd
+      ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY
+      : env.SUPABASE_SECRET_KEY ||
+        env.SUPABASE_SERVICE_ROLE_KEY ||
+        env.SUPABASE_PUBLISHABLE_KEY ||
+        env.SUPABASE_ANON_KEY
   )?.trim();
 
   if (!url || !key || url.includes('your-project')) {
@@ -72,305 +77,1118 @@ export async function deleteUserSessionsFromSupabase(userId: string, explicitEnv
   }
 }
 
+export async function deleteMembershipFromSupabase(
+  communityId: string,
+  userId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !communityId || !userId) return;
+  try {
+    await client.from('memberships').delete().eq('community_id', communityId).eq('user_id', userId);
+  } catch (err: any) {
+    console.warn('[Supabase Membership Delete Warning]:', err?.message || err);
+  }
+}
+
+export async function deleteUserFromSupabase(userId: string, explicitEnv?: CloudflareEnv): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !userId) return;
+  try {
+    await client.from('auth_sessions').delete().eq('user_id', userId);
+    await client.from('auth_accounts').delete().eq('user_id', userId);
+    await client.from('memberships').delete().eq('user_id', userId);
+    await client.from('identity_challenges').delete().eq('user_id', userId);
+    await client.from('notifications').delete().eq('user_id', userId);
+    await client.from('users').delete().eq('id', userId);
+  } catch (err: any) {
+    console.warn('[Supabase User Delete Warning]:', err?.message || err);
+  }
+}
+
+export async function deleteWebhookFromSupabase(webhookId: string, explicitEnv?: CloudflareEnv): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !webhookId) return;
+  try {
+    await client.from('outbound_webhooks').delete().eq('id', webhookId);
+  } catch (err: any) {
+    console.warn('[Supabase Webhook Delete Warning]:', err?.message || err);
+  }
+}
+
+export async function recordBotWebhookDedupeInSupabase(
+  interactionId: string,
+  platform: 'discord' | 'telegram',
+  explicitEnv?: CloudflareEnv
+): Promise<boolean | null> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !interactionId) return null;
+  try {
+    const { error } = await client.from('bot_webhook_dedupe').insert({
+      interaction_id: interactionId,
+      platform,
+      received_at: new Date().toISOString()
+    });
+    if (!error) return true;
+    if (error.code === '23505' || String(error.message || '').toLowerCase().includes('duplicate')) {
+      return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function releaseBotWebhookDedupeInSupabase(
+  interactionId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !interactionId) return;
+  try {
+    await client.from('bot_webhook_dedupe').delete().eq('interaction_id', interactionId);
+  } catch (err: any) {
+    console.warn('[Supabase Bot Dedupe Release Warning]:', err?.message || err);
+  }
+}
+
+export async function deleteBotConversationStateFromSupabase(
+  stateId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !stateId) return;
+  try {
+    await client.from('bot_conversation_states').delete().eq('id', stateId);
+  } catch (err: any) {
+    console.warn('[Supabase Bot State Delete Warning]:', err?.message || err);
+  }
+}
+
+export async function claimTaskAtomicInSupabase(
+  taskId: string,
+  userId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<{ claimed: boolean; reason: string } | null> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) return null;
+  try {
+    const { data, error } = await client.rpc('claim_task_atomic', {
+      p_task_id: taskId,
+      p_user_id: userId
+    });
+    if (error || !Array.isArray(data) || data.length === 0) return null;
+    return { claimed: Boolean(data[0].claimed), reason: String(data[0].reason || '') };
+  } catch {
+    return null;
+  }
+}
+
+export async function redeemInviteAtomicInSupabase(
+  code: string,
+  explicitEnv?: CloudflareEnv
+): Promise<{ redeemed: boolean; reason: string } | null> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) return null;
+  try {
+    const { data, error } = await client.rpc('redeem_invite_atomic', { p_code: code });
+    if (error || !Array.isArray(data) || data.length === 0) return null;
+    return { redeemed: Boolean(data[0].redeemed), reason: String(data[0].reason || '') };
+  } catch {
+    return null;
+  }
+}
+
+export async function acceptOfferAtomicInSupabase(
+  offerId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<{ accepted: boolean; reason: string } | null> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) return null;
+  try {
+    const { data, error } = await client.rpc('accept_offer_atomic', { p_offer_id: offerId });
+    if (error || !Array.isArray(data) || data.length === 0) return null;
+    return { accepted: Boolean(data[0].accepted), reason: String(data[0].reason || '') };
+  } catch {
+    return null;
+  }
+}
+
+async function safeUpsert(
+  client: SupabaseClient,
+  table: string,
+  rows: Record<string, any>[],
+  onConflict = 'id',
+  syncErrors?: string[]
+): Promise<number> {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  try {
+    const { error } = await client.from(table).upsert(rows, { onConflict });
+    if (error) {
+      console.warn(`[Supabase Sync] ${table} upsert warning:`, error.message);
+      if (syncErrors) syncErrors.push(`${table}: ${error.message}`);
+      return 0;
+    }
+    return rows.length;
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    console.warn(`[Supabase Sync] ${table} exception:`, msg);
+    if (syncErrors) syncErrors.push(`${table}: ${msg}`);
+    return 0;
+  }
+}
+
 /**
- * Sync in-memory/JSON store with Supabase PostgreSQL
+ * Sync in-memory/JSON store cleanly and completely with Supabase PostgreSQL
  */
-export async function syncDatabaseToSupabase(dbData: any, explicitEnv?: CloudflareEnv): Promise<{ success: boolean; syncedCount: number; error?: string }> {
+export async function syncDatabaseToSupabase(
+  dbData: any,
+  explicitEnv?: CloudflareEnv
+): Promise<{ success: boolean; syncedCount: number; error?: string }> {
   const client = getSupabaseClient(explicitEnv);
   if (!client) {
     return { success: false, syncedCount: 0, error: 'Supabase credentials not configured' };
   }
 
   let count = 0;
+  const criticalErrors: string[] = [];
   try {
-    // 1. Sync Users
-    if (Array.isArray(dbData.users) && dbData.users.length > 0) {
-      const usersToUpsert = dbData.users.map((u: any) => ({
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        avatar: u.avatar || null,
-        bio: u.bio || null,
-        platform_role: u.platformRole || 'user',
-        created_at: u.createdAt || new Date().toISOString(),
-        identities: u.identities || {},
-        passport: u.passport || {},
-        privacy: u.privacy || {}
-      }));
-      const { error } = await client.from('users').upsert(usersToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Users upsert warning:', error.message);
-      else count += usersToUpsert.length;
+    const userIds = new Set((dbData.users || []).map((u: any) => u.id));
+    const commIds = new Set((dbData.communities || []).map((c: any) => c.id));
+    const requestIds = new Set((dbData.requests || []).map((r: any) => r.id));
+
+    // 1. Users
+    if (Array.isArray(dbData.users)) {
+      count += await safeUpsert(
+        client,
+        'users',
+        dbData.users.map((u: any) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          avatar: u.avatar || null,
+          bio: u.bio || null,
+          platform_role: u.platformRole || 'user',
+          created_at: u.createdAt || new Date().toISOString(),
+          identities: u.identities || {},
+          passport: u.passport || {},
+          privacy: u.privacy || {}
+        })),
+        'id',
+        criticalErrors
+      );
     }
 
-    // 1b. Sync Auth Accounts (only for existing userIds)
-    if (Array.isArray(dbData.authAccounts) && dbData.authAccounts.length > 0) {
-      const userIds = new Set((dbData.users || []).map((u: any) => u.id));
-      const accountsToUpsert = dbData.authAccounts
-        .filter((a: any) => userIds.has(a.id))
-        .map((a: any) => ({
+    // 1b. Auth Accounts
+    if (Array.isArray(dbData.authAccounts)) {
+      count += await safeUpsert(
+        client,
+        'auth_accounts',
+        dbData.authAccounts
+          .filter((a: any) => userIds.has(a.id))
+          .map((a: any) => ({
+            id: a.id,
+            user_id: a.id,
+            email: a.email,
+            password_hash: a.passwordHash || null,
+            salt: a.salt || null,
+            email_verified: Boolean(a.emailVerified),
+            password_reset_token: a.resetToken || null,
+            password_reset_expires_at: a.resetTokenExpiry || null,
+            created_at: a.createdAt || new Date().toISOString(),
+            updated_at: a.updatedAt || a.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    // 1c. Auth Sessions
+    if (Array.isArray(dbData.sessions)) {
+      count += await safeUpsert(
+        client,
+        'auth_sessions',
+        dbData.sessions
+          .filter((s: any) => s.token && userIds.has(s.userId))
+          .map((s: any) => ({
+            id: s.token,
+            user_id: s.userId,
+            token: s.token,
+            user_agent: s.userAgent || null,
+            ip: s.ip || null,
+            expires_at: s.expiresAt || new Date(Date.now() + 7 * 86400000).toISOString(),
+            created_at: s.createdAt || new Date().toISOString()
+          })),
+        'token'
+      );
+    }
+
+    // 2. Communities (including category, rules, welcome_message, branding, settings)
+    if (Array.isArray(dbData.communities)) {
+      count += await safeUpsert(
+        client,
+        'communities',
+        dbData.communities.map((c: any) => ({
+          id: c.id,
+          slug: c.slug || c.id,
+          name: c.name,
+          tagline: c.description?.slice(0, 120) || null,
+          description: c.description || null,
+          category: c.category || 'General',
+          avatar: c.avatar || null,
+          cover_image: c.coverImage || null,
+          owner_id: c.ownerId || null,
+          rules: c.rules || [],
+          welcome_message: c.welcomeMessage || '',
+          branding: c.branding || {},
+          settings: c.settings || {},
+          contribution_categories: c.contributionCategories || [],
+          discord_config: c.discordConfig || {},
+          telegram_config: c.telegramConfig || {},
+          connected_discord_servers: c.connectedDiscordServers || [],
+          connected_telegram_groups: c.connectedTelegramGroups || [],
+          created_at: c.createdAt || new Date().toISOString()
+        })),
+        'id',
+        criticalErrors
+      );
+    }
+
+    // 3. Memberships (including moderation & onboarding fields)
+    if (Array.isArray(dbData.memberships)) {
+      count += await safeUpsert(
+        client,
+        'memberships',
+        dbData.memberships
+          .filter((m: any) => commIds.has(m.communityId) && userIds.has(m.userId))
+          .map((m: any) => ({
+            id: m.id,
+            community_id: m.communityId,
+            user_id: m.userId,
+            role: m.role || 'member',
+            joined_at: m.joinedAt || new Date().toISOString(),
+            first_meaningful_action_at: m.firstMeaningfulActionAt || null,
+            onboarding_status: m.onboardingStatus || 'started',
+            moderation_status: m.moderationStatus || 'active',
+            warnings_count: Number(m.warningsCount || 0),
+            moderation_note: m.moderationNote || null
+          })),
+        'id',
+        criticalErrors
+      );
+    }
+
+    // 4. Requests & Offers
+    if (Array.isArray(dbData.requests)) {
+      count += await safeUpsert(
+        client,
+        'requests',
+        dbData.requests
+          .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.creatorId))
+          .map((r: any) => ({
+            id: r.id,
+            community_id: r.communityId,
+            creator_id: r.creatorId,
+            title: r.title,
+            description: r.description || null,
+            category: r.category || null,
+            skills_required: r.skillsRequired || [],
+            priority: r.priority || 'medium',
+            deadline: r.deadline || null,
+            status: r.status || 'open',
+            visibility: r.visibility || 'community',
+            created_at: r.createdAt || new Date().toISOString()
+          })),
+        'id',
+        criticalErrors
+      );
+    }
+
+    if (Array.isArray(dbData.offers)) {
+      count += await safeUpsert(
+        client,
+        'offers',
+        dbData.offers
+          .filter((o: any) => requestIds.has(o.requestId) && userIds.has(o.memberId))
+          .map((o: any) => ({
+            id: o.id,
+            request_id: o.requestId,
+            specialist_id: o.memberId,
+            proposal: o.proposedHelp || 'Helper offer submitted',
+            skills_offered: Array.isArray(o.skills) ? o.skills : [],
+            status: o.status || 'pending',
+            created_at: o.createdAt || new Date().toISOString()
+          })),
+        'id',
+        criticalErrors
+      );
+    }
+
+    // 5. Tasks
+    if (Array.isArray(dbData.tasks)) {
+      count += await safeUpsert(
+        client,
+        'tasks',
+        dbData.tasks
+          .filter((t: any) => commIds.has(t.communityId))
+          .map((t: any) => ({
+            id: t.id,
+            community_id: t.communityId,
+            plan_id: t.planId || null,
+            request_id: requestIds.has(t.requestId) ? t.requestId : null,
+            assignee_id: userIds.has(t.assigneeId) ? t.assigneeId : null,
+            title: t.title,
+            description: t.description || null,
+            status: t.status || 'todo',
+            deadline: t.deadline || null,
+            deliverable_url: t.deliverableUrl || null,
+            created_at: t.createdAt || new Date().toISOString()
+          })),
+        'id',
+        criticalErrors
+      );
+    }
+
+    // 6. Contributions
+    if (Array.isArray(dbData.contributions)) {
+      const taskIds = new Set((dbData.tasks || []).map((t: any) => t.id));
+      count += await safeUpsert(
+        client,
+        'contributions',
+        dbData.contributions
+          .filter((cnt: any) => commIds.has(cnt.communityId) && userIds.has(cnt.memberId || cnt.contributorId))
+          .map((cnt: any) => ({
+            id: cnt.id,
+            community_id: cnt.communityId,
+            contributor_id: cnt.memberId || cnt.contributorId,
+            task_id: taskIds.has(cnt.relatedTaskId || cnt.taskId) ? cnt.relatedTaskId || cnt.taskId : null,
+            title: cnt.title,
+            description: cnt.description || null,
+            evidence_url:
+              cnt.evidenceUrl ||
+              (Array.isArray(cnt.evidence) && cnt.evidence[0]?.url) ||
+              'https://community-outcome.ghazghazibahaeddin.workers.dev',
+            status: cnt.reviewStatus || cnt.status || 'pending',
+            peer_reviews: cnt.evidence || cnt.peerReviews || [],
+            submitted_at: cnt.submissionDate || cnt.submittedAt || cnt.createdAt || new Date().toISOString()
+          })),
+        'id',
+        criticalErrors
+      );
+    }
+
+    // 7. Subscriptions & Referrals
+    if (Array.isArray(dbData.subscriptions)) {
+      count += await safeUpsert(
+        client,
+        'subscriptions',
+        dbData.subscriptions
+          .filter((s: any) => commIds.has(s.communityId))
+          .map((s: any) => ({
+            id: s.id,
+            community_id: s.communityId,
+            tier: s.tier || 'free',
+            status: s.status || 'active',
+            provider: s.provider || 'whop',
+            provider_customer_id: s.providerCustomerId || null,
+            provider_subscription_id: s.providerSubscriptionId || null,
+            provider_plan_id: s.providerPlanId || null,
+            current_period_start: s.currentPeriodStart || new Date().toISOString(),
+            current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
+            cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
+            canceled_at: s.canceledAt || null,
+            amount_usd: s.amountUsd || 0.0,
+            currency: s.currency || 'USD',
+            billing_interval: s.billingInterval || 'month',
+            last_payment_event_id: s.lastPaymentEventId || null,
+            last_payment_at: s.lastPaymentAt || null,
+            created_at: s.createdAt || new Date().toISOString(),
+            updated_at: s.updatedAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.referrals)) {
+      count += await safeUpsert(
+        client,
+        'referrals',
+        dbData.referrals
+          .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.referrerUserId))
+          .map((r: any) => ({
+            id: r.id,
+            referral_code: r.referralCode,
+            community_id: r.communityId,
+            referrer_user_id: r.referrerUserId,
+            referred_user_id: userIds.has(r.referredUserId) ? r.referredUserId : null,
+            target_type: r.targetType || 'community',
+            target_id: r.targetId || null,
+            clicks_count: r.clicksCount || 0,
+            conversions_count: r.conversionsCount || 0,
+            created_at: r.createdAt || new Date().toISOString(),
+            last_clicked_at: r.lastClickedAt || null
+          }))
+      );
+    }
+
+    // 8. Challenges
+    if (Array.isArray(dbData.identityChallenges)) {
+      count += await safeUpsert(
+        client,
+        'identity_challenges',
+        dbData.identityChallenges
+          .filter((ch: any) => userIds.has(ch.userId))
+          .map((ch: any) => ({
+            id: ch.id,
+            code: ch.code,
+            user_id: ch.userId,
+            platform: ch.platform,
+            is_used: Boolean(ch.isUsed),
+            created_at: ch.createdAt || new Date().toISOString(),
+            expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.groupConnectionChallenges)) {
+      count += await safeUpsert(
+        client,
+        'group_connection_challenges',
+        dbData.groupConnectionChallenges
+          .filter((ch: any) => commIds.has(ch.communityId))
+          .map((ch: any) => ({
+            id: ch.id,
+            code: ch.code,
+            community_id: ch.communityId,
+            created_by: userIds.has(ch.createdBy) ? ch.createdBy : null,
+            platform: ch.platform,
+            is_used: Boolean(ch.isUsed),
+            created_at: ch.createdAt || new Date().toISOString(),
+            expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
+          }))
+      );
+    }
+
+    // 9. Polls, Plans, Experts, Appointments, Handoffs, Intents, Attestations, Disputes, Outcomes, Portfolio, Knowledge, SourceCards, Links, Events, AgentKits, Notifications, Announcements, Invites, Moderation, Pro Tables
+    if (Array.isArray(dbData.polls)) {
+      count += await safeUpsert(
+        client,
+        'polls',
+        dbData.polls
+          .filter((p: any) => commIds.has(p.communityId))
+          .map((p: any) => ({
+            id: p.id,
+            community_id: p.communityId,
+            creator_id: p.creatorId,
+            question: p.question,
+            question_ar: p.questionAr || null,
+            alternatives: p.alternatives || [],
+            status: p.status || 'open',
+            winning_alternative_id: p.winningAlternativeId || null,
+            execution_plan_id: p.executionPlanId || null,
+            created_at: p.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.plans)) {
+      count += await safeUpsert(
+        client,
+        'execution_plans',
+        dbData.plans
+          .filter((p: any) => commIds.has(p.communityId))
+          .map((p: any) => ({
+            id: p.id,
+            community_id: p.communityId,
+            source_poll_id: p.sourcePollId || null,
+            title: p.title,
+            agreed_outcome: p.agreedOutcome || null,
+            lead_owner_id: p.leadOwnerId || null,
+            deadline: p.deadline || null,
+            tasks: p.tasks || [],
+            status: p.status || 'draft',
+            created_at: p.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.expertProfiles)) {
+      count += await safeUpsert(
+        client,
+        'expert_profiles',
+        dbData.expertProfiles
+          .filter((e: any) => commIds.has(e.communityId))
+          .map((e: any) => ({
+            id: e.id,
+            community_id: e.communityId,
+            member_id: e.memberId,
+            declared_skills: e.declaredSkills || [],
+            verified_specialties: e.verifiedSpecialties || [],
+            experience_bio: e.experienceBio || '',
+            available_hours_per_week: e.availableHoursPerWeek || 2,
+            assistance_categories: e.assistanceCategories || [],
+            available_slots: e.availableSlots || [],
+            total_consultations: e.totalConsultations || 0
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.appointments)) {
+      count += await safeUpsert(
+        client,
+        'appointments',
+        dbData.appointments
+          .filter((a: any) => commIds.has(a.communityId))
+          .map((a: any) => ({
+            id: a.id,
+            community_id: a.communityId,
+            expert_profile_id: a.expertProfileId,
+            member_id: a.memberId,
+            requested_slot: a.requestedSlot,
+            topic: a.topic,
+            status: a.status || 'requested',
+            created_at: a.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.handoffs)) {
+      count += await safeUpsert(
+        client,
+        'task_handoffs',
+        dbData.handoffs
+          .filter((h: any) => commIds.has(h.communityId))
+          .map((h: any) => ({
+            id: h.id,
+            community_id: h.communityId,
+            task_id: h.taskId,
+            previous_owner_id: h.previousOwnerId,
+            next_owner_id: h.nextOwnerId,
+            context_notes: h.contextNotes || null,
+            transferred_evidence: h.transferredEvidence || [],
+            accepted: Boolean(h.accepted),
+            transferred_at: h.transferredAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.intents)) {
+      count += await safeUpsert(
+        client,
+        'intents',
+        dbData.intents
+          .filter((i: any) => commIds.has(i.communityId))
+          .map((i: any) => ({
+            id: i.id,
+            community_id: i.communityId,
+            member_id: i.memberId,
+            intent_type: i.intentType,
+            target_title: i.targetTitle || null,
+            target_id: i.targetId,
+            status: i.status || 'declared',
+            created_at: i.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.attestations)) {
+      count += await safeUpsert(
+        client,
+        'mutual_attestations',
+        dbData.attestations
+          .filter((a: any) => commIds.has(a.communityId))
+          .map((a: any) => ({
+            id: a.id,
+            community_id: a.communityId,
+            related_objective: a.relatedObjective,
+            party_one_id: a.partyOneId,
+            party_one_confirmed: Boolean(a.partyOneConfirmed),
+            party_one_statement: a.partyOneStatement || '',
+            party_two_id: a.partyTwoId,
+            party_two_confirmed: Boolean(a.partyTwoConfirmed),
+            party_two_statement: a.partyTwoStatement || '',
+            evidence_links: a.evidenceLinks || [],
+            status: a.status || 'pending',
+            resolution_notes: a.resolutionNotes || null,
+            created_at: a.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.disputes)) {
+      count += await safeUpsert(
+        client,
+        'disputes',
+        dbData.disputes
+          .filter((d: any) => commIds.has(d.communityId))
+          .map((d: any) => ({
+            id: d.id,
+            community_id: d.communityId,
+            contribution_id: d.contributionId,
+            filed_by_id: d.filedById,
+            reason: d.reason,
+            evidence_links: d.evidenceLinks || [],
+            assigned_reviewer_id: d.assignedReviewerId || null,
+            status: d.status || 'open',
+            resolution_notes: d.resolutionNotes || null,
+            audit_trail: d.auditTrail || [],
+            created_at: d.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.outcomes)) {
+      count += await safeUpsert(
+        client,
+        'outcomes',
+        dbData.outcomes
+          .filter((o: any) => commIds.has(o.communityId))
+          .map((o: any) => ({
+            id: o.id,
+            community_id: o.communityId,
+            objective: o.objective,
+            participating_member_ids: o.participatingMemberIds || [],
+            delivered_result: o.deliveredResult,
+            confirmation_status: o.confirmationStatus || 'pending',
+            evidence_urls: o.evidenceUrls || [],
+            date: o.date || new Date().toISOString(),
+            shareable: Boolean(o.shareable)
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.portfolioItems)) {
+      count += await safeUpsert(
+        client,
+        'portfolio_items',
+        dbData.portfolioItems.map((p: any) => ({
+          id: p.id,
+          user_id: p.userId,
+          outcome_record_id: p.outcomeRecordId,
+          title: p.title,
+          role_description: p.roleDescription || '',
+          community_name: p.communityName || '',
+          featured: Boolean(p.featured),
+          is_public: p.isPublic !== false
+        }))
+      );
+    }
+
+    if (Array.isArray(dbData.knowledge)) {
+      count += await safeUpsert(
+        client,
+        'knowledge_articles',
+        dbData.knowledge
+          .filter((k: any) => commIds.has(k.communityId))
+          .map((k: any) => ({
+            id: k.id,
+            community_id: k.communityId,
+            title: k.title,
+            title_ar: k.titleAr || null,
+            content: k.content,
+            category: k.category || null,
+            author_id: k.authorId,
+            created_at: k.createdAt || new Date().toISOString(),
+            last_reviewed_date: k.lastReviewedDate || new Date().toISOString(),
+            review_due_interval_days: k.reviewDueIntervalDays || 30,
+            version: k.version || 1,
+            status: k.status || 'current',
+            sources: k.sources || [],
+            superseded_by_id: k.supersededById || null
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.sourceCards)) {
+      count += await safeUpsert(
+        client,
+        'source_cards',
+        dbData.sourceCards
+          .filter((s: any) => commIds.has(s.communityId))
+          .map((s: any) => ({
+            id: s.id,
+            community_id: s.communityId,
+            factual_claim: s.factualClaim,
+            primary_source: s.primarySource,
+            source_context: s.sourceContext || '',
+            reviewer_id: s.reviewerId,
+            reviewed_date: s.reviewedDate || new Date().toISOString(),
+            uncertainty_notes: s.uncertaintyNotes || null,
+            is_current: s.isCurrent !== false
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.links)) {
+      count += await safeUpsert(
+        client,
+        'action_links',
+        dbData.links
+          .filter((l: any) => commIds.has(l.communityId))
+          .map((l: any) => ({
+            id: l.id,
+            community_id: l.communityId,
+            link_type: l.linkType,
+            slug: l.slug,
+            title: l.title,
+            description: l.description || '',
+            target_entity_id: l.targetEntityId || null,
+            audience: l.audience || 'public',
+            required_role: l.requiredRole || null,
+            expires_at: l.expiresAt || null,
+            max_uses: l.maxUses ?? null,
+            is_revoked: Boolean(l.isRevoked),
+            referral_code: l.referralCode || null,
+            stats: l.stats || {},
+            created_at: l.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.events)) {
+      count += await safeUpsert(
+        client,
+        'community_events',
+        dbData.events
+          .filter((e: any) => commIds.has(e.communityId))
+          .map((e: any) => ({
+            id: e.id,
+            community_id: e.communityId,
+            title: e.title,
+            description: e.description || '',
+            date: e.date || new Date().toISOString(),
+            location: e.location || '',
+            rsvps: e.rsvps || [],
+            confirmed_attendees: e.confirmedAttendees || []
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.agentKits)) {
+      count += await safeUpsert(
+        client,
+        'agent_kits',
+        dbData.agentKits
+          .filter((k: any) => commIds.has(k.communityId))
+          .map((k: any) => ({
+            id: k.id,
+            community_id: k.communityId,
+            name: k.name,
+            name_ar: k.nameAr || null,
+            trigger_event: k.trigger,
+            conditions: k.conditions || '',
+            allowed_actions: k.allowedActions || [],
+            requires_human_approval: Boolean(k.requiresHumanApproval),
+            status: k.status || 'active',
+            execution_count: k.executionCount || 0,
+            last_executed_at: k.lastExecutedAt || null,
+            action_log: k.actionLog || []
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.notifications)) {
+      count += await safeUpsert(
+        client,
+        'notifications',
+        dbData.notifications
+          .slice(0, 300)
+          .filter((n: any) => commIds.has(n.communityId))
+          .map((n: any) => ({
+            id: n.id,
+            user_id: n.userId,
+            community_id: n.communityId,
+            title: n.title,
+            message: n.message,
+            link_url: n.linkUrl || '/hub',
+            type: n.type || 'event',
+            read: Boolean(n.read),
+            channel_attempts: n.channelAttempts || {},
+            created_at: n.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.announcements)) {
+      count += await safeUpsert(
+        client,
+        'announcements',
+        dbData.announcements
+          .filter((a: any) => commIds.has(a.communityId))
+          .map((a: any) => ({
+            id: a.id,
+            community_id: a.communityId,
+            author_id: a.authorId,
+            title: a.title,
+            message: a.message,
+            category: a.category || 'update',
+            pinned: Boolean(a.pinned),
+            channels: a.channels || {},
+            delivery_status: a.deliveryStatus || {},
+            created_at: a.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.inviteCodes)) {
+      count += await safeUpsert(
+        client,
+        'invite_codes',
+        dbData.inviteCodes
+          .filter((i: any) => commIds.has(i.communityId))
+          .map((i: any) => ({
+            id: i.id,
+            community_id: i.communityId,
+            code: i.code,
+            created_by: i.createdBy,
+            role_assigned: i.roleAssigned || 'member',
+            max_uses: i.maxUses || 1,
+            uses_count: i.usesCount || 0,
+            expires_at: i.expiresAt || null,
+            is_revoked: Boolean(i.isRevoked),
+            created_at: i.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.moderationActions)) {
+      count += await safeUpsert(
+        client,
+        'moderation_actions',
+        dbData.moderationActions
+          .filter((m: any) => commIds.has(m.communityId))
+          .map((m: any) => ({
+            id: m.id,
+            community_id: m.communityId,
+            target_user_id: m.targetUserId,
+            actor_id: m.actorId,
+            action: m.action,
+            reason: m.reason || '',
+            created_at: m.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.pendingCheckouts)) {
+      count += await safeUpsert(
+        client,
+        'pending_checkouts',
+        dbData.pendingCheckouts
+          .filter((p: any) => commIds.has(p.communityId))
+          .map((p: any) => ({
+            id: p.id,
+            community_id: p.communityId,
+            user_id: p.userId,
+            plan_id: p.planId,
+            provider: p.provider || 'whop',
+            checkout_url: p.checkoutUrl,
+            status: p.status || 'pending',
+            created_at: p.createdAt || new Date().toISOString(),
+            expires_at: p.expiresAt || new Date(Date.now() + 86400000).toISOString(),
+            completed_at: p.completedAt || null
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.scheduledPosts)) {
+      count += await safeUpsert(
+        client,
+        'scheduled_posts',
+        dbData.scheduledPosts
+          .filter((p: any) => commIds.has(p.communityId))
+          .map((p: any) => ({
+            id: p.id,
+            community_id: p.communityId,
+            author_id: p.authorId,
+            title: p.title,
+            message: p.message,
+            channels: p.channels || {},
+            scheduled_for: p.scheduledFor,
+            status: p.status || 'scheduled',
+            published_at: p.publishedAt || null,
+            error: p.error || null,
+            created_at: p.createdAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.communityApiKeys)) {
+      count += await safeUpsert(
+        client,
+        'community_api_keys',
+        dbData.communityApiKeys
+          .filter((k: any) => commIds.has(k.communityId))
+          .map((k: any) => ({
+            id: k.id,
+            community_id: k.communityId,
+            name: k.name,
+            key_prefix: k.keyPrefix,
+            key_hash: k.keyHash,
+            scopes: k.scopes || ['read'],
+            created_by: k.createdBy,
+            created_at: k.createdAt || new Date().toISOString(),
+            last_used_at: k.lastUsedAt || null,
+            revoked_at: k.revokedAt || null
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.outboundWebhooks)) {
+      count += await safeUpsert(
+        client,
+        'outbound_webhooks',
+        dbData.outboundWebhooks
+          .filter((w: any) => commIds.has(w.communityId))
+          .map((w: any) => ({
+            id: w.id,
+            community_id: w.communityId,
+            name: w.name,
+            url: w.url,
+            secret_hash: w.secretHash,
+            events: w.events || [],
+            active: Boolean(w.active),
+            created_by: w.createdBy,
+            created_at: w.createdAt || new Date().toISOString(),
+            last_triggered_at: w.lastTriggeredAt || null
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.webhookDeliveries)) {
+      const hookIds = new Set((dbData.outboundWebhooks || []).map((w: any) => w.id));
+      count += await safeUpsert(
+        client,
+        'webhook_deliveries',
+        dbData.webhookDeliveries
+          .slice(0, 200)
+          .filter((d: any) => commIds.has(d.communityId) && hookIds.has(d.webhookId))
+          .map((d: any) => ({
+            id: d.id,
+            webhook_id: d.webhookId,
+            community_id: d.communityId,
+            event_type: d.eventType,
+            status_code: d.statusCode ?? null,
+            success: Boolean(d.success),
+            error: d.error || null,
+            delivered_at: d.deliveredAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    if (Array.isArray(dbData.webhookEvents)) {
+      count += await safeUpsert(
+        client,
+        'payment_webhook_events',
+        dbData.webhookEvents.slice(0, 200).map((e: any) => ({
+          id: e.id,
+          provider: e.provider || 'whop',
+          event_id: e.eventId,
+          event_type: e.eventType,
+          community_id: commIds.has(e.communityId) ? e.communityId : null,
+          payload: e.payload || {},
+          processed: Boolean(e.processed),
+          processed_at: e.processedAt || new Date().toISOString(),
+          error: e.error || null,
+          received_at: e.receivedAt || new Date().toISOString()
+        }))
+      );
+    }
+
+    if (Array.isArray(dbData.auditLogs)) {
+      count += await safeUpsert(
+        client,
+        'audit_logs',
+        dbData.auditLogs.slice(0, 250).map((a: any) => ({
           id: a.id,
-          user_id: a.id,
-          email: a.email,
-          password_hash: a.passwordHash || null,
-          salt: a.salt || null,
-          password_reset_token: a.resetToken || null,
-          password_reset_expires_at: a.resetTokenExpiry || null,
-          created_at: a.createdAt || new Date().toISOString()
-        }));
-      if (accountsToUpsert.length > 0) {
-        const { error } = await client.from('auth_accounts').upsert(accountsToUpsert, { onConflict: 'id' });
-        if (error) console.warn('[Supabase Sync] Auth accounts upsert warning:', error.message);
-        else count += accountsToUpsert.length;
-      }
+          community_id: a.communityId || null,
+          actor_id: a.actorId || null,
+          action: a.action || 'event',
+          details: a.details || null,
+          timestamp: a.timestamp || new Date().toISOString()
+        }))
+      );
     }
 
-    // 1c. Sync Auth Sessions
-    if (Array.isArray(dbData.sessions) && dbData.sessions.length > 0) {
-      const userIds = new Set((dbData.users || []).map((u: any) => u.id));
-      const sessionsToUpsert = dbData.sessions
-        .filter((s: any) => s.token && userIds.has(s.userId))
-        .map((s: any) => ({
-          id: s.token,
-          user_id: s.userId,
-          token: s.token,
-          expires_at: s.expiresAt || new Date(Date.now() + 7 * 86400000).toISOString(),
-          created_at: s.createdAt || new Date().toISOString()
-        }));
-      if (sessionsToUpsert.length > 0) {
-        const { error } = await client.from('auth_sessions').upsert(sessionsToUpsert, { onConflict: 'token' });
-        if (error) console.warn('[Supabase Sync] Auth sessions upsert warning:', error.message);
-        else count += sessionsToUpsert.length;
-      }
+    if (Array.isArray(dbData.botConversationStates)) {
+      const nowMs = Date.now();
+      const activeStates = dbData.botConversationStates.filter(
+        (s: any) => s.expiresAt && new Date(s.expiresAt).getTime() > nowMs
+      );
+      count += await safeUpsert(
+        client,
+        'bot_conversation_states',
+        activeStates.slice(0, 300).map((s: any) => ({
+          id: s.id,
+          platform: s.platform,
+          external_user_id: s.externalUserId,
+          chat_id: s.chatId,
+          community_id: s.communityId || null,
+          flow: s.flow,
+          step: s.step,
+          payload: s.payload || {},
+          created_at: s.createdAt || new Date().toISOString(),
+          updated_at: s.updatedAt || new Date().toISOString(),
+          expires_at: s.expiresAt
+        }))
+      );
     }
 
-    // 2. Sync Communities
-    if (Array.isArray(dbData.communities) && dbData.communities.length > 0) {
-      const commsToUpsert = dbData.communities.map((c: any) => ({
-        id: c.id,
-        slug: c.slug || c.id,
-        name: c.name,
-        tagline: c.description?.slice(0, 120) || null,
-        description: c.description || null,
-        avatar: c.avatar || null,
-        cover_image: c.coverImage || null,
-        owner_id: c.ownerId || null,
-        contribution_categories: c.contributionCategories || [],
-        discord_config: c.discordConfig || {},
-        telegram_config: c.telegramConfig || {},
-        connected_discord_servers: c.connectedDiscordServers || [],
-        connected_telegram_groups: c.connectedTelegramGroups || [],
-        created_at: c.createdAt || new Date().toISOString()
-      }));
-      const { error } = await client.from('communities').upsert(commsToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Communities upsert warning:', error.message);
-      else count += commsToUpsert.length;
+    if (Array.isArray(dbData.botInteractionLogs)) {
+      count += await safeUpsert(
+        client,
+        'bot_interaction_logs',
+        dbData.botInteractionLogs.slice(0, 300).map((l: any) => ({
+          id: l.id,
+          platform: l.platform,
+          community_id: l.communityId || null,
+          external_user_id: l.externalUserId || null,
+          user_id: l.userId || null,
+          chat_id: l.chatId || null,
+          interaction_type: l.interactionType || 'command',
+          action_name: l.actionName || 'unknown',
+          status: l.status || 'ok',
+          error_message: l.errorMessage || null,
+          latency_ms: l.latencyMs ?? null,
+          metadata: l.metadata || {},
+          created_at: l.createdAt || new Date().toISOString()
+        }))
+      );
     }
 
-    // 3. Sync Memberships
-    if (Array.isArray(dbData.memberships) && dbData.memberships.length > 0) {
-      const memsToUpsert = dbData.memberships.map((m: any) => ({
-        id: m.id,
-        community_id: m.communityId,
-        user_id: m.userId,
-        role: m.role || 'member',
-        joined_at: m.joinedAt || new Date().toISOString()
-      }));
-      const { error } = await client.from('memberships').upsert(memsToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Memberships upsert warning:', error.message);
-      else count += memsToUpsert.length;
-    }
+    await safeUpsert(
+      client,
+      'app_state_kv',
+      [
+        {
+          key: 'singleton_state',
+          value: {
+            dataMode: dbData.dataMode || 'production',
+            processedInteractionIds: (dbData.processedInteractionIds || []).slice(0, 500)
+          },
+          updated_at: new Date().toISOString()
+        }
+      ],
+      'key',
+      criticalErrors
+    );
 
-    // 4. Sync Requests
-    if (Array.isArray(dbData.requests) && dbData.requests.length > 0) {
-      const reqsToUpsert = dbData.requests.map((r: any) => ({
-        id: r.id,
-        community_id: r.communityId,
-        creator_id: r.creatorId,
-        title: r.title,
-        description: r.description || null,
-        category: r.category || null,
-        skills_required: r.skillsRequired || [],
-        priority: r.priority || 'medium',
-        deadline: r.deadline || null,
-        status: r.status || 'open',
-        visibility: r.visibility || 'community',
-        created_at: r.createdAt || new Date().toISOString()
-      }));
-      const { error } = await client.from('requests').upsert(reqsToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Requests upsert warning:', error.message);
-      else count += reqsToUpsert.length;
+    if (criticalErrors.length > 0) {
+      return { success: false, syncedCount: count, error: criticalErrors.join('; ') };
     }
-
-    // 4b. Sync Offers (requires valid request_id and specialist_id foreign keys)
-    if (Array.isArray(dbData.offers) && dbData.offers.length > 0) {
-      const requestIds = new Set((dbData.requests || []).map((r: any) => r.id));
-      const userIds = new Set((dbData.users || []).map((u: any) => u.id));
-      const offersToUpsert = dbData.offers
-        .filter((o: any) => requestIds.has(o.requestId) && userIds.has(o.memberId))
-        .map((o: any) => ({
-          id: o.id,
-          request_id: o.requestId,
-          specialist_id: o.memberId,
-          proposal: o.proposedHelp || 'Helper offer submitted',
-          skills_offered: Array.isArray(o.skills) ? o.skills : [],
-          status: o.status || 'pending',
-          created_at: o.createdAt || new Date().toISOString()
-        }));
-      if (offersToUpsert.length > 0) {
-        const { error } = await client.from('offers').upsert(offersToUpsert, { onConflict: 'id' });
-        if (error) console.warn('[Supabase Sync] Offers upsert warning:', error.message);
-        else count += offersToUpsert.length;
-      }
-    }
-
-    // 5. Sync Tasks
-    if (Array.isArray(dbData.tasks) && dbData.tasks.length > 0) {
-      const tasksToUpsert = dbData.tasks.map((t: any) => ({
-        id: t.id,
-        community_id: t.communityId,
-        plan_id: t.planId || null,
-        request_id: t.requestId || null,
-        assignee_id: t.assigneeId || null,
-        title: t.title,
-        description: t.description || null,
-        status: t.status || 'todo',
-        deadline: t.deadline || null,
-        deliverable_url: t.deliverableUrl || null,
-        created_at: t.createdAt || new Date().toISOString()
-      }));
-      const { error } = await client.from('tasks').upsert(tasksToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Tasks upsert warning:', error.message);
-      else count += tasksToUpsert.length;
-    }
-
-    // 6. Sync Contributions (map memberId/submissionDate/evidence/reviewStatus cleanly)
-    if (Array.isArray(dbData.contributions) && dbData.contributions.length > 0) {
-      const contribsToUpsert = dbData.contributions.map((cnt: any) => {
-        const primaryEvidenceUrl =
-          cnt.evidenceUrl ||
-          (Array.isArray(cnt.evidence) && cnt.evidence[0]?.url) ||
-          'https://community-outcome.ghazghazibahaeddin.workers.dev';
-        return {
-          id: cnt.id,
-          community_id: cnt.communityId,
-          contributor_id: cnt.memberId || cnt.contributorId || 'usr_alex',
-          task_id: cnt.relatedTaskId || cnt.taskId || null,
-          title: cnt.title,
-          description: cnt.description || null,
-          evidence_url: primaryEvidenceUrl,
-          status: cnt.reviewStatus || cnt.status || 'pending',
-          peer_reviews: cnt.evidence || cnt.peerReviews || [],
-          submitted_at: cnt.submissionDate || cnt.submittedAt || cnt.createdAt || new Date().toISOString()
-        };
-      });
-      const { error } = await client.from('contributions').upsert(contribsToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Contributions upsert warning:', error.message);
-      else count += contribsToUpsert.length;
-    }
-
-    // 7. Sync Subscriptions
-    if (Array.isArray(dbData.subscriptions) && dbData.subscriptions.length > 0) {
-      const subsToUpsert = dbData.subscriptions.map((s: any) => ({
-        id: s.id,
-        community_id: s.communityId,
-        tier: s.tier || 'free',
-        status: s.status || 'active',
-        provider: s.provider || 'whop',
-        provider_customer_id: s.providerCustomerId || null,
-        provider_subscription_id: s.providerSubscriptionId || null,
-        provider_plan_id: s.providerPlanId || null,
-        current_period_start: s.currentPeriodStart || new Date().toISOString(),
-        current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
-        amount_usd: s.amountUsd || 0.0,
-        currency: s.currency || 'USD',
-        billing_interval: s.billingInterval || 'month',
-        created_at: s.createdAt || new Date().toISOString(),
-        updated_at: s.updatedAt || new Date().toISOString()
-      }));
-      const { error } = await client.from('subscriptions').upsert(subsToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Subscriptions upsert warning:', error.message);
-      else count += subsToUpsert.length;
-    }
-
-    // 8. Sync Referrals
-    if (Array.isArray(dbData.referrals) && dbData.referrals.length > 0) {
-      const refsToUpsert = dbData.referrals.map((r: any) => ({
-        id: r.id,
-        referral_code: r.referralCode,
-        community_id: r.communityId,
-        referrer_user_id: r.referrerUserId,
-        target_type: r.targetType || 'community',
-        target_id: r.targetId || null,
-        clicks_count: r.clicksCount || 0,
-        conversions_count: r.conversionsCount || 0,
-        created_at: r.createdAt || new Date().toISOString(),
-        last_clicked_at: r.lastClickedAt || null
-      }));
-      const { error } = await client.from('referrals').upsert(refsToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Referrals upsert warning:', error.message);
-      else count += refsToUpsert.length;
-    }
-
-    // 9. Sync Identity & Group Connection Challenges
-    if (Array.isArray(dbData.identityChallenges) && dbData.identityChallenges.length > 0) {
-      const userIds = new Set((dbData.users || []).map((u: any) => u.id));
-      const idChallengesToUpsert = dbData.identityChallenges
-        .filter((ch: any) => userIds.has(ch.userId))
-        .map((ch: any) => ({
-          id: ch.id,
-          code: ch.code,
-          user_id: ch.userId,
-          platform: ch.platform,
-          is_used: Boolean(ch.isUsed),
-          created_at: ch.createdAt || new Date().toISOString(),
-          expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
-        }));
-      if (idChallengesToUpsert.length > 0) {
-        const { error } = await client.from('identity_challenges').upsert(idChallengesToUpsert, { onConflict: 'id' });
-        if (error) console.warn('[Supabase Sync] Identity challenges upsert warning:', error.message);
-        else count += idChallengesToUpsert.length;
-      }
-    }
-
-    if (Array.isArray(dbData.groupConnectionChallenges) && dbData.groupConnectionChallenges.length > 0) {
-      const commIds = new Set((dbData.communities || []).map((c: any) => c.id));
-      const grpChallengesToUpsert = dbData.groupConnectionChallenges
-        .filter((ch: any) => commIds.has(ch.communityId))
-        .map((ch: any) => ({
-          id: ch.id,
-          code: ch.code,
-          community_id: ch.communityId,
-          created_by: ch.createdBy || null,
-          platform: ch.platform,
-          is_used: Boolean(ch.isUsed),
-          created_at: ch.createdAt || new Date().toISOString(),
-          expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
-        }));
-      if (grpChallengesToUpsert.length > 0) {
-        const { error } = await client.from('group_connection_challenges').upsert(grpChallengesToUpsert, { onConflict: 'id' });
-        if (error) console.warn('[Supabase Sync] Group connection challenges upsert warning:', error.message);
-        else count += grpChallengesToUpsert.length;
-      }
-    }
-
-    if (Array.isArray(dbData.auditLogs) && dbData.auditLogs.length > 0) {
-      const auditToUpsert = dbData.auditLogs.slice(0, 200).map((a: any) => ({
-        id: a.id,
-        community_id: a.communityId || null,
-        actor_id: a.actorId || null,
-        action: a.action || 'event',
-        details: a.details || null,
-        timestamp: a.timestamp || new Date().toISOString()
-      }));
-      const { error } = await client.from('audit_logs').upsert(auditToUpsert, { onConflict: 'id' });
-      if (error) console.warn('[Supabase Sync] Audit logs upsert warning:', error.message);
-      else count += auditToUpsert.length;
-    }
-
     return { success: true, syncedCount: count };
   } catch (err: any) {
     console.error('[Supabase Sync] Error during sync:', err.message);
     return { success: false, syncedCount: count, error: err.message };
+  }
+}
+
+async function safeSelect(client: SupabaseClient, table: string, orderCol?: string, limit?: number): Promise<any[]> {
+  try {
+    let q: any = client.from(table).select('*');
+    if (orderCol) q = q.order(orderCol, { ascending: false });
+    if (limit) q = q.limit(limit);
+    const { data, error } = await q;
+    if (error) return [];
+    return data || [];
+  } catch {
+    return [];
   }
 }
 
@@ -396,7 +1214,35 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       refsRes,
       idChallengesRes,
       grpChallengesRes,
-      auditLogsRes
+      auditLogsRes,
+      pollsRows,
+      plansRows,
+      expertsRows,
+      appointmentsRows,
+      handoffsRows,
+      intentsRows,
+      attestationsRows,
+      disputesRows,
+      outcomesRows,
+      portfolioRows,
+      knowledgeRows,
+      sourceCardRows,
+      linksRows,
+      eventsRows,
+      agentKitsRows,
+      notificationsRows,
+      announcementsRows,
+      inviteCodesRows,
+      moderationRows,
+      pendingCheckoutsRows,
+      scheduledPostsRows,
+      apiKeysRows,
+      outboundWebhooksRows,
+      webhookDeliveriesRows,
+      paymentEventsRows,
+      botStatesRows,
+      botLogsRows,
+      kvRows
     ] = await Promise.all([
       client.from('users').select('*'),
       client.from('auth_accounts').select('*'),
@@ -411,7 +1257,35 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       client.from('referrals').select('*'),
       client.from('identity_challenges').select('*'),
       client.from('group_connection_challenges').select('*'),
-      client.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(200)
+      client.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(250),
+      safeSelect(client, 'polls'),
+      safeSelect(client, 'execution_plans'),
+      safeSelect(client, 'expert_profiles'),
+      safeSelect(client, 'appointments'),
+      safeSelect(client, 'task_handoffs'),
+      safeSelect(client, 'intents'),
+      safeSelect(client, 'mutual_attestations'),
+      safeSelect(client, 'disputes'),
+      safeSelect(client, 'outcomes'),
+      safeSelect(client, 'portfolio_items'),
+      safeSelect(client, 'knowledge_articles'),
+      safeSelect(client, 'source_cards'),
+      safeSelect(client, 'action_links'),
+      safeSelect(client, 'community_events'),
+      safeSelect(client, 'agent_kits'),
+      safeSelect(client, 'notifications', 'created_at', 300),
+      safeSelect(client, 'announcements', 'created_at', 100),
+      safeSelect(client, 'invite_codes'),
+      safeSelect(client, 'moderation_actions', 'created_at', 200),
+      safeSelect(client, 'pending_checkouts'),
+      safeSelect(client, 'scheduled_posts'),
+      safeSelect(client, 'community_api_keys'),
+      safeSelect(client, 'outbound_webhooks'),
+      safeSelect(client, 'webhook_deliveries', 'delivered_at', 200),
+      safeSelect(client, 'payment_webhook_events', 'received_at', 200),
+      safeSelect(client, 'bot_conversation_states', 'updated_at', 300),
+      safeSelect(client, 'bot_interaction_logs', 'created_at', 300),
+      safeSelect(client, 'app_state_kv')
     ]);
 
     if (usersRes.error || commsRes.error) {
@@ -437,18 +1311,20 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       email: a.email,
       passwordHash: a.password_hash || '',
       salt: a.salt || '',
-      emailVerified: true,
+      emailVerified: Boolean(a.email_verified),
       resetToken: a.password_reset_token || undefined,
       resetTokenExpiry: a.password_reset_expires_at || undefined,
       createdAt: a.created_at,
-      updatedAt: a.created_at
+      updatedAt: a.updated_at || a.created_at
     }));
 
     const sessions = (sessionsRes.data || []).map((s: any) => ({
       token: s.token,
       userId: s.user_id,
       createdAt: s.created_at,
-      expiresAt: s.expires_at
+      expiresAt: s.expires_at,
+      userAgent: s.user_agent || undefined,
+      ip: s.ip || undefined
     }));
 
     const communities = (commsRes.data || []).map((c: any) => ({
@@ -460,7 +1336,10 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       avatar: c.avatar,
       coverImage: c.cover_image,
       ownerId: c.owner_id,
-      rules: c.rules || ['Be respectful and transparent', 'Deliver on verified commitments'],
+      rules: Array.isArray(c.rules) ? c.rules : ['Be respectful and transparent', 'Deliver on verified commitments'],
+      welcomeMessage: c.welcome_message || '',
+      branding: c.branding || undefined,
+      settings: c.settings || undefined,
       contributionCategories: c.contribution_categories || [],
       discordConfig: c.discord_config || { connected: false, status: 'not_configured' },
       telegramConfig: c.telegram_config || { connected: false, status: 'not_configured' },
@@ -475,7 +1354,11 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       userId: m.user_id,
       role: m.role || 'member',
       joinedAt: m.joined_at,
-      onboardingStatus: 'first_action_completed'
+      firstMeaningfulActionAt: m.first_meaningful_action_at || undefined,
+      onboardingStatus: m.onboarding_status || 'first_action_completed',
+      moderationStatus: m.moderation_status || 'active',
+      warningsCount: m.warnings_count ?? 0,
+      moderationNote: m.moderation_note || undefined
     }));
 
     const reqCommunityMap = new Map<string, string>();
@@ -501,13 +1384,14 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
     const offers = (offersRes.data || []).map((o: any) => ({
       id: o.id,
       requestId: o.request_id,
-      communityId: reqCommunityMap.get(o.request_id) || 'comm_devforge',
+      communityId: reqCommunityMap.get(o.request_id) || communities[0]?.id || '',
       memberId: o.specialist_id,
       proposedHelp: o.proposal || '',
       skills: Array.isArray(o.skills_offered) ? o.skills_offered : [],
       experienceDescription: 'Synced from Community OS repository',
       availability: 'Available',
       estimatedHours: 4,
+      portfolioLinks: [],
       status: o.status || 'pending',
       createdAt: o.created_at
     }));
@@ -537,9 +1421,18 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       relatedTaskId: cnt.task_id,
       title: cnt.title,
       description: cnt.description || '',
-      evidence: Array.isArray(cnt.peer_reviews) && cnt.peer_reviews.length > 0
-        ? cnt.peer_reviews
-        : [{ id: `ev_${cnt.id}`, type: 'link', url: cnt.evidence_url, description: cnt.description || 'Evidence', submittedAt: cnt.submitted_at }],
+      evidence:
+        Array.isArray(cnt.peer_reviews) && cnt.peer_reviews.length > 0
+          ? cnt.peer_reviews
+          : [
+              {
+                id: `ev_${cnt.id}`,
+                type: 'link',
+                url: cnt.evidence_url,
+                description: cnt.description || 'Evidence',
+                submittedAt: cnt.submitted_at
+              }
+            ],
       reviewStatus: cnt.status || 'pending',
       firstPartyConfirmed: true,
       secondPartyConfirmed: cnt.status === 'verified',
@@ -559,10 +1452,13 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       providerPlanId: s.provider_plan_id,
       currentPeriodStart: s.current_period_start,
       currentPeriodEnd: s.current_period_end,
-      cancelAtPeriodEnd: false,
+      cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
+      canceledAt: s.canceled_at || undefined,
       amountUsd: Number(s.amount_usd || 0),
       currency: s.currency || 'USD',
       billingInterval: s.billing_interval || 'month',
+      lastPaymentEventId: s.last_payment_event_id || undefined,
+      lastPaymentAt: s.last_payment_at || undefined,
       createdAt: s.created_at,
       updatedAt: s.updated_at
     }));
@@ -572,6 +1468,7 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       referralCode: r.referral_code,
       communityId: r.community_id,
       referrerUserId: r.referrer_user_id,
+      referredUserId: r.referred_user_id || undefined,
       targetType: r.target_type || 'community',
       targetId: r.target_id,
       clicksCount: r.clicks_count || 0,
@@ -594,7 +1491,7 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       id: ch.id,
       code: ch.code,
       communityId: ch.community_id,
-      createdBy: ch.created_by || 'usr_sarah',
+      createdBy: ch.created_by || '',
       platform: ch.platform,
       isUsed: Boolean(ch.is_used),
       createdAt: ch.created_at,
@@ -603,12 +1500,14 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
 
     const auditLogs = (auditLogsRes.data || []).map((a: any) => ({
       id: a.id,
-      communityId: a.community_id || 'comm_devforge',
+      communityId: a.community_id || 'all',
       actorId: a.actor_id || 'system',
       action: a.action,
       details: a.details || '',
       timestamp: a.timestamp
     }));
+
+    const singletonKv = (kvRows || []).find((row: any) => row.key === 'singleton_state')?.value || null;
 
     return {
       users,
@@ -624,7 +1523,339 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       referrals,
       identityChallenges,
       groupConnectionChallenges,
-      auditLogs
+      auditLogs,
+      polls: pollsRows.map((p: any) => ({
+        id: p.id,
+        communityId: p.community_id,
+        creatorId: p.creator_id,
+        question: p.question,
+        questionAr: p.question_ar || undefined,
+        alternatives: p.alternatives || [],
+        status: p.status || 'open',
+        winningAlternativeId: p.winning_alternative_id || undefined,
+        executionPlanId: p.execution_plan_id || undefined,
+        createdAt: p.created_at
+      })),
+      plans: plansRows.map((p: any) => ({
+        id: p.id,
+        communityId: p.community_id,
+        sourcePollId: p.source_poll_id || '',
+        title: p.title,
+        agreedOutcome: p.agreed_outcome || '',
+        leadOwnerId: p.lead_owner_id || '',
+        deadline: p.deadline || new Date().toISOString(),
+        tasks: p.tasks || [],
+        status: p.status || 'draft',
+        createdAt: p.created_at
+      })),
+      expertProfiles: expertsRows.map((e: any) => ({
+        id: e.id,
+        communityId: e.community_id,
+        memberId: e.member_id,
+        declaredSkills: e.declared_skills || [],
+        verifiedSpecialties: e.verified_specialties || [],
+        experienceBio: e.experience_bio || '',
+        availableHoursPerWeek: e.available_hours_per_week || 2,
+        assistanceCategories: e.assistance_categories || [],
+        availableSlots: e.available_slots || [],
+        totalConsultations: e.total_consultations || 0
+      })),
+      appointments: appointmentsRows.map((a: any) => ({
+        id: a.id,
+        communityId: a.community_id,
+        expertProfileId: a.expert_profile_id,
+        memberId: a.member_id,
+        requestedSlot: a.requested_slot,
+        topic: a.topic,
+        status: a.status || 'requested',
+        createdAt: a.created_at
+      })),
+      handoffs: handoffsRows.map((h: any) => ({
+        id: h.id,
+        communityId: h.community_id,
+        taskId: h.task_id,
+        previousOwnerId: h.previous_owner_id,
+        nextOwnerId: h.next_owner_id,
+        contextNotes: h.context_notes || '',
+        transferredEvidence: h.transferred_evidence || [],
+        accepted: Boolean(h.accepted),
+        transferredAt: h.transferred_at
+      })),
+      intents: intentsRows.map((i: any) => ({
+        id: i.id,
+        communityId: i.community_id,
+        memberId: i.member_id,
+        intentType: i.intent_type,
+        targetTitle: i.target_title || '',
+        targetId: i.target_id,
+        status: i.status || 'declared',
+        createdAt: i.created_at
+      })),
+      attestations: attestationsRows.map((a: any) => ({
+        id: a.id,
+        communityId: a.community_id,
+        relatedObjective: a.related_objective,
+        partyOneId: a.party_one_id,
+        partyOneConfirmed: Boolean(a.party_one_confirmed),
+        partyOneStatement: a.party_one_statement || '',
+        partyTwoId: a.party_two_id,
+        partyTwoConfirmed: Boolean(a.party_two_confirmed),
+        partyTwoStatement: a.party_two_statement || '',
+        evidenceLinks: a.evidence_links || [],
+        status: a.status || 'pending',
+        resolutionNotes: a.resolution_notes || undefined,
+        createdAt: a.created_at
+      })),
+      disputes: disputesRows.map((d: any) => ({
+        id: d.id,
+        communityId: d.community_id,
+        contributionId: d.contribution_id,
+        filedById: d.filed_by_id,
+        reason: d.reason,
+        evidenceLinks: d.evidence_links || [],
+        assignedReviewerId: d.assigned_reviewer_id || undefined,
+        status: d.status || 'open',
+        resolutionNotes: d.resolution_notes || undefined,
+        auditTrail: d.audit_trail || [],
+        createdAt: d.created_at
+      })),
+      outcomes: outcomesRows.map((o: any) => ({
+        id: o.id,
+        communityId: o.community_id,
+        objective: o.objective,
+        participatingMemberIds: o.participating_member_ids || [],
+        deliveredResult: o.delivered_result,
+        confirmationStatus: o.confirmation_status || 'pending',
+        evidenceUrls: o.evidence_urls || [],
+        date: o.date,
+        shareable: Boolean(o.shareable)
+      })),
+      portfolioItems: portfolioRows.map((p: any) => ({
+        id: p.id,
+        userId: p.user_id,
+        outcomeRecordId: p.outcome_record_id,
+        title: p.title,
+        roleDescription: p.role_description || '',
+        communityName: p.community_name || '',
+        featured: Boolean(p.featured),
+        isPublic: p.is_public !== false
+      })),
+      knowledge: knowledgeRows.map((k: any) => ({
+        id: k.id,
+        communityId: k.community_id,
+        title: k.title,
+        titleAr: k.title_ar || undefined,
+        content: k.content,
+        category: k.category || 'General',
+        authorId: k.author_id,
+        createdAt: k.created_at,
+        lastReviewedDate: k.last_reviewed_date,
+        reviewDueIntervalDays: k.review_due_interval_days || 30,
+        version: k.version || 1,
+        status: k.status || 'current',
+        sources: k.sources || [],
+        supersededById: k.superseded_by_id || undefined
+      })),
+      sourceCards: sourceCardRows.map((s: any) => ({
+        id: s.id,
+        communityId: s.community_id,
+        factualClaim: s.factual_claim,
+        primarySource: s.primary_source,
+        sourceContext: s.source_context || '',
+        reviewerId: s.reviewer_id,
+        reviewedDate: s.reviewed_date,
+        uncertaintyNotes: s.uncertainty_notes || undefined,
+        isCurrent: s.is_current !== false
+      })),
+      links: linksRows.map((l: any) => ({
+        id: l.id,
+        communityId: l.community_id,
+        linkType: l.link_type,
+        slug: l.slug,
+        title: l.title,
+        description: l.description || '',
+        targetEntityId: l.target_entity_id || undefined,
+        audience: l.audience || 'public',
+        requiredRole: l.required_role || undefined,
+        expiresAt: l.expires_at || undefined,
+        maxUses: l.max_uses ?? undefined,
+        isRevoked: Boolean(l.is_revoked),
+        referralCode: l.referral_code || undefined,
+        stats: l.stats || { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 },
+        createdAt: l.created_at
+      })),
+      events: eventsRows.map((e: any) => ({
+        id: e.id,
+        communityId: e.community_id,
+        title: e.title,
+        description: e.description || '',
+        date: e.date,
+        location: e.location || '',
+        rsvps: e.rsvps || [],
+        confirmedAttendees: e.confirmed_attendees || []
+      })),
+      agentKits: agentKitsRows.map((k: any) => ({
+        id: k.id,
+        communityId: k.community_id,
+        name: k.name,
+        nameAr: k.name_ar || undefined,
+        trigger: k.trigger_event,
+        conditions: k.conditions || '',
+        allowedActions: k.allowed_actions || [],
+        requiresHumanApproval: Boolean(k.requires_human_approval),
+        status: k.status || 'active',
+        executionCount: k.execution_count || 0,
+        lastExecutedAt: k.last_executed_at || undefined,
+        actionLog: k.action_log || []
+      })),
+      notifications: notificationsRows.map((n: any) => ({
+        id: n.id,
+        userId: n.user_id,
+        communityId: n.community_id,
+        title: n.title,
+        message: n.message,
+        linkUrl: n.link_url || '/hub',
+        type: n.type || 'event',
+        read: Boolean(n.read),
+        channelAttempts: n.channel_attempts || { inApp: true, discord: false, telegram: false },
+        createdAt: n.created_at
+      })),
+      announcements: announcementsRows.map((a: any) => ({
+        id: a.id,
+        communityId: a.community_id,
+        authorId: a.author_id,
+        title: a.title,
+        message: a.message,
+        category: a.category || 'update',
+        pinned: Boolean(a.pinned),
+        channels: a.channels || { inApp: true, discord: false, telegram: false },
+        deliveryStatus: a.delivery_status || { inApp: 'sent', discord: 'skipped_not_configured', telegram: 'skipped_not_configured' },
+        createdAt: a.created_at
+      })),
+      inviteCodes: inviteCodesRows.map((i: any) => ({
+        id: i.id,
+        communityId: i.community_id,
+        code: i.code,
+        createdBy: i.created_by,
+        roleAssigned: i.role_assigned || 'member',
+        maxUses: i.max_uses || 1,
+        usesCount: i.uses_count || 0,
+        expiresAt: i.expires_at || undefined,
+        isRevoked: Boolean(i.is_revoked),
+        createdAt: i.created_at
+      })),
+      moderationActions: moderationRows.map((m: any) => ({
+        id: m.id,
+        communityId: m.community_id,
+        targetUserId: m.target_user_id,
+        actorId: m.actor_id,
+        action: m.action,
+        reason: m.reason || '',
+        createdAt: m.created_at
+      })),
+      pendingCheckouts: pendingCheckoutsRows.map((p: any) => ({
+        id: p.id,
+        communityId: p.community_id,
+        userId: p.user_id,
+        planId: p.plan_id,
+        provider: p.provider || 'whop',
+        checkoutUrl: p.checkout_url,
+        status: p.status || 'pending',
+        createdAt: p.created_at,
+        expiresAt: p.expires_at,
+        completedAt: p.completed_at || undefined
+      })),
+      scheduledPosts: scheduledPostsRows.map((p: any) => ({
+        id: p.id,
+        communityId: p.community_id,
+        authorId: p.author_id,
+        title: p.title,
+        message: p.message,
+        channels: p.channels || { inApp: true, discord: false, telegram: false },
+        scheduledFor: p.scheduled_for,
+        status: p.status || 'scheduled',
+        publishedAt: p.published_at || undefined,
+        error: p.error || undefined,
+        createdAt: p.created_at
+      })),
+      communityApiKeys: apiKeysRows.map((k: any) => ({
+        id: k.id,
+        communityId: k.community_id,
+        name: k.name,
+        keyPrefix: k.key_prefix,
+        keyHash: k.key_hash,
+        scopes: k.scopes || ['read'],
+        createdBy: k.created_by,
+        createdAt: k.created_at,
+        lastUsedAt: k.last_used_at || undefined,
+        revokedAt: k.revoked_at || undefined
+      })),
+      outboundWebhooks: outboundWebhooksRows.map((w: any) => ({
+        id: w.id,
+        communityId: w.community_id,
+        name: w.name,
+        url: w.url,
+        secretHash: w.secret_hash,
+        events: w.events || [],
+        active: Boolean(w.active),
+        createdBy: w.created_by,
+        createdAt: w.created_at,
+        lastTriggeredAt: w.last_triggered_at || undefined
+      })),
+      webhookDeliveries: webhookDeliveriesRows.map((d: any) => ({
+        id: d.id,
+        webhookId: d.webhook_id,
+        communityId: d.community_id,
+        eventType: d.event_type,
+        statusCode: d.status_code ?? undefined,
+        success: Boolean(d.success),
+        error: d.error || undefined,
+        deliveredAt: d.delivered_at
+      })),
+      webhookEvents: paymentEventsRows.map((e: any) => ({
+        id: e.id,
+        provider: e.provider || 'whop',
+        eventId: e.event_id,
+        eventType: e.event_type,
+        communityId: e.community_id || undefined,
+        payload: e.payload || {},
+        processed: Boolean(e.processed),
+        processedAt: e.processed_at || undefined,
+        error: e.error || undefined,
+        receivedAt: e.received_at
+      })),
+      botConversationStates: botStatesRows.map((s: any) => ({
+        id: s.id,
+        platform: s.platform,
+        externalUserId: s.external_user_id,
+        chatId: s.chat_id,
+        communityId: s.community_id || undefined,
+        flow: s.flow,
+        step: s.step,
+        payload: s.payload || {},
+        createdAt: s.created_at,
+        updatedAt: s.updated_at,
+        expiresAt: s.expires_at
+      })),
+      botInteractionLogs: botLogsRows.map((l: any) => ({
+        id: l.id,
+        platform: l.platform,
+        communityId: l.community_id || undefined,
+        externalUserId: l.external_user_id || undefined,
+        userId: l.user_id || undefined,
+        chatId: l.chat_id || undefined,
+        interactionType: l.interaction_type || 'command',
+        actionName: l.action_name || 'unknown',
+        status: l.status || 'ok',
+        errorMessage: l.error_message || undefined,
+        latencyMs: l.latency_ms ?? undefined,
+        metadata: l.metadata || {},
+        createdAt: l.created_at
+      })),
+      dataMode: singletonKv?.dataMode || undefined,
+      processedInteractionIds: Array.isArray(singletonKv?.processedInteractionIds)
+        ? singletonKv.processedInteractionIds
+        : undefined
     };
   } catch (err: any) {
     console.error('[Supabase Hydrate Exception]:', err.message);

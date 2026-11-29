@@ -6,6 +6,7 @@ import {
   Community,
   CommunityEvent,
   CommunityLink,
+  CommunityMembership,
   Contribution,
   Dispute,
   ExpertProfile,
@@ -52,6 +53,7 @@ export interface ActionLinkViewProps {
   link: CommunityLink;
   community: Community;
   communities: Community[];
+  memberships?: CommunityMembership[];
   authUser: User | null;
   users: User[];
   requests: NeedSignalRequest[];
@@ -96,6 +98,7 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
   link,
   community,
   communities,
+  memberships = [],
   authUser,
   users,
   requests,
@@ -132,8 +135,14 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
 
   const isOwnerOrStaff = useMemo(() => {
     if (!authUser) return false;
-    return authUser.platformRole === 'platform_admin' || community.ownerId === authUser.id;
-  }, [authUser, community.ownerId]);
+    if (authUser.platformRole === 'platform_admin' || community.ownerId === authUser.id) return true;
+    const mem = memberships.find((m) => m.communityId === community.id && m.userId === authUser.id);
+    return Boolean(
+      mem &&
+        mem.moderationStatus !== 'suspended' &&
+        ['community_owner', 'admin', 'moderator', 'reviewer', 'event_organizer'].includes(mem.role)
+    );
+  }, [authUser, community.id, community.ownerId, memberships]);
 
   const openRequests = useMemo(
     () => requests.filter((r) => ['open', 'receiving_offers', 'in_progress'].includes(r.status)),

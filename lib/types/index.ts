@@ -62,6 +62,9 @@ export interface DevEmail {
   text: string;
   resetUrl?: string;
   resetToken?: string;
+  deliveryProvider?: 'resend' | 'dev_inbox';
+  deliveryStatus?: 'sent' | 'failed' | 'queued';
+  deliveryError?: string;
   sentAt: string;
 }
 
@@ -83,6 +86,28 @@ export interface MemberPassport {
   collaborationPreferences: string;
   portfolioLinks: string[];
   isPublic: boolean;
+}
+
+export interface BotReadinessChecklist {
+  credentialsValid: boolean;
+  botInGroup: boolean;
+  permissionsValid: boolean;
+  webhookActive: boolean;
+  mappingValid: boolean;
+  e2eTested: boolean;
+  lastE2eTestedAt?: string;
+}
+
+export interface BotServiceSettings {
+  autoBroadcastRequests?: boolean;
+  autoBroadcastTasks?: boolean;
+  autoBroadcastContributions?: boolean;
+  enableHelpRequests?: boolean;
+  enableTasks?: boolean;
+  enableContributions?: boolean;
+  enableEvents?: boolean;
+  allowedCreatorRoles?: UserRole[];
+  allowedReviewerRoles?: UserRole[];
 }
 
 export interface Community {
@@ -110,6 +135,9 @@ export interface Community {
     menuMessageId?: string;
     lastChecked?: string;
     lastError?: string;
+    lastE2eTestedAt?: string;
+    readiness?: BotReadinessChecklist;
+    serviceSettings?: BotServiceSettings;
   };
   telegramConfig: {
     connected: boolean;
@@ -119,15 +147,22 @@ export interface Community {
     status: 'not_configured' | 'unverified' | 'connected' | 'error' | 'not_connected' | 'setup_required' | 'bot_not_installed' | 'verification_pending' | 'connected_and_verified' | 'connected_with_restricted_permissions' | 'disconnected';
     botMembership?: boolean;
     botIsAdmin?: boolean;
+    permissions?: string[];
+    missingPermissions?: string[];
     webhookActive?: boolean;
+    commandsRegistered?: number;
     menuMessageId?: string;
     lastChecked?: string;
     lastError?: string;
+    lastE2eTestedAt?: string;
+    readiness?: BotReadinessChecklist;
+    serviceSettings?: BotServiceSettings;
   };
   connectedDiscordServers?: {
     serverId: string;
     serverName: string;
     channelId?: string;
+    channelName?: string;
     status: string;
     connectedAt: string;
   }[];
@@ -145,6 +180,12 @@ export interface Community {
     requiresReview: boolean;
   }[];
   welcomeMessage?: string;
+  branding?: {
+    accentColor?: string;
+    logoUrl?: string;
+    hidePoweredByBadge?: boolean;
+    customHeaderText?: string;
+  };
   settings?: {
     autoAnnounceVerifiedOutcomes?: boolean;
     requireInviteCode?: boolean;
@@ -605,6 +646,13 @@ export interface IntegrationCheckResult {
   pendingUpdateCount?: number;
   lastErrorMessage?: string;
   lastErrorDate?: number;
+  botInGroup?: boolean;
+  permissionsValid?: boolean;
+  permissions?: string[];
+  missingPermissions?: string[];
+  commandsRegistered?: number;
+  readiness?: BotReadinessChecklist;
+  channels?: { id: string; name: string; type: number }[];
   checkedAt: string;
 }
 
@@ -737,5 +785,104 @@ export interface ModerationAction {
   reason: string;
   createdAt: string;
 }
+
+export interface PendingCheckout {
+  id: string;
+  communityId: string;
+  userId: string;
+  planId: string;
+  provider: PaymentProvider;
+  checkoutUrl: string;
+  status: 'pending' | 'completed' | 'expired' | 'canceled';
+  createdAt: string;
+  expiresAt: string;
+  completedAt?: string;
+}
+
+export interface ScheduledPost {
+  id: string;
+  communityId: string;
+  authorId: string;
+  title: string;
+  message: string;
+  channels: {
+    inApp: boolean;
+    discord: boolean;
+    telegram: boolean;
+  };
+  scheduledFor: string;
+  status: 'scheduled' | 'published' | 'failed' | 'canceled';
+  publishedAt?: string;
+  error?: string;
+  createdAt: string;
+}
+
+export interface CommunityApiKey {
+  id: string;
+  communityId: string;
+  name: string;
+  keyPrefix: string;
+  keyHash: string;
+  scopes: ('read' | 'write' | 'webhooks')[];
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+}
+
+export interface OutboundWebhook {
+  id: string;
+  communityId: string;
+  name: string;
+  url: string;
+  secretHash: string;
+  events: string[];
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+  lastTriggeredAt?: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  webhookId: string;
+  communityId: string;
+  eventType: string;
+  statusCode?: number;
+  success: boolean;
+  error?: string;
+  deliveredAt: string;
+}
+
+export interface BotConversationState {
+  id: string;
+  platform: 'discord' | 'telegram';
+  externalUserId: string;
+  chatId: string;
+  communityId?: string;
+  flow: string;
+  step: string;
+  payload: Record<string, any>;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface BotInteractionLog {
+  id: string;
+  platform: 'discord' | 'telegram';
+  communityId?: string;
+  externalUserId?: string;
+  userId?: string;
+  chatId?: string;
+  interactionType: 'command' | 'callback' | 'modal' | 'select' | 'message' | 'membership' | 'test_message' | 'webhook';
+  actionName: string;
+  status: 'ok' | 'rejected' | 'error';
+  errorMessage?: string;
+  latencyMs?: number;
+  metadata?: Record<string, any>;
+  createdAt: string;
+}
+
 
 

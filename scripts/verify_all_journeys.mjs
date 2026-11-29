@@ -1,7 +1,7 @@
 // Comprehensive End-to-End Verification Suite for Community OS
 // Covers Journeys A through F, Discord & Telegram Adapters, and Security Invariants
 
-const BASE_URL = 'http://localhost:3000';
+const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:3000';
 
 let passedChecks = 0;
 let failedChecks = 0;
@@ -140,7 +140,9 @@ async function runTests() {
   const createdCommunityId = newCommData.item?.id || newCommData.result?.id;
 
   // Verify that creator is automatically 'community_owner' in membership table
-  const verifyDbRes = await fetch(`${BASE_URL}/api/data?communityId=all`);
+  const verifyDbRes = await fetch(`${BASE_URL}/api/data?communityId=all`, {
+    headers: { Cookie: cookieOwner }
+  });
   const verifyDbData = await verifyDbRes.json();
   const ownerMembership = verifyDbData.data?.memberships?.find(
     m => m.communityId === createdCommunityId && m.userId === ownerUserId
@@ -841,24 +843,42 @@ async function runTests() {
   );
 
   // 28. Verified Whop Webhook: Upgrades community to Community Pro ($15/mo)
+  const cryptoMod = await import('crypto');
+  const buildWhopHeaders = (evtId, rawBody) => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const h = {
+      'Content-Type': 'application/json',
+      'webhook-id': evtId,
+      'webhook-timestamp': ts
+    };
+    const secret = process.env.WHOP_WEBHOOK_SECRET;
+    if (secret) {
+      const key = secret.startsWith('whsec_') || secret.startsWith('ws_')
+        ? Buffer.from(secret.replace(/^(whsec_|ws_)/, ''), 'base64')
+        : Buffer.from(secret, 'utf8');
+      const sig = cryptoMod.createHmac('sha256', key).update(`${evtId}.${ts}.${rawBody}`, 'utf8').digest('base64');
+      h['webhook-signature'] = `v1,${sig}`;
+    }
+    return h;
+  };
+
   const mockWhopEventId = `whop_evt_test_${Date.now()}`;
+  const whopValidBody = JSON.stringify({
+    action: 'membership.went_valid',
+    id: `sub_whop_${Date.now()}`,
+    data: {
+      id: `whop_sub_${Date.now()}`,
+      plan_id: 'plan_EnLTk9EEABS5m',
+      user_id: 'usr_whop_payer',
+      custom_metadata: {
+        community_id: 'comm_devforge'
+      }
+    }
+  });
   const whopWebhookRes = await fetch(`${BASE_URL}/api/webhooks/whop`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'webhook-id': mockWhopEventId
-    },
-    body: JSON.stringify({
-      action: 'membership.went_valid',
-      id: `sub_whop_${Date.now()}`,
-      data: {
-        id: `whop_sub_${Date.now()}`,
-        user_id: 'usr_whop_payer',
-        custom_metadata: {
-          community_id: 'comm_devforge'
-        }
-      }
-    })
+    headers: buildWhopHeaders(mockWhopEventId, whopValidBody),
+    body: whopValidBody
   });
   const whopWebhookData = await whopWebhookRes.json();
   assert(
@@ -878,20 +898,19 @@ async function runTests() {
   );
 
   // 30. Idempotent Payment Event Processing: Duplicate event rejected safely
+  const whopDupBody = JSON.stringify({
+    action: 'membership.went_valid',
+    id: `sub_whop_${Date.now()}`,
+    data: {
+      id: `whop_sub_${Date.now()}`,
+      plan_id: 'plan_EnLTk9EEABS5m',
+      custom_metadata: { community_id: 'comm_devforge' }
+    }
+  });
   const duplicateWebhookRes = await fetch(`${BASE_URL}/api/webhooks/whop`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'webhook-id': mockWhopEventId
-    },
-    body: JSON.stringify({
-      action: 'membership.went_valid',
-      id: `sub_whop_${Date.now()}`,
-      data: {
-        id: `whop_sub_${Date.now()}`,
-        custom_metadata: { community_id: 'comm_devforge' }
-      }
-    })
+    headers: buildWhopHeaders(mockWhopEventId, whopDupBody),
+    body: whopDupBody
   });
   const duplicateWebhookData = await duplicateWebhookRes.json();
   assert(
@@ -900,20 +919,20 @@ async function runTests() {
   );
 
   // 31. Graceful Cancellation & Downgrade to Free: Preserves community data
+  const cancelEvtId = `whop_evt_cancel_${Date.now()}`;
+  const whopCancelBody = JSON.stringify({
+    action: 'membership.went_invalid',
+    id: `whop_sub_cancel`,
+    data: {
+      id: `whop_sub_cancel`,
+      plan_id: 'plan_EnLTk9EEABS5m',
+      custom_metadata: { community_id: 'comm_devforge' }
+    }
+  });
   const cancelWebhookRes = await fetch(`${BASE_URL}/api/webhooks/whop`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'webhook-id': `whop_evt_cancel_${Date.now()}`
-    },
-    body: JSON.stringify({
-      action: 'membership.went_invalid',
-      id: `whop_sub_cancel`,
-      data: {
-        id: `whop_sub_cancel`,
-        custom_metadata: { community_id: 'comm_devforge' }
-      }
-    })
+    headers: buildWhopHeaders(cancelEvtId, whopCancelBody),
+    body: whopCancelBody
   });
   const cancelWebhookData = await cancelWebhookRes.json();
   const downgradedSubRes = await fetch(`${BASE_URL}/api/billing/subscription?communityId=comm_devforge`);

@@ -163,8 +163,7 @@ export async function exchangeTelegramAuthorizationCode(
 ): Promise<{ success: boolean; idToken?: string; error?: string }> {
   const env = getRuntimeEnv(explicitEnv);
   const clientId = getTelegramOidcClientId(env);
-  const clientSecret =
-    env.TELEGRAM_OIDC_CLIENT_SECRET || env.TELEGRAM_BOT_TOKEN || '';
+  const clientSecret = (env.TELEGRAM_OIDC_CLIENT_SECRET || '').trim();
 
   // Allow test mock code ONLY in non-production environments
   if (params.code.startsWith('mock_test_oidc_code_') && env.NODE_ENV !== 'production') {
@@ -187,16 +186,19 @@ export async function exchangeTelegramAuthorizationCode(
       code_verifier: params.codeVerifier
     });
 
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json'
+    };
+
     if (clientSecret) {
-      body.append('client_secret', clientSecret.trim());
+      body.append('client_secret', clientSecret);
+      headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
     }
 
     const tokenRes = await fetch(TELEGRAM_OIDC_TOKEN_ENDPOINT, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json'
-      },
+      headers,
       body: body.toString()
     });
 
@@ -219,7 +221,7 @@ export async function exchangeTelegramAuthorizationCode(
 /**
  * Fetch and cache Telegram OIDC JWKS public keys
  */
-export async function fetchTelegramJwks(): Promise<any[]> {
+export async function fetchTelegramJwks(explicitEnv?: CloudflareEnv): Promise<any[]> {
   const now = Date.now();
   if (cachedJwks && now - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS) {
     return cachedJwks.keys;
@@ -235,9 +237,13 @@ export async function fetchTelegramJwks(): Promise<any[]> {
       }
     }
   } catch {
-    // If external endpoint is unreachable, fallback below
+    // Fallback strictly disabled in production
   }
 
+  const env = getRuntimeEnv(explicitEnv);
+  if (env.NODE_ENV === 'production') {
+    return [];
+  }
   return [getTestKeypair().jwk];
 }
 
@@ -252,9 +258,12 @@ export async function fetchTelegramJwks(): Promise<any[]> {
 export async function verifyTelegramIdToken(
   idToken: string,
   expectedNonce: string,
-  expectedClientId?: string
+  expectedClientId?: string,
+  explicitEnv?: CloudflareEnv
 ): Promise<{ valid: boolean; payload?: TelegramIdTokenPayload; error?: string }> {
   try {
+    const env = getRuntimeEnv(explicitEnv);
+    const isProd = env.NODE_ENV === 'production';
     const parts = idToken.split('.');
     if (parts.length !== 3) {
       return { valid: false, error: 'Malformed JWT: must have 3 segments' };
@@ -271,10 +280,14 @@ export async function verifyTelegramIdToken(
       return { valid: false, error: `Unsupported JWT signature algorithm: ${header.alg}` };
     }
 
-    // 2. Fetch JWKS public keys
-    const jwks = header.kid === 'oidc-test-1'
-      ? [getTestKeypair().jwk]
-      : await fetchTelegramJwks();
+    // 2. Fetch JWKS public keys (test keypair strictly disabled in production)
+    if (isProd && header.kid === 'oidc-test-1') {
+      return { valid: false, error: 'Test OIDC signing key is rejected in production' };
+    }
+    const jwks =
+      !isProd && header.kid === 'oidc-test-1'
+        ? [getTestKeypair().jwk]
+        : await fetchTelegramJwks(env);
     const key = jwks.find((k) => k.kid === header.kid) || jwks[0];
     if (!key) {
       return { valid: false, error: `Matching JWKS key not found for kid: ${header.kid}` };

@@ -16,6 +16,7 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
   lang
 }) => {
   const t = translations[lang];
+  const isAr = lang === 'ar';
 
   const [results, setResults] = useState<JourneyTestResult[]>(initialResults);
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -50,7 +51,7 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
   const passedTests = results.filter((r) => r.passed).length;
 
   return (
-    <div className="space-y-6">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
       {errorMsg && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-300 flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
@@ -63,11 +64,15 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-amber-400" />
             <h2 className="text-base font-bold tracking-tight text-white">
-              End-to-End User Journey Verification Suite (Journeys A through L)
+              {isAr
+                ? 'منظومة التحقق من رحلات المستخدم الشاملة (A إلى L)'
+                : 'End-to-End User Journey Verification Suite (Journeys A through L)'}
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Executes empirical database assertions verifying all 12 core user journeys specified in Section 26 of the master spec.
+            {isAr
+              ? 'ينفذ اختبارات فعلية على قاعدة البيانات للتحقق من سلامة مسارات المستخدم الـ 12 الأساسية.'
+              : 'Executes empirical database assertions verifying all 12 core user journeys specified in Section 26 of the master spec.'}
           </p>
         </div>
 
@@ -77,7 +82,7 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
               <span className="text-emerald-400 font-bold">{passedTests}</span>
               <span className="text-slate-500"> / </span>
               <span className="text-white font-bold">{totalTests}</span>
-              <span className="text-slate-400 ml-1.5">Passed</span>
+              <span className="text-slate-400 ms-1.5">{isAr ? 'ناجح' : 'Passed'}</span>
             </div>
           )}
 
@@ -92,14 +97,18 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
             ) : (
               <Play className="h-3.5 w-3.5" />
             )}
-            <span>{isRunning ? 'Running Live Assertions...' : 'Execute All 12 Journeys'}</span>
+            <span>
+              {isRunning
+                ? isAr ? 'جارٍ تشغيل الاختبارات...' : 'Running Live Assertions...'
+                : isAr ? 'تشغيل كافة المسارات (12)' : 'Execute All 12 Journeys'}
+            </span>
           </button>
         </div>
       </div>
 
       {lastExecuted && (
         <div className="text-[11px] font-mono text-slate-400">
-          Last verification executed at: {lastExecuted}
+          {isAr ? 'آخر تنفيذ للتحقق في:' : 'Last verification executed at:'} {lastExecuted}
         </div>
       )}
 
@@ -108,10 +117,12 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-12 text-center space-y-3">
           <AlertCircle className="mx-auto h-8 w-8 text-amber-400/80" />
           <h3 className="text-sm font-semibold text-white">
-            Ready to Verify Community OS Architecture
+            {isAr ? 'جاهز للتحقق من بنية Community OS' : 'Ready to Verify Community OS Architecture'}
           </h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Click &quot;Execute All 12 Journeys&quot; above to run automated regression checks against multi-tenancy, NeedSignal, QuestLoop, TrustGraph, Poll2Plan, and Discord/Telegram adapters.
+            {isAr
+              ? 'اضغط على "تشغيل كافة المسارات" لتنفيذ فحوصات تلقائية على تعدد المجتمعات، الطلبات، المهام، الثقة، التصويت، وتكامل ديسكورد وتيلغرام.'
+              : 'Click "Execute All 12 Journeys" above to run automated regression checks against multi-tenancy, NeedSignal, QuestLoop, TrustGraph, Poll2Plan, and Discord/Telegram adapters.'}
           </p>
         </div>
       ) : (
@@ -138,12 +149,12 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
                   {res.passed ? (
                     <span className="flex items-center gap-1 text-[11px] font-mono text-emerald-400 bg-emerald-950/60 border border-emerald-800/40 px-2 py-0.5 rounded">
                       <CheckCircle2 className="h-3 w-3" />
-                      <span>Passed</span>
+                      <span>{isAr ? 'ناجح' : 'Passed'}</span>
                     </span>
                   ) : (
                     <span className="flex items-center gap-1 text-[11px] font-mono text-rose-400 bg-rose-950/60 border border-rose-800/40 px-2 py-0.5 rounded">
                       <XCircle className="h-3 w-3" />
-                      <span>Failed</span>
+                      <span>{isAr ? 'فشل' : 'Failed'}</span>
                     </span>
                   )}
                 </div>
@@ -162,8 +173,8 @@ export const TestingSuiteSection: React.FC<TestingSuiteSectionProps> = ({
                       <span className="text-slate-300 font-medium">{st.step}</span>
                     </div>
                     {st.evidence && (
-                      <div className="ml-5 text-[11px] font-mono text-slate-400">
-                        Evidence: {st.evidence}
+                      <div className="ms-5 text-[11px] font-mono text-slate-400">
+                        {isAr ? 'الدليل:' : 'Evidence:'} {st.evidence}
                       </div>
                     )}
                   </div>

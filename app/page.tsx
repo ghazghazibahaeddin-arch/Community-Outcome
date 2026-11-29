@@ -10,6 +10,7 @@ import { CreateCommunityModal } from '@/components/CreateCommunityModal';
 import { NeedSignalSection } from '@/components/NeedSignalSection';
 import { QuestLoopSection } from '@/components/QuestLoopSection';
 import { Poll2PlanSection } from '@/components/Poll2PlanSection';
+import { ExpertsBookingSection } from '@/components/ExpertsBookingSection';
 import { TrustGraphSection } from '@/components/TrustGraphSection';
 import { PassportPortfolioSection } from '@/components/PassportPortfolioSection';
 import { LinkManagerSection } from '@/components/LinkManagerSection';
@@ -59,7 +60,13 @@ import {
   CommunityInviteCode,
   ModerationAction,
   CommunityEvent,
-  AuditLogItem
+  AuditLogItem,
+  ScheduledPost,
+  CommunityApiKey,
+  OutboundWebhook,
+  WebhookDelivery,
+  ExpertProfile,
+  Appointment
 } from '@/lib/types';
 import { CommunityOutcomeAnalytics } from '@/lib/services/analytics';
 import {
@@ -79,7 +86,9 @@ import {
   Bot,
   FlaskConical,
   ListChecks,
-  Compass
+  Compass,
+  Vote,
+  CalendarClock
 } from 'lucide-react';
 
 export default function HomePage() {
@@ -144,6 +153,12 @@ export default function HomePage() {
   const [moderationActions, setModerationActions] = useState<ModerationAction[]>([]);
   const [events, setEvents] = useState<CommunityEvent[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [scheduledPosts, setScheduledPosts] = useState<ScheduledPost[]>([]);
+  const [communityApiKeys, setCommunityApiKeys] = useState<CommunityApiKey[]>([]);
+  const [outboundWebhooks, setOutboundWebhooks] = useState<OutboundWebhook[]>([]);
+  const [webhookDeliveries, setWebhookDeliveries] = useState<WebhookDelivery[]>([]);
+  const [expertProfiles, setExpertProfiles] = useState<ExpertProfile[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [subscription, setSubscription] = useState<CommunitySubscription | undefined>(undefined);
   const [entitlements, setEntitlements] = useState<any>(undefined);
   const [analytics, setAnalytics] = useState<CommunityOutcomeAnalytics>({
@@ -233,6 +248,22 @@ export default function HomePage() {
       const isIdentityLinkedRedirect =
         subtab === 'identity' || accountUpdated === 'discord_linked' || connected === 'telegram';
 
+      const moduleTabs = [
+        'hub',
+        'requests',
+        'tasks',
+        'polls',
+        'experts',
+        'trust',
+        'passport',
+        'links',
+        'knowledge',
+        'analytics',
+        'integrations',
+        'tests'
+      ];
+      const isModuleTab = Boolean(tab && moduleTabs.includes(tab));
+
       const isKnownTab =
         tab === 'member' ||
         tab === 'owner' ||
@@ -240,7 +271,8 @@ export default function HomePage() {
         tab === 'billing' ||
         tab === 'pricing' ||
         tab === 'devices' ||
-        tab === 'privacy';
+        tab === 'privacy' ||
+        isModuleTab;
 
       if (isKnownTab || isDiscordGuildConnected || isIdentityLinkedRedirect || Boolean(effectiveInvite)) {
         explicitTabRef.current = true;
@@ -300,8 +332,11 @@ export default function HomePage() {
             setWorkspaceMode('owner');
           } else if (tab === 'member' || isIdentityLinkedRedirect || Boolean(effectiveInvite)) {
             setWorkspaceMode('member');
-          } else if (tab === 'modules') {
+          } else if (tab === 'modules' || isModuleTab) {
             setWorkspaceMode('modules');
+            if (isModuleTab && tab) {
+              setActiveTab(tab);
+            }
           } else if (tab === 'billing' || tab === 'pricing') {
             setWorkspaceMode('billing');
           } else if (tab === 'devices') {
@@ -404,6 +439,12 @@ export default function HomePage() {
         setModerationActions(d.moderationActions || []);
         setEvents(d.events || []);
         setAuditLogs(d.auditLogs || []);
+        setScheduledPosts(d.scheduledPosts || []);
+        setCommunityApiKeys(d.communityApiKeys || []);
+        setOutboundWebhooks(d.outboundWebhooks || []);
+        setWebhookDeliveries(d.webhookDeliveries || []);
+        setExpertProfiles(d.expertProfiles || []);
+        setAppointments(d.appointments || []);
         if (d.subscription) setSubscription(d.subscription);
         if (d.entitlements) setEntitlements(d.entitlements);
         if (d.dataMode) setDataMode(d.dataMode);
@@ -537,6 +578,13 @@ export default function HomePage() {
       const hasGovernanceAccess = isOwner || ['admin', 'moderator', 'reviewer', 'task_manager'].includes(newRole);
       if (!hasGovernanceAccess && workspaceMode === 'owner') {
         setWorkspaceMode('member');
+        setStatusBanner({
+          type: 'info',
+          text:
+            lang === 'ar'
+              ? `تم الانتقال تلقائياً إلى مساحة العضو لأنك عضو في "${targetComm.name}".`
+              : `Switched to Member Space — you participate in "${targetComm.name}" as a ${newRole}.`
+        });
       }
     }
   };
@@ -750,6 +798,8 @@ export default function HomePage() {
         lang={lang}
         onToggleLang={handleToggleLang}
         returnTo={safeReturnTo || undefined}
+        externalError={statusBanner?.type === 'error' ? statusBanner.text : null}
+        onDismissExternalError={() => setStatusBanner(null)}
         onAuthenticated={(user, defaultWorkspace, isNewSignup) => {
           if (safeReturnTo && typeof window !== 'undefined') {
             window.location.assign(safeReturnTo);
@@ -807,6 +857,7 @@ export default function HomePage() {
         onSelectOwnerSection={(sec) => setOwnerSection(sec)}
         authUser={authUser}
         currentUserRole={currentUserRole}
+        memberships={memberships}
         onSignOut={handleSignOut}
         onOpenCreateCommunity={() => setIsCreateCommunityOpen(true)}
         onOpenAccountSettings={() => setIsAccountSettingsOpen(true)}
@@ -896,6 +947,10 @@ export default function HomePage() {
                 inviteCodes={inviteCodes}
                 auditLogs={auditLogs}
                 moderationActions={moderationActions}
+                scheduledPosts={scheduledPosts}
+                communityApiKeys={communityApiKeys}
+                outboundWebhooks={outboundWebhooks}
+                webhookDeliveries={webhookDeliveries}
                 ownerActionItems={ownerActionItems}
                 dataMode={dataMode}
                 lang={lang}
@@ -996,7 +1051,9 @@ export default function HomePage() {
                           items: [
                             { id: 'hub', label: t.navigation.hub, icon: Compass },
                             { id: 'requests', label: t.navigation.requests, icon: MessageSquare },
-                            { id: 'tasks', label: t.navigation.tasks, icon: ListChecks }
+                            { id: 'tasks', label: t.navigation.tasks, icon: ListChecks },
+                            { id: 'polls', label: lang === 'ar' ? 'التصويت والوعود' : 'Polls & Promises', icon: Vote },
+                            { id: 'experts', label: lang === 'ar' ? 'الخبراء والمواعيد' : 'Experts & Hours', icon: CalendarClock }
                           ]
                         },
                         {
@@ -1061,13 +1118,19 @@ export default function HomePage() {
                         <div className="max-w-3xl space-y-3">
                           <div className="flex items-center gap-2 text-xs font-mono text-indigo-400">
                             <ShieldCheck className="h-4 w-4" />
-                            <span>Universal Community Link System · Multi-Platform Gateway</span>
+                            <span>
+                              {lang === 'ar'
+                                ? 'نظام الروابط الشاملة للمجتمع · بوابة متعددة المنصات'
+                                : 'Universal Community Link System · Multi-Platform Gateway'}
+                            </span>
                           </div>
                           <h2 className="text-xl md:text-2xl font-bold tracking-tight text-white">
                             {t.appTagline}
                           </h2>
                           <p className="text-xs md:text-sm text-slate-300 leading-relaxed">
-                            Operating seamlessly across Discord servers, Telegram groups, and the web platform. Turn unstructured conversations into verified deliverables, mutual attestations, and portable contributor records.
+                            {lang === 'ar'
+                              ? 'يعمل بسلاسة عبر خوادم Discord ومجموعات Telegram والمنصة الإلكترونية. حوّل النقاشات اليومية إلى مخرجات موثقة وشهادات ثقة متبادلة وسجلات إنجاز قابلة للنقل.'
+                              : 'Operating seamlessly across Discord servers, Telegram groups, and the web platform. Turn unstructured conversations into verified deliverables, mutual attestations, and portable contributor records.'}
                           </p>
                           <div className="pt-2 flex flex-wrap gap-3">
                             <button
@@ -1078,11 +1141,18 @@ export default function HomePage() {
                               <span>{t.needSignal.newRequest}</span>
                             </button>
                             <button
+                              onClick={() => setActiveTab('polls')}
+                              className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-950/20 px-4 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900/40 transition-colors"
+                            >
+                              <Vote className="h-3.5 w-3.5 text-sky-400" />
+                              <span>{lang === 'ar' ? 'التصويت وسجل الوعود' : 'Polls & Promises'}</span>
+                            </button>
+                            <button
                               onClick={() => setActiveTab('tests')}
                               className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-950/20 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-900/40 transition-colors"
                             >
                               <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
-                              <span>Run E2E User Journeys (A–L)</span>
+                              <span>{lang === 'ar' ? 'تشغيل اختبارات الرحلات (A–L)' : 'Run E2E User Journeys (A–L)'}</span>
                             </button>
                           </div>
                         </div>
@@ -1095,20 +1165,20 @@ export default function HomePage() {
                           <div className="flex items-center justify-between">
                             <h3 className="text-sm font-bold text-white flex items-center gap-2">
                               <MessageSquare className="h-4 w-4 text-indigo-400" />
-                              <span>Active NeedSignal Requests</span>
+                              <span>{lang === 'ar' ? 'طلبات المساعدة النشطة (NeedSignal)' : 'Active NeedSignal Requests'}</span>
                             </h3>
                             <button
                               onClick={() => setActiveTab('requests')}
                               className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
                             >
-                              <span>View All</span>
+                              <span>{lang === 'ar' ? 'عرض الكل' : 'View All'}</span>
                               <ArrowRight className="h-3 w-3" />
                             </button>
                           </div>
 
                           {requests.length === 0 ? (
                             <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500 font-mono">
-                              No active help requests in this community.
+                              {lang === 'ar' ? 'لا توجد طلبات مساعدة نشطة في هذا المجتمع حالياً.' : 'No active help requests in this community.'}
                             </div>
                           ) : (
                             <div className="space-y-3">
@@ -1138,20 +1208,22 @@ export default function HomePage() {
                           <div className="flex items-center justify-between">
                             <h3 className="text-sm font-bold text-white flex items-center gap-2">
                               <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                              <span>Recent Verified Outcomes (SourceTrail)</span>
+                              <span>{lang === 'ar' ? 'أحدث النتائج الموثقة (SourceTrail)' : 'Recent Verified Outcomes (SourceTrail)'}</span>
                             </h3>
                             <button
                               onClick={() => setActiveTab('trust')}
                               className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
                             >
-                              <span>Contribution Ledger</span>
+                              <span>{lang === 'ar' ? 'سجل المساهمات' : 'Contribution Ledger'}</span>
                               <ArrowRight className="h-3 w-3" />
                             </button>
                           </div>
 
                           {contributions.filter((c) => c.reviewStatus === 'verified').length === 0 ? (
                             <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500 font-mono">
-                              Zero verified outcomes yet. Complete a task with evidence to mint the first record.
+                              {lang === 'ar'
+                                ? 'لا توجد نتائج موثقة بعد. أكمل مهمة مع إرفاق الدليل لتوثيق أول نتيجة.'
+                                : 'Zero verified outcomes yet. Complete a task with evidence to mint the first record.'}
                             </div>
                           ) : (
                             <div className="space-y-3">
@@ -1164,7 +1236,7 @@ export default function HomePage() {
                                   <div className="flex items-center justify-between text-xs">
                                     <span className="font-semibold text-white line-clamp-1">{c.title}</span>
                                     <span className="font-mono text-[11px] text-emerald-400">
-                                      Verified by {c.reviewerId}
+                                      {lang === 'ar' ? `موثق بواسطة ${c.reviewerId}` : `Verified by ${c.reviewerId}`}
                                     </span>
                                   </div>
                                   <p className="mt-1 text-xs text-slate-400 line-clamp-2">
@@ -1198,6 +1270,33 @@ export default function HomePage() {
                       tasks={tasks}
                       handoffs={handoffs}
                       intents={intents}
+                      community={currentCommunity}
+                      currentUser={currentUser}
+                      users={users}
+                      lang={lang}
+                      onRefresh={() => fetchData(currentCommunityId)}
+                    />
+                  )}
+
+                  {/* Tab: Poll2Plan Decisions & PromiseGraph Commitments */}
+                  {activeTab === 'polls' && currentCommunity && (
+                    <Poll2PlanSection
+                      polls={polls}
+                      commitments={commitments}
+                      community={currentCommunity}
+                      currentUser={currentUser}
+                      currentUserRole={currentUserRole}
+                      users={users}
+                      lang={lang}
+                      onRefresh={() => fetchData(currentCommunityId)}
+                    />
+                  )}
+
+                  {/* Tab: Experts Directory & Office Hours Appointments */}
+                  {activeTab === 'experts' && currentCommunity && (
+                    <ExpertsBookingSection
+                      expertProfiles={expertProfiles}
+                      appointments={appointments}
                       community={currentCommunity}
                       currentUser={currentUser}
                       users={users}
@@ -1421,7 +1520,22 @@ export default function HomePage() {
         lang={lang}
         initialPath={onboardingInitialPath}
         onSelectRole={handleOnboardingSelect}
-        onClose={() => setIsOnboardingOpen(false)}
+        onClose={() => {
+          setIsOnboardingOpen(false);
+          if (workspaceMode === 'owner') {
+            const hasGovernance =
+              ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole) ||
+              Boolean(currentCommunity && authUser && currentCommunity.ownerId === authUser.id);
+            if (!hasGovernance) {
+              const firstOwned = communities.find((c) => authUser && c.ownerId === authUser.id);
+              if (firstOwned) {
+                handleSelectCommunity(firstOwned.id);
+              } else {
+                setWorkspaceMode('member');
+              }
+            }
+          }
+        }}
       />
 
       {/* Mobile Recovery Strip when Desktop Preview is forced on small screens */}

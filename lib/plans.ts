@@ -7,13 +7,23 @@ export function getWhopCheckoutUrl(explicitEnv?: CloudflareEnv): string {
   return (
     env.WHOP_PURCHASE_URL ||
     env.NEXT_PUBLIC_WHOP_CHECKOUT_URL ||
-    'https://whop.com/baha-1a44/community-os-pro'
+    'https://whop.com/checkout/plan_EnLTk9EEABS5m'
   );
+}
+
+export function getWhopProPlanId(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  return env.WHOP_PRO_PLAN_ID || 'plan_EnLTk9EEABS5m';
 }
 
 export const WHOP_PRO_CHECKOUT_URL =
   typeof process !== 'undefined' && process.env?.WHOP_PURCHASE_URL
     ? process.env.WHOP_PURCHASE_URL
+    : 'https://whop.com/checkout/plan_EnLTk9EEABS5m';
+
+export const WHOP_PRO_PRODUCT_URL =
+  typeof process !== 'undefined' && process.env?.WHOP_PRODUCT_URL
+    ? process.env.WHOP_PRODUCT_URL
     : 'https://whop.com/baha-1a44/community-os-pro';
 
 export const PRO_PLAN_PRICE_USD = 15;

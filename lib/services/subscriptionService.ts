@@ -83,8 +83,12 @@ export function getCommunityEntitlements(communityId: string): PlanEntitlements 
   const db = getDatabase();
   const comm = db.communities?.find((c) => c.id === communityId);
   const membersCount = (db.memberships || []).filter((m) => m.communityId === communityId).length;
-  const discordServersCount = comm?.connectedDiscordServers?.length || (comm?.discordConfig?.connected ? 1 : 0);
-  const telegramGroupsCount = comm?.connectedTelegramGroups?.length || (comm?.telegramConfig?.connected ? 1 : 0);
+  const discordServersCount =
+    comm?.connectedDiscordServers?.length ||
+    (comm?.discordConfig?.connected || Boolean(comm?.discordConfig?.serverId) ? 1 : 0);
+  const telegramGroupsCount =
+    comm?.connectedTelegramGroups?.length ||
+    (comm?.telegramConfig?.connected || Boolean(comm?.telegramConfig?.groupId) ? 1 : 0);
 
   return {
     ...plan,

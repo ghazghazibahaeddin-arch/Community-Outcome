@@ -129,3 +129,21 @@ export function isValidEmail(email: string): boolean {
 export function hasMinPasswordLength(password: string, min = 8): boolean {
   return typeof password === 'string' && password.length >= min;
 }
+
+export async function safeParseJsonBody<T = Record<string, any>>(
+  req: Request
+): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+  try {
+    const raw = await req.text();
+    if (!raw || !raw.trim()) {
+      return { ok: true, data: {} as T };
+    }
+    const parsed = JSON.parse(raw) as T;
+    if (parsed === null || typeof parsed !== 'object') {
+      return { ok: false, error: 'Request body must be a JSON object.' };
+    }
+    return { ok: true, data: parsed };
+  } catch {
+    return { ok: false, error: 'Malformed JSON payload.' };
+  }
+}

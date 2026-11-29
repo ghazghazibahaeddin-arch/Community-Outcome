@@ -2,14 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { requestPasswordReset } from '@/lib/services/auth';
 import { getRuntimeEnv } from '@/lib/env';
-import { checkRateLimit, getClientIp } from '@/lib/services/rateLimit';
+import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
     const clientIp = getClientIp(req);
-    const rl = checkRateLimit({ key: `auth_forgot:${clientIp}`, limit: 10, windowMs: 60_000 });
+    const rl = await checkRateLimitAsync({ key: `auth_forgot:${clientIp}`, limit: 10, windowMs: 60_000 }, env);
     if (!rl.allowed) {
       return NextResponse.json(
         { success: false, error: 'Too many password reset requests. Please try again later.' },
@@ -17,8 +18,11 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    const body = (await req.json()) as { email?: string };
-    const { email } = body;
+    const parsedBody = await safeParseJsonBody<{ email?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { email } = parsedBody.data;
 
     if (!email || typeof email !== 'string') {
       return NextResponse.json({ success: false, error: 'Email address is required' }, { status: 400 });
@@ -26,7 +30,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     await ensureDatabaseHydrated(env);
     const appUrl = getVerifiedAppUrl(env);
-    const result = requestPasswordReset(email, appUrl, env);
+    const result = await requestPasswordReset(email, appUrl, env);
     await persistDatabaseNow(env);
 
     return NextResponse.json(result);

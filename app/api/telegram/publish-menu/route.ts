@@ -4,12 +4,16 @@ import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase,
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    const body = (await req.json()) as { communityId?: string; groupId?: string; pinMessage?: boolean };
-    const { communityId, groupId, pinMessage = true } = body;
+    const parsedBody = await safeParseJsonBody<{ communityId?: string; groupId?: string; pinMessage?: boolean }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { communityId, groupId, pinMessage = true } = parsedBody.data;
 
     if (!communityId) {
       return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });

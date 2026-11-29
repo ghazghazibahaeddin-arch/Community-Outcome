@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateUser, createSession, setSessionCookie } from '@/lib/services/auth';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { getRuntimeEnv } from '@/lib/env';
-import { checkRateLimit, getClientIp } from '@/lib/services/rateLimit';
+import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
     const clientIp = getClientIp(req);
-    const rl = checkRateLimit({ key: `auth_login:${clientIp}`, limit: 20, windowMs: 60_000 });
+    const rl = await checkRateLimitAsync({ key: `auth_login:${clientIp}`, limit: 20, windowMs: 60_000 }, env);
     if (!rl.allowed) {
       return NextResponse.json(
         { success: false, error: 'Too many login attempts. Please try again later.' },
@@ -17,8 +18,11 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env);
-    const body = (await req.json()) as { email?: string; password?: string };
-    const { email, password } = body;
+    const parsedBody = await safeParseJsonBody<{ email?: string; password?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { email, password } = parsedBody.data;
 
     if (!email || !password) {
       return NextResponse.json(
@@ -36,8 +40,7 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const userAgent = req.headers.get('user-agent') || undefined;
-    const ip = req.headers.get('x-forwarded-for') || undefined;
-    const session = createSession(authResult.user.id, userAgent, ip);
+    const session = createSession(authResult.user.id, userAgent, clientIp);
     await persistDatabaseNow(env);
 
     const res = NextResponse.json({

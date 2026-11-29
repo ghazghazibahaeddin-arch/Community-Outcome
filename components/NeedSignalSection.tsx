@@ -25,6 +25,39 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
   onRequestCreated
 }) => {
   const t = translations[lang];
+  const isAr = lang === 'ar';
+
+  const statusLabel = (status: string) => {
+    const map: Record<string, string> = isAr
+      ? {
+          all: 'الكل',
+          open: 'مفتوح',
+          receiving_offers: 'يستقبل عروضاً',
+          matched: 'تم التوفيق',
+          in_progress: 'قيد التنفيذ',
+          completed: 'مكتمل',
+          closed: 'مغلق',
+          disputed: 'متنازع عليه'
+        }
+      : {
+          all: 'All',
+          open: 'Open',
+          receiving_offers: 'Receiving Offers',
+          matched: 'Matched',
+          in_progress: 'In Progress',
+          completed: 'Completed',
+          closed: 'Closed',
+          disputed: 'Disputed'
+        };
+    return map[status] || status.replace('_', ' ');
+  };
+
+  const priorityLabel = (priority: string) => {
+    const map: Record<string, string> = isAr
+      ? { low: 'منخفضة', medium: 'متوسطة', high: 'عالية', urgent: 'عاجل' }
+      : { low: 'Low', medium: 'Medium', high: 'High', urgent: 'Urgent' };
+    return map[priority] || priority;
+  };
 
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(requests[0]?.id || null);
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -215,8 +248,48 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
     }
   };
 
+  const handleUpdateRequestStatus = async (requestId: string, status: 'open' | 'closed') => {
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'update_request_status',
+          payload: { requestId, status }
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setFeedback({
+          type: 'error',
+          text: data.error || (isAr ? 'تعذر تحديث حالة الطلب.' : 'Failed to update request status.')
+        });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text:
+          status === 'closed'
+            ? isAr
+              ? 'تم إغلاق الطلب بنجاح.'
+              : 'Request closed cleanly.'
+            : isAr
+            ? 'تمت إعادة فتح الطلب.'
+            : 'Request reopened cleanly.'
+      });
+      onRefresh();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || (isAr ? 'خطأ في الشبكة أثناء تحديث الحالة.' : 'Network error updating request status.')
+      });
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
       {feedback && (
         <div
           className={`rounded-xl border p-3 text-xs flex items-center justify-between gap-2 ${
@@ -251,15 +324,15 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
           />
           {/* Segmented Filter */}
           <div className="flex flex-wrap rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 text-xs">
-            {['all', 'open', 'receiving_offers', 'in_progress', 'completed'].map((st) => (
+            {['all', 'open', 'receiving_offers', 'in_progress', 'completed', 'closed'].map((st) => (
               <button
                 key={st}
                 onClick={() => setFilterStatus(st)}
-                className={`px-2.5 py-1 rounded-md font-medium capitalize transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
                   filterStatus === st ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                {st.replace('_', ' ')}
+                {statusLabel(st)}
               </button>
             ))}
           </div>
@@ -309,7 +382,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                           : 'bg-slate-800 text-slate-300'
                       }`}
                     >
-                      {req.priority}
+                      {priorityLabel(req.priority)}
                     </span>
                   </div>
 
@@ -318,8 +391,8 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   </p>
 
                   <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800/60">
-                    <span className="capitalize text-slate-300">
-                      Status: {req.status.replace('_', ' ')}
+                    <span className="text-slate-300">
+                      {isAr ? 'الحالة:' : 'Status:'} {statusLabel(req.status)}
                     </span>
                     <span className="font-mono text-indigo-400">
                       {reqOffers.length} {t.needSignal.offersCount}
@@ -341,16 +414,35 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   <h3 className="text-base font-bold text-white">
                     {selectedRequest.title}
                   </h3>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {selectedRequest.visibility === 'cross_community' && (
                       <span className="flex items-center gap-1 text-[11px] text-sky-400 bg-sky-950/50 border border-sky-800/40 px-2 py-0.5 rounded">
                         <Globe className="h-3 w-3" />
-                        <span>Cross-Community</span>
+                        <span>{isAr ? 'عابر للمجتمعات' : 'Cross-Community'}</span>
                       </span>
                     )}
-                    <span className="text-xs font-mono capitalize text-indigo-400 bg-indigo-950/40 border border-indigo-800/40 px-2.5 py-0.5 rounded">
-                      {selectedRequest.status.replace('_', ' ')}
+                    <span className="text-xs font-mono text-indigo-400 bg-indigo-950/40 border border-indigo-800/40 px-2.5 py-0.5 rounded">
+                      {statusLabel(selectedRequest.status)}
                     </span>
+                    {canAcceptOffers && selectedRequest.status !== 'completed' && (
+                      selectedRequest.status === 'closed' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateRequestStatus(selectedRequest.id, 'open')}
+                          className="rounded-md border border-emerald-700/60 bg-emerald-950/40 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-900/60 transition-colors"
+                        >
+                          {isAr ? 'إعادة فتح الطلب' : 'Reopen Request'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateRequestStatus(selectedRequest.id, 'closed')}
+                          className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-700 transition-colors"
+                        >
+                          {isAr ? 'إغلاق الطلب' : 'Close Request'}
+                        </button>
+                      )
+                    )}
                   </div>
                 </div>
 
@@ -362,14 +454,19 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                 <div className="mt-4 flex flex-wrap gap-4 text-xs text-slate-400 pt-3 border-t border-slate-800">
                   <div className="flex items-center gap-1.5">
                     <Clock className="h-3.5 w-3.5 text-slate-500" />
-                    <span>Deadline: {new Date(selectedRequest.deadline).toLocaleDateString()}</span>
+                    <span>
+                      {isAr ? 'الموعد النهائي:' : 'Deadline:'}{' '}
+                      {new Date(selectedRequest.deadline).toLocaleDateString()}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <AlertCircle className="h-3.5 w-3.5 text-slate-500" />
-                    <span className="capitalize">Priority: {selectedRequest.priority}</span>
+                    <span>
+                      {isAr ? 'الأولوية:' : 'Priority:'} {priorityLabel(selectedRequest.priority)}
+                    </span>
                   </div>
                   <div>
-                    Skills: {selectedRequest.skillsRequired.join(', ')}
+                    {isAr ? 'المهارات:' : 'Skills:'} {selectedRequest.skillsRequired.join(', ') || (isAr ? 'عام' : 'General')}
                   </div>
                 </div>
               </div>
@@ -380,7 +477,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
                     {t.matchOffer.title} ({selectedRequestOffers.length})
                   </h4>
-                  {selectedRequest.status !== 'completed' && (
+                  {selectedRequest.status !== 'completed' && selectedRequest.status !== 'closed' && (
                     <button
                       onClick={() => setIsSubmittingOffer(!isSubmittingOffer)}
                       className="text-xs font-medium text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
@@ -472,21 +569,27 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <span className="text-xs font-semibold text-white">
-                              Offer from Member ({off.memberId})
+                            {isAr ? 'عرض من العضو' : 'Offer from Member'} ({off.memberId})
                             </span>
                             <span className="text-xs text-slate-500 mx-2">·</span>
                             <span className="text-xs text-slate-400 font-mono">
-                              ~{off.estimatedHours} hrs ({off.availability})
+                              ~{off.estimatedHours} {isAr ? 'ساعات' : 'hrs'} ({off.availability})
                             </span>
                           </div>
                           <span
-                            className={`text-[11px] font-mono capitalize px-2 py-0.5 rounded ${
+                            className={`text-[11px] font-mono px-2 py-0.5 rounded ${
                               off.status === 'accepted'
                                 ? 'bg-emerald-900/50 text-emerald-300'
                                 : 'bg-slate-800 text-slate-300'
                             }`}
                           >
-                            {off.status}
+                            {isAr
+                              ? off.status === 'accepted'
+                                ? 'مقبول'
+                                : off.status === 'declined'
+                                ? 'مرفوض'
+                                : 'قيد الانتظار'
+                              : off.status}
                           </span>
                         </div>
 
@@ -494,7 +597,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                           {off.proposedHelp}
                         </p>
 
-                        {off.status === 'pending' && selectedRequest.status !== 'in_progress' && selectedRequest.status !== 'completed' && (
+                        {off.status === 'pending' && selectedRequest.status !== 'in_progress' && selectedRequest.status !== 'completed' && selectedRequest.status !== 'closed' && (
                           <div className="mt-3 flex flex-wrap justify-end gap-2">
                             {canAcceptOffers ? (
                               <>
@@ -503,7 +606,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                                   onClick={() => handleDeclineOffer(off.id)}
                                   className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition-colors"
                                 >
-                                  {lang === 'ar' ? 'رفض العرض' : 'Decline'}
+                                  {isAr ? 'رفض العرض' : 'Decline'}
                                 </button>
                                 <button
                                   type="button"
@@ -516,7 +619,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                               </>
                             ) : (
                               <span className="text-[11px] font-mono text-slate-400">
-                                {lang === 'ar' ? 'بانتظار موافقة صاحب الطلب أو المالك' : 'Awaiting requester/owner approval'}
+                                {isAr ? 'بانتظار موافقة صاحب الطلب أو المالك' : 'Awaiting requester/owner approval'}
                               </span>
                             )}
                           </div>
@@ -529,7 +632,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
             </div>
           ) : (
             <div className="rounded-xl border border-slate-800 bg-slate-900/20 p-12 text-center text-xs text-slate-400">
-              Select a request from the list to view offers and details.
+              {isAr ? 'اختر طلباً من القائمة لعرض العروض والتفاصيل.' : 'Select a request from the list to view offers and details.'}
             </div>
           )}
         </div>

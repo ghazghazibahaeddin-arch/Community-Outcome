@@ -1,10 +1,10 @@
 // Community OS — Modular Payment Providers Integration
-// Supports Whop as primary (official API & webhooks) + Gumroad modular fallback
-// Direct Stripe integration is explicitly excluded as instructed.
+// Supports Whop (Standard Webhooks v1,<b64> + plan/tenant validation) + Gumroad modular fallback
 import crypto from 'crypto';
 import { PaymentProvider, PlanTier, SubscriptionStatus } from '@/lib/types';
-import { applySubscriptionUpdate, downgradeToFree, WHOP_PRO_CHECKOUT_URL } from './subscriptionService';
-import { getDatabase, saveDatabase } from '@/lib/db/store';
+import { applySubscriptionUpdate, downgradeToFree } from './subscriptionService';
+import { dbOperations, getDatabase, saveDatabase } from '@/lib/db/store';
+import { getWhopProPlanId } from '@/lib/plans';
 import { getRuntimeEnv, CloudflareEnv } from '../env';
 
 export interface WebhookVerificationResult {
@@ -13,20 +13,90 @@ export interface WebhookVerificationResult {
   eventType?: string;
   eventId?: string;
   communityId?: string;
+  checkoutId?: string;
+  planId?: string;
   tier?: PlanTier;
   status?: SubscriptionStatus;
   providerSubscriptionId?: string;
   providerCustomerId?: string;
+  periodStart?: string;
+  periodEnd?: string;
   error?: string;
+  statusCode?: number;
   rawPayload?: any;
 }
 
+const PRO_ACTIVE_ACTIONS = new Set([
+  'membership.went_valid',
+  'membership.activated',
+  'membership.renewed',
+  'payment.succeeded',
+  'subscription.created',
+  'subscription.activated',
+  'subscription.renewed'
+]);
+
+const DOWNGRADE_ACTIONS = new Set([
+  'membership.went_invalid',
+  'membership.canceled',
+  'membership.cancelled',
+  'membership.expired',
+  'subscription.canceled',
+  'subscription.cancelled',
+  'subscription.terminated',
+  'payment.refunded',
+  'charge.disputed'
+]);
+
+const PAST_DUE_ACTIONS = new Set(['payment.failed', 'invoice.payment_failed']);
+
+function decodeWhopSigningKeys(secret: string): Buffer[] {
+  const trimmed = secret.trim();
+  const keys: Buffer[] = [];
+  if (trimmed.startsWith('whsec_') || trimmed.startsWith('ws_')) {
+    const rawPart = trimmed.replace(/^(whsec_|ws_)/, '');
+    try {
+      const b64Buf = Buffer.from(rawPart, 'base64');
+      if (b64Buf.length > 0) keys.push(b64Buf);
+    } catch {
+      // ignore invalid base64
+    }
+  }
+  keys.push(Buffer.from(trimmed, 'utf8'));
+  return keys;
+}
+
+function timingSafeCompareBuffers(a: Buffer, b: Buffer): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function toIsoIfValid(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (typeof val === 'number') {
+    const ms = val > 1e12 ? val : val * 1000;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  if (typeof val === 'string') {
+    const num = Number(val);
+    if (Number.isFinite(num) && /^\d+(\.\d+)?$/.test(val.trim())) {
+      const ms = num > 1e12 ? num : num * 1000;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  return undefined;
+}
+
 /**
- * Verify Whop Webhook Signature according to Whop's official specification:
+ * Verify Whop Webhook Signature (Standard Webhooks v1,<base64> + legacy sha256=<hex>)
  * Headers:
- * - 'webhook-signature' or 'x-whop-signature': HMAC-SHA256 signature
- * - 'webhook-id': unique event ID for deduplication
- * - 'webhook-timestamp': timestamp to prevent replay attacks (< 5 minutes)
+ * - 'webhook-signature' / 'x-whop-signature'
+ * - 'webhook-id' / 'x-whop-event-id'
+ * - 'webhook-timestamp' / 'x-whop-timestamp'
  */
 export function verifyWhopWebhook(
   rawBody: string,
@@ -43,7 +113,7 @@ export function verifyWhopWebhook(
 
   const env = getRuntimeEnv(explicitEnv);
   const signature = getHeader('webhook-signature') || getHeader('x-whop-signature');
-  const eventId = getHeader('webhook-id') || getHeader('x-whop-event-id');
+  const webhookId = getHeader('webhook-id') || getHeader('x-whop-event-id');
   const timestamp = getHeader('webhook-timestamp') || getHeader('x-whop-timestamp');
   const secret = env.WHOP_WEBHOOK_SECRET;
 
@@ -51,99 +121,198 @@ export function verifyWhopWebhook(
   try {
     payload = JSON.parse(rawBody);
   } catch {
-    return { valid: false, provider: 'whop', error: 'Invalid JSON payload' };
+    return { valid: false, provider: 'whop', statusCode: 400, error: 'Invalid JSON payload' };
   }
 
-  // Check if live secret verification is enforced
+  // Fail closed in production whenever WHOP_WEBHOOK_SECRET is not configured
+  if (env.NODE_ENV === 'production' && !secret) {
+    return {
+      valid: false,
+      provider: 'whop',
+      statusCode: 503,
+      error: 'WHOP_WEBHOOK_SECRET is not configured in production environment'
+    };
+  }
+
   if (secret) {
     if (!signature) {
-      return { valid: false, provider: 'whop', error: 'Missing webhook-signature header' };
+      return { valid: false, provider: 'whop', statusCode: 401, error: 'Missing webhook-signature header' };
+    }
+    if (!timestamp) {
+      return { valid: false, provider: 'whop', statusCode: 401, error: 'Missing webhook-timestamp header' };
     }
 
-    // Verify timestamp within 5 minutes to prevent replay attacks
-    if (timestamp) {
-      const eventTime = parseInt(timestamp, 10);
-      const currentTime = Math.floor(Date.now() / 1000);
-      if (Math.abs(currentTime - eventTime) > 300) {
-        return { valid: false, provider: 'whop', error: 'Webhook timestamp expired (>5 min)' };
+    const eventTime = Number(timestamp);
+    const currentTime = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(eventTime) || Math.abs(currentTime - eventTime) > 300) {
+      return { valid: false, provider: 'whop', statusCode: 401, error: 'Webhook timestamp invalid or expired (>5 min)' };
+    }
+
+    const signingKeys = decodeWhopSigningKeys(secret);
+    const tokens = signature
+      .split(/\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    let verified = false;
+
+    // 1. Standard Webhooks v1,<base64> over `${webhookId}.${timestamp}.${rawBody}`
+    const stdSignedPayload = webhookId ? `${webhookId}.${timestamp}.${rawBody}` : `${timestamp}.${rawBody}`;
+    for (const token of tokens) {
+      if (token.startsWith('v1,')) {
+        const providedB64 = token.slice(3).trim();
+        let providedBuf: Buffer;
+        try {
+          providedBuf = Buffer.from(providedB64, 'base64');
+        } catch {
+          continue;
+        }
+        for (const keyBuf of signingKeys) {
+          const expectedBuf = crypto.createHmac('sha256', keyBuf).update(stdSignedPayload).digest();
+          if (timingSafeCompareBuffers(providedBuf, expectedBuf)) {
+            verified = true;
+            break;
+          }
+          // Fallback without webhookId if signature was computed over `${timestamp}.${rawBody}`
+          if (webhookId) {
+            const altBuf = crypto.createHmac('sha256', keyBuf).update(`${timestamp}.${rawBody}`).digest();
+            if (timingSafeCompareBuffers(providedBuf, altBuf)) {
+              verified = true;
+              break;
+            }
+          }
+        }
+        if (verified) break;
       }
     }
 
-    // Compute expected HMAC SHA-256
-    const signedPayload = timestamp ? `${timestamp}.${rawBody}` : rawBody;
-    const expectedSignature = crypto
-      .createHmac('sha256', secret.trim())
-      .update(signedPayload)
-      .digest('hex');
-
-    const cleanSig = signature.replace(/^sha256=/, '').trim();
-
-    try {
-      const isValid = crypto.timingSafeEqual(
-        Buffer.from(cleanSig, 'hex'),
-        Buffer.from(expectedSignature, 'hex')
-      );
-      if (!isValid) {
-        return { valid: false, provider: 'whop', error: 'Invalid HMAC signature' };
+    // 2. Legacy hex HMAC-SHA256 (`sha256=<hex>` or raw `<hex>`)
+    if (!verified) {
+      const legacyPayload = `${timestamp}.${rawBody}`;
+      for (const token of tokens) {
+        const cleanHex = token.replace(/^sha256=/i, '').trim();
+        if (!/^[0-9a-fA-F]{64}$/.test(cleanHex)) continue;
+        const providedHexBuf = Buffer.from(cleanHex, 'hex');
+        for (const keyBuf of signingKeys) {
+          const expectedHex = crypto.createHmac('sha256', keyBuf).update(legacyPayload).digest();
+          if (timingSafeCompareBuffers(providedHexBuf, expectedHex)) {
+            verified = true;
+            break;
+          }
+        }
+        if (verified) break;
       }
-    } catch {
-      return { valid: false, provider: 'whop', error: 'Cryptographic signature mismatch' };
+    }
+
+    if (!verified) {
+      return { valid: false, provider: 'whop', statusCode: 401, error: 'Invalid Whop webhook HMAC signature' };
     }
   }
 
-  // Parse Whop event data
-  const action = payload.action || payload.type || payload.event || 'membership.went_valid';
+  // Strict action allowlist
+  const action = String(payload.action || payload.type || payload.event || '').trim().toLowerCase();
+  if (!action) {
+    return { valid: false, provider: 'whop', statusCode: 400, error: 'Missing Whop webhook event action' };
+  }
+
+  let tier: PlanTier;
+  let status: SubscriptionStatus;
+  if (PRO_ACTIVE_ACTIONS.has(action)) {
+    tier = 'pro';
+    status = 'active';
+  } else if (DOWNGRADE_ACTIONS.has(action)) {
+    tier = 'free';
+    status = 'canceled';
+  } else if (PAST_DUE_ACTIONS.has(action)) {
+    tier = 'pro';
+    status = 'past_due';
+  } else {
+    return { valid: false, provider: 'whop', statusCode: 400, error: `Unsupported Whop event action: ${action}` };
+  }
+
+  // Validate expected Whop Plan ID when present
+  const expectedPlanId = getWhopProPlanId(env);
+  const payloadPlanId: string | undefined =
+    payload.data?.plan_id ||
+    payload.data?.plan?.id ||
+    payload.plan_id ||
+    payload.plan?.id ||
+    undefined;
+
+  if (payloadPlanId && expectedPlanId && payloadPlanId !== expectedPlanId) {
+    return {
+      valid: false,
+      provider: 'whop',
+      statusCode: 422,
+      error: `Plan mismatch: expected ${expectedPlanId}, received ${payloadPlanId}`
+    };
+  }
+
   const customMetadata = payload.data?.custom_metadata || payload.custom_fields || payload.metadata || {};
-  const communityId =
+  const explicitCommunityId: string | undefined =
     customMetadata.community_id ||
     customMetadata.communityId ||
     payload.data?.user?.custom_fields?.community_id ||
     payload.communityId ||
-    'comm_devforge';
+    undefined;
+  const explicitCheckoutId: string | undefined =
+    customMetadata.checkout_id || customMetadata.checkoutId || undefined;
 
   const providerSubscriptionId = payload.data?.id || payload.id;
-  const providerCustomerId = payload.data?.user_id || payload.user_id;
+  const providerCustomerId = payload.data?.user_id || payload.data?.user?.id || payload.user_id;
+  const buyerEmail = payload.data?.user?.email || payload.data?.email || payload.email;
 
-  let tier: PlanTier = 'pro';
-  let status: SubscriptionStatus = 'active';
+  const periodStart = toIsoIfValid(
+    payload.data?.renewal_period_start || payload.data?.current_period_start || payload.data?.created_at
+  );
+  const periodEnd = toIsoIfValid(
+    payload.data?.renewal_period_end || payload.data?.current_period_end || payload.data?.expires_at
+  );
 
-  // Map Whop event actions to status
-  switch (action) {
-    case 'membership.went_valid':
-    case 'payment.succeeded':
-    case 'subscription.created':
-    case 'subscription.renewed':
-      status = 'active';
-      tier = 'pro';
-      break;
+  // Correlate tenant from explicit communityId OR pendingCheckout record (never fallback to 'comm_devforge')
+  let resolvedCommunityId = explicitCommunityId;
+  let resolvedCheckoutId = explicitCheckoutId;
+  if (!resolvedCommunityId) {
+    const db = getDatabase();
+    let matchedUserId: string | undefined;
+    if (buyerEmail) {
+      const buyer = db.users.find((u) => u.email.toLowerCase() === String(buyerEmail).toLowerCase());
+      matchedUserId = buyer?.id;
+    }
+    const pending = dbOperations.findPendingCheckoutForWebhook({
+      checkoutId: explicitCheckoutId,
+      userId: matchedUserId,
+      planId: payloadPlanId || expectedPlanId
+    });
+    if (pending) {
+      resolvedCommunityId = pending.communityId;
+      resolvedCheckoutId = pending.id;
+    }
+  }
 
-    case 'membership.went_invalid':
-    case 'subscription.canceled':
-    case 'subscription.terminated':
-      status = 'canceled';
-      tier = 'free';
-      break;
-
-    case 'payment.failed':
-      status = 'past_due';
-      tier = 'pro';
-      break;
-
-    default:
-      status = 'active';
-      tier = 'pro';
+  if (!resolvedCommunityId) {
+    return {
+      valid: false,
+      provider: 'whop',
+      statusCode: 400,
+      error: 'Unable to resolve target communityId from Whop metadata or pending checkout'
+    };
   }
 
   return {
     valid: true,
     provider: 'whop',
     eventType: action,
-    eventId: eventId || payload.id || `whop_evt_${Date.now()}`,
-    communityId,
+    eventId: webhookId || payload.id || `whop_evt_${Date.now()}`,
+    communityId: resolvedCommunityId,
+    checkoutId: resolvedCheckoutId,
+    planId: payloadPlanId || expectedPlanId,
     tier,
     status,
     providerSubscriptionId,
     providerCustomerId,
+    periodStart,
+    periodEnd,
     rawPayload: payload
   };
 }
@@ -154,12 +323,18 @@ export function verifyWhopWebhook(
 export function verifyGumroadWebhook(formData: Record<string, any>, explicitEnv?: CloudflareEnv): WebhookVerificationResult {
   const env = getRuntimeEnv(explicitEnv);
   const sellerId = env.GUMROAD_SELLER_ID;
-  if (sellerId && formData.seller_id && formData.seller_id !== sellerId) {
-    return { valid: false, provider: 'gumroad', error: 'Seller ID mismatch' };
+  if (env.NODE_ENV === 'production' && !sellerId) {
+    return { valid: false, provider: 'gumroad', statusCode: 503, error: 'GUMROAD_SELLER_ID not configured' };
+  }
+  if (sellerId && formData.seller_id !== sellerId) {
+    return { valid: false, provider: 'gumroad', statusCode: 401, error: 'Seller ID mismatch' };
   }
 
   const customFields = formData.url_params || {};
-  const communityId = customFields.community_id || formData.custom_community_id || 'comm_devforge';
+  const communityId = customFields.community_id || formData.custom_community_id;
+  if (!communityId) {
+    return { valid: false, provider: 'gumroad', statusCode: 422, error: 'Missing community_id on Gumroad webhook' };
+  }
   const isRefunded = formData.refunded === 'true' || formData.refunded === true;
   const isDisputed = formData.disputed === 'true' || formData.disputed === true;
 
@@ -196,6 +371,11 @@ export function processVerifiedPaymentEvent(
   }
 
   const db = getDatabase();
+  const communityExists = db.communities.some((c) => c.id === verification.communityId);
+  if (!communityExists) {
+    return { success: false, message: `Target community "${verification.communityId}" does not exist` };
+  }
+
   if (!db.webhookEvents) db.webhookEvents = [];
 
   // Idempotency check: Reject duplicate event IDs
@@ -213,7 +393,6 @@ export function processVerifiedPaymentEvent(
   const now = new Date();
   const nextMonth = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
 
-  // Apply state update
   if (verification.tier === 'free' || verification.status === 'canceled') {
     downgradeToFree(verification.communityId, `Webhook event: ${verification.eventType}`);
   } else {
@@ -224,13 +403,14 @@ export function processVerifiedPaymentEvent(
       status: verification.status || 'active',
       providerSubscriptionId: verification.providerSubscriptionId,
       providerCustomerId: verification.providerCustomerId,
+      providerPlanId: verification.planId,
       eventId: verification.eventId,
-      currentPeriodStart: now.toISOString(),
-      currentPeriodEnd: nextMonth.toISOString()
+      currentPeriodStart: verification.periodStart || now.toISOString(),
+      currentPeriodEnd: verification.periodEnd || nextMonth.toISOString()
     });
+    dbOperations.completePendingCheckout(verification.communityId, verification.checkoutId);
   }
 
-  // Record processed event
   db.webhookEvents.push({
     id: `ev_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     provider: verification.provider,

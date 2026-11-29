@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureDatabaseHydrated, getDatabase } from '@/lib/db/store';
+import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getRuntimeEnv } from '@/lib/env';
 
@@ -20,8 +20,8 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    const token = env.DISCORD_BOT_TOKEN;
-    const appId = env.DISCORD_APPLICATION_ID;
+    const token = (env.DISCORD_BOT_TOKEN || '').trim();
+    const appId = (env.DISCORD_APPLICATION_ID || '').trim();
 
     if (!token || !appId) {
       return NextResponse.json(
@@ -33,6 +33,11 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
+    const body = ((await req.json().catch(() => ({}))) || {}) as {
+      guildId?: string;
+      communityId?: string;
+    };
+
     const commands = [
       {
         name: 'help',
@@ -40,7 +45,7 @@ export async function POST(req: NextRequest, _context?: any) {
       },
       {
         name: 'hub',
-        description: 'Get direct link to Community Action Hub'
+        description: 'Get direct link & interactive summary for Community Action Hub'
       },
       {
         name: 'requests',
@@ -52,9 +57,9 @@ export async function POST(req: NextRequest, _context?: any) {
         options: [
           {
             name: 'title',
-            description: 'Brief title of the assistance requested',
-            type: 3, // STRING
-            required: true
+            description: 'Brief title of the assistance requested (omit to open guided modal)',
+            type: 3,
+            required: false
           },
           {
             name: 'priority',
@@ -67,6 +72,12 @@ export async function POST(req: NextRequest, _context?: any) {
               { name: 'High', value: 'high' },
               { name: 'Urgent', value: 'urgent' }
             ]
+          },
+          {
+            name: 'description',
+            description: 'Context and deliverables needed',
+            type: 3,
+            required: false
           }
         ]
       },
@@ -76,25 +87,25 @@ export async function POST(req: NextRequest, _context?: any) {
       },
       {
         name: 'mytasks',
-        description: 'View tasks assigned to your verified account'
+        description: 'Privately view tasks assigned to your verified account'
       },
       {
         name: 'passport',
-        description: 'View your verified Member Passport and skills'
+        description: 'Privately view your verified Member Passport and skills'
       },
       {
         name: 'contribution',
-        description: 'Submit verifiable evidence for a completed community task',
+        description: 'Submit verifiable evidence for a task or standalone contribution',
         options: [
           {
             name: 'task_id',
-            description: 'QuestLoop Task ID (optional if opening web portal)',
+            description: 'QuestLoop Task ID (optional)',
             type: 3,
             required: false
           },
           {
             name: 'evidence_url',
-            description: 'Public https:// deliverable proof URL (GitHub PR, doc, deployment)',
+            description: 'Public https:// deliverable proof URL (omit to open modal)',
             type: 3,
             required: false
           },
@@ -105,6 +116,14 @@ export async function POST(req: NextRequest, _context?: any) {
             required: false
           }
         ]
+      },
+      {
+        name: 'events',
+        description: 'View upcoming community events and toggle RSVP'
+      },
+      {
+        name: 'info',
+        description: 'View community overview, rules, and verified stats'
       },
       {
         name: 'connect',
@@ -120,15 +139,19 @@ export async function POST(req: NextRequest, _context?: any) {
       },
       {
         name: 'status',
-        description: 'Check Community OS Gateway and database connectivity'
+        description: 'Check Community OS Gateway and sync status'
       }
     ];
 
-    const discordUrl = `https://discord.com/api/v10/applications/${appId.trim()}/commands`;
+    const cleanGuildId = String(body.guildId || '').trim();
+    const discordUrl = cleanGuildId
+      ? `https://discord.com/api/v10/applications/${appId}/guilds/${encodeURIComponent(cleanGuildId)}/commands`
+      : `https://discord.com/api/v10/applications/${appId}/commands`;
+
     const res = await fetch(discordUrl, {
       method: 'PUT',
       headers: {
-        Authorization: `Bot ${token.trim()}`,
+        Authorization: `Bot ${token}`,
         'Content-Type': 'application/json',
         'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
       },
@@ -148,10 +171,28 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
+    const registeredCount = Array.isArray(data) ? data.length : commands.length;
+    const nowIso = new Date().toISOString();
+    const targetCommunities = body.communityId
+      ? db.communities.filter((c) => c.id === body.communityId)
+      : cleanGuildId
+        ? db.communities.filter((c) => c.discordConfig?.serverId === cleanGuildId)
+        : db.communities.filter((c) => c.discordConfig?.connected);
+
+    for (const comm of targetCommunities) {
+      comm.discordConfig.slashCommandsRegistered = registeredCount;
+      comm.discordConfig.lastChecked = nowIso;
+      if (comm.discordConfig.readiness) {
+        comm.discordConfig.readiness.webhookActive = Boolean(env.DISCORD_PUBLIC_KEY);
+      }
+    }
+    await persistDatabaseNow(env);
+
     return NextResponse.json({
       success: true,
-      message: `Successfully registered ${commands.length} slash commands with Discord API.`,
-      registeredCount: Array.isArray(data) ? data.length : commands.length,
+      scope: cleanGuildId ? `guild:${cleanGuildId}` : 'global',
+      message: `Successfully registered ${registeredCount} slash commands with Discord API.`,
+      registeredCount,
       commands: data
     });
   } catch (err: unknown) {

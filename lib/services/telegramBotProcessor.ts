@@ -1,32 +1,43 @@
-// Community OS — Shared Telegram Bot Command & Interactive Button Processor
-// Synchronizes all Telegram commands & inline callback buttons directly with the central store & Supabase.
+// Community OS — Authoritative Telegram Bot Command, Wizard, & Callback Processor
+// Synchronizes all Telegram updates (messages, edited_messages, channel_posts, callback_queries, my_chat_member)
+// through the shared botDomainService & persists multi-step wizards to botConversationStates.
+
+import { CloudflareEnv } from '@/lib/env';
 import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase } from '@/lib/db/store';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
+import {
+  claimBotTask,
+  decideBotOffer,
+  findCommunityForExternalChat,
+  getUserCommunitiesForBot,
+  isBotServiceEnabled,
+  resolveCommunityAccessForBot,
+  resolveLinkedBotUser,
+  reviewBotContribution,
+  sendTelegramDirectMessage,
+  submitBotContribution,
+  submitBotHelpRequest,
+  submitBotOfferForRequest,
+  toggleBotEventRsvp,
+  volunteerBotTask
+} from '@/lib/services/botDomainService';
+import { Community, NeedSignalRequest, User } from '@/lib/types';
 import { validateEvidenceUrl } from '@/lib/services/validation';
-import { CloudflareEnv } from '@/lib/env';
-
-// Deduplicate Telegram update retries
-const recentUpdateIds = new Set<number>();
-const MAX_RECENT_UPDATES = 2000;
-
-function detectIsArabic(rawText?: string, languageCode?: string): boolean {
-  if (rawText && /\bar\b/i.test(rawText)) return true;
-  if (rawText && /[\u0600-\u06FF]/.test(rawText)) return true;
-  return Boolean(languageCode && languageCode.toLowerCase().startsWith('ar'));
-}
 
 export const TELEGRAM_BOT_COMMANDS = [
-  { command: 'start', description: 'Open Community OS interactive menu' },
-  { command: 'help', description: 'View all commands and quick actions' },
-  { command: 'hub', description: 'Open live Community Action Hub' },
-  { command: 'requests', description: 'Browse & offer help on NeedSignal requests' },
-  { command: 'help_request', description: 'Create a help request (title | priority)' },
-  { command: 'tasks', description: 'Browse & claim QuestLoop tasks' },
-  { command: 'mytasks', description: 'Manage & complete your assigned tasks' },
-  { command: 'passport', description: 'View your verified Member Passport' },
-  { command: 'contribution', description: 'Submit deliverable evidence' },
-  { command: 'connect', description: 'Link Telegram profile or group (/connect OS-XXXX)' },
-  { command: 'status', description: 'Check bot & multi-tenant gateway health' }
+  { command: 'start', description: 'Open Community OS hub menu' },
+  { command: 'help', description: 'View available commands & usage' },
+  { command: 'hub', description: 'Open linked community action hub' },
+  { command: 'requests', description: 'Browse & offer help on requests' },
+  { command: 'help_request', description: 'Create a help request wizard' },
+  { command: 'tasks', description: 'Browse & claim open tasks' },
+  { command: 'mytasks', description: 'Private view of your assigned tasks' },
+  { command: 'passport', description: 'Private view of your Member Passport' },
+  { command: 'contribution', description: 'Submit deliverable evidence wizard' },
+  { command: 'events', description: 'View upcoming events & toggle RSVP' },
+  { command: 'info', description: 'Community rules, stats & overview' },
+  { command: 'connect', description: 'Link account (/connect OS-XXXX) or group' },
+  { command: 'status', description: 'Check bot, webhook & sync status' }
 ];
 
 export function escapeHtml(value: unknown): string {
@@ -39,25 +50,40 @@ export function escapeHtml(value: unknown): string {
 export interface TelegramReplyPayload {
   ok?: boolean;
   duplicate?: boolean;
-  method?: 'sendMessage';
+  ignored?: boolean;
+  method?: 'sendMessage' | 'editMessageText';
   chat_id?: number | string;
+  message_id?: number;
   text?: string;
   parse_mode?: 'HTML';
   reply_markup?: Record<string, any>;
 }
 
-export async function syncTelegramBotCommands(token: string): Promise<{ ok: boolean; description?: string }> {
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token.trim()}/setMyCommands`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS })
-    });
-    const data = (await res.json()) as any;
-    return { ok: Boolean(data.ok), description: data.description };
-  } catch (err: any) {
-    return { ok: false, description: err?.message || 'Network error calling setMyCommands' };
+function detectIsArabic(rawText?: string, languageCode?: string): boolean {
+  if (rawText && /[\u0600-\u06FF]/.test(rawText)) return true;
+  if (rawText && /\bar\b/i.test(rawText)) return true;
+  return Boolean(languageCode && languageCode.toLowerCase().startsWith('ar'));
+}
+
+function shortLabel(text: string, maxLen = 28): string {
+  const clean = String(text || '').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+function safeCallbackData(raw: string): string {
+  const enc = new TextEncoder();
+  if (enc.encode(raw).length <= 64) return raw;
+  let out = raw;
+  while (enc.encode(out).length > 64 && out.length > 0) {
+    out = out.slice(0, -1);
   }
+  return out;
+}
+
+function clampTelegramText(text: string, maxLen = 4000): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 24)}\n\n…(truncated)`;
 }
 
 function stripHtmlToPlainText(html: string): string {
@@ -68,81 +94,94 @@ function stripHtmlToPlainText(html: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&rarr;/g, '->')
+    .replace(/&larr;/g, '<-')
     .replace(/&quot;/g, '"');
 }
 
-function clampTelegramText(text: string, maxLen = 4000): string {
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, maxLen - 24)}\n\n…(truncated)`;
-}
+export async function syncTelegramBotCommands(
+  token: string
+): Promise<{ ok: boolean; count?: number; description?: string }> {
+  const cleanToken = token.trim();
+  if (!cleanToken) return { ok: false, description: 'TELEGRAM_BOT_TOKEN missing' };
+  const scopes = [
+    { type: 'default' },
+    { type: 'all_private_chats' },
+    { type: 'all_group_chats' },
+    { type: 'all_chat_administrators' }
+  ];
 
-function shortLabel(text: string, maxLen = 28): string {
-  const clean = String(text || '').trim();
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen - 1)}…`;
-}
+  let lastOk = true;
+  let lastDesc: string | undefined;
 
-function buildMainMenuKeyboard(communityName: string, hubLink: string, isAr = false) {
-  const isHttps = hubLink.startsWith('https://');
-  return {
-    inline_keyboard: [
-      ...(isHttps
-        ? [[{ text: isAr ? `🚀 فتح مركز ${shortLabel(communityName, 18)}` : `🚀 Open ${shortLabel(communityName, 22)} Hub`, url: hubLink }]]
-        : []),
-      [
-        { text: isAr ? '🆘 الطلبات المفتوحة' : '🆘 Open Requests', callback_data: 'menu_requests' },
-        { text: isAr ? '📋 مهام QuestLoop' : '📋 QuestLoop Tasks', callback_data: 'menu_tasks' }
-      ],
-      [
-        { text: isAr ? '🎯 مهامي' : '🎯 My Tasks', callback_data: 'menu_mytasks' },
-        { text: isAr ? '🎖️ جوازي الموثق' : '🎖️ My Passport', callback_data: 'menu_passport' }
-      ],
-      [
-        { text: isAr ? '➕ طلب مساعدة جديد' : '➕ New Request', callback_data: 'menu_new_request' },
-        { text: isAr ? '⚡ ربط الحساب' : '⚡ Link Profile', callback_data: 'menu_connect' }
-      ]
-    ]
-  };
-}
-
-function buildNavFooter(hubLink: string, refreshCallback?: string, isAr = false) {
-  const row: any[] = [];
-  if (refreshCallback) {
-    row.push({ text: isAr ? '🔄 تحديث' : '🔄 Refresh', callback_data: refreshCallback });
+  for (const scope of scopes) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${cleanToken}/setMyCommands`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS, scope })
+      });
+      const data = (await res.json()) as any;
+      if (!data.ok) {
+        lastOk = false;
+        lastDesc = data.description;
+      }
+    } catch (err: any) {
+      lastOk = false;
+      lastDesc = err?.message || 'Network error calling setMyCommands';
+    }
   }
-  row.push({ text: isAr ? '🏠 القائمة الرئيسية' : '🏠 Main Menu', callback_data: 'menu_home' });
-  const rows: any[][] = [row];
-  if (hubLink.startsWith('https://')) {
-    rows.push([{ text: isAr ? '🌐 فتح المنصة المتزامنة' : '🌐 Open Synced Web Hub', url: hubLink }]);
-  }
-  return rows;
+
+  return { ok: lastOk, count: TELEGRAM_BOT_COMMANDS.length, description: lastDesc };
 }
 
 export async function dispatchTelegramReply(
   token: string,
   reply: TelegramReplyPayload
 ): Promise<{ sent: boolean; messageId?: number; error?: string }> {
-  if (!token || reply.method !== 'sendMessage' || reply.chat_id === undefined || reply.chat_id === null || !reply.text) {
+  const cleanToken = token.trim();
+  if (
+    !cleanToken ||
+    (reply.method !== 'sendMessage' && reply.method !== 'editMessageText') ||
+    reply.chat_id === undefined ||
+    reply.chat_id === null ||
+    !reply.text
+  ) {
     return { sent: false };
   }
+
   const safeText = clampTelegramText(reply.text);
+  const method = reply.method === 'editMessageText' && reply.message_id ? 'editMessageText' : 'sendMessage';
+
+  const requestBody: Record<string, any> = {
+    chat_id: reply.chat_id,
+    text: safeText,
+    parse_mode: reply.parse_mode || 'HTML',
+    disable_web_page_preview: true,
+    ...(method === 'editMessageText' ? { message_id: reply.message_id } : {}),
+    ...(reply.reply_markup ? { reply_markup: reply.reply_markup } : {})
+  };
+
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token.trim()}/sendMessage`, {
+    const res = await fetch(`https://api.telegram.org/bot${cleanToken}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: reply.chat_id,
-        text: safeText,
-        parse_mode: reply.parse_mode || 'HTML',
-        ...(reply.reply_markup ? { reply_markup: reply.reply_markup } : {})
-      })
+      body: JSON.stringify(requestBody)
     });
     const json = (await res.json()) as any;
     if (json.ok) {
-      return { sent: true, messageId: json.result?.message_id };
+      return { sent: true, messageId: json.result?.message_id || reply.message_id };
     }
 
     const errDesc = String(json.description || '');
+    if (method === 'editMessageText' && errDesc.includes('message is not modified')) {
+      return { sent: true, messageId: reply.message_id };
+    }
+
+    // Fallback to sendMessage if edit fails because message is too old or uneditable
+    if (method === 'editMessageText') {
+      return dispatchTelegramReply(cleanToken, { ...reply, method: 'sendMessage', message_id: undefined });
+    }
+
     if (
       errDesc.includes('parse entities') ||
       errDesc.includes('WEBPAGE_URL_INVALID') ||
@@ -150,7 +189,7 @@ export async function dispatchTelegramReply(
       errDesc.includes('inline keyboard')
     ) {
       const plainText = clampTelegramText(stripHtmlToPlainText(safeText));
-      const fallbackRes = await fetch(`https://api.telegram.org/bot${token.trim()}/sendMessage`, {
+      const fallbackRes = await fetch(`https://api.telegram.org/bot${cleanToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -165,1066 +204,1754 @@ export async function dispatchTelegramReply(
       return { sent: false, error: fallbackJson.description || errDesc };
     }
 
-    return { sent: false, error: errDesc || 'Telegram API rejected sendMessage' };
+    return { sent: false, error: errDesc || 'Telegram API rejected request' };
   } catch (err: any) {
     return { sent: false, error: err?.message || 'Failed to send Telegram reply' };
   }
 }
 
-export async function processTelegramUpdate(rawBody: any, env: CloudflareEnv): Promise<TelegramReplyPayload> {
-  const updateId = typeof rawBody?.update_id === 'number' ? rawBody.update_id : null;
-  if (updateId !== null && recentUpdateIds.has(updateId)) {
-    return { ok: true, duplicate: true };
-  }
-
-  const reply = await buildTelegramReply(rawBody, env);
-  if (updateId !== null) {
-    recentUpdateIds.add(updateId);
-    if (recentUpdateIds.size > MAX_RECENT_UPDATES) {
-      const firstEntry = recentUpdateIds.values().next().value;
-      if (firstEntry !== undefined) recentUpdateIds.delete(firstEntry);
-    }
-  }
-  return reply;
-}
-
-async function answerCallback(token: string | undefined, callbackId: string | undefined, text: string) {
-  if (!token || !callbackId) return;
+async function answerCallback(
+  token: string | undefined,
+  callbackId: string | undefined,
+  text: string,
+  showAlert = false
+) {
+  const cleanToken = (token || '').trim();
+  if (!cleanToken || !callbackId) return;
   try {
-    await fetch(`https://api.telegram.org/bot${token.trim()}/answerCallbackQuery`, {
+    await fetch(`https://api.telegram.org/bot${cleanToken}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ callback_query_id: callbackId, text })
+      body: JSON.stringify({
+        callback_query_id: callbackId,
+        text: text.slice(0, 190),
+        show_alert: showAlert
+      })
     });
   } catch (err) {
     console.warn('[Telegram] Failed to acknowledge callback_query:', err);
   }
 }
 
-async function buildTelegramReply(rawBody: any, env: CloudflareEnv): Promise<TelegramReplyPayload> {
+function buildMainMenuKeyboard(
+  community: Community,
+  hubLink: string,
+  isAr = false,
+  multiCommCount = 0
+) {
+  const isHttps = hubLink.startsWith('https://');
+  const cid = community.id;
+  return {
+    inline_keyboard: [
+      ...(isHttps
+        ? [[{ text: isAr ? `🚀 فتح مركز ${shortLabel(community.name, 18)}` : `🚀 Open ${shortLabel(community.name, 20)} Hub`, url: hubLink }]]
+        : []),
+      [
+        { text: isAr ? '🆘 الطلبات المفتوحة' : '🆘 Open Requests', callback_data: safeCallbackData(`menu_requests:${cid}`) },
+        { text: isAr ? '📋 مهام QuestLoop' : '📋 QuestLoop Tasks', callback_data: safeCallbackData(`menu_tasks:${cid}`) }
+      ],
+      [
+        { text: isAr ? '📅 الفعاليات' : '📅 Events', callback_data: safeCallbackData(`menu_events:${cid}`) },
+        { text: isAr ? 'ℹ️ معلومات المجتمع' : 'ℹ️ Community Info', callback_data: safeCallbackData(`menu_info:${cid}`) }
+      ],
+      [
+        { text: isAr ? '🎯 مهامي (خاص)' : '🎯 My Tasks', callback_data: 'menu_mytasks' },
+        { text: isAr ? '🎖️ جوازي (خاص)' : '🎖️ My Passport', callback_data: 'menu_passport' }
+      ],
+      [
+        { text: isAr ? '➕ طلب مساعدة' : '➕ New Help Request', callback_data: 'menu_new_request' },
+        { text: isAr ? '📤 تسليم مساهمة' : '📤 Log Contribution', callback_data: 'menu_contribution' }
+      ],
+      [
+        { text: isAr ? '⚡ ربط الحساب' : '⚡ Link Profile', callback_data: 'menu_connect' },
+        ...(multiCommCount > 1
+          ? [{ text: isAr ? `🔄 تبديل (${multiCommCount})` : `🔄 Switch (${multiCommCount})`, callback_data: 'menu_switch_comm' }]
+          : [])
+      ]
+    ]
+  };
+}
+
+function buildNavFooter(hubLink: string, refreshCallback?: string, isAr = false) {
+  const row: any[] = [];
+  if (refreshCallback) {
+    row.push({ text: isAr ? '🔄 تحديث' : '🔄 Refresh', callback_data: safeCallbackData(refreshCallback) });
+  }
+  row.push({ text: isAr ? '🏠 القائمة الرئيسية' : '🏠 Main Menu', callback_data: 'menu_home' });
+  const rows: any[][] = [row];
+  if (hubLink.startsWith('https://')) {
+    rows.push([{ text: isAr ? '🌐 فتح المنصة المتزامنة' : '🌐 Open Synced Web Hub', url: hubLink }]);
+  }
+  return rows;
+}
+
+function buildLinkAccountReply(
+  chatId: number | string,
+  appUrl: string,
+  isAr: boolean,
+  featureLabel?: string
+): TelegramReplyPayload {
+  const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
+  return {
+    method: 'sendMessage',
+    chat_id: chatId,
+    text: isAr
+      ? `🔒 <b>يلزم ربط حسابك أولاً${featureLabel ? ` (${escapeHtml(featureLabel)})` : ''}</b>\n\n` +
+        `اربط حساب تيليغرام الخاص بك بملف Community OS للوصول لبيانات مجتمعاتك فقط بأمان:\n` +
+        `1. اضغط زر <b>ربط تيليغرام</b> بالأسفل للدخول بنقرة واحدة.\n` +
+        `2. أو انسخ رمز الربط من مساحة العضو وأرسل: <code>/connect OS-XXXX</code>`
+      : `🔒 <b>Account Link Required${featureLabel ? ` (${escapeHtml(featureLabel)})` : ''}</b>\n\n` +
+        `Link your Telegram profile to your Community OS account first so you can access your communities safely:\n` +
+        `1. Tap <b>One-Click Telegram Link</b> below.\n` +
+        `2. Or generate an <code>OS-XXXX</code> code in <b>Member Space &rarr; Connected Accounts</b> and send: <code>/connect OS-XXXX</code>`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        ...(authUrl.startsWith('https://')
+          ? [[{ text: isAr ? '⚡ ربط تيليغرام بنقرة واحدة' : '⚡ One-Click Telegram Link', url: authUrl }]]
+          : []),
+        [{ text: isAr ? 'ℹ️ تعليمات الربط' : 'ℹ️ Connection Instructions', callback_data: 'menu_connect' }]
+      ]
+    }
+  };
+}
+
+function resolveActiveCommunity(
+  isGroupChat: boolean,
+  chatId: number | string,
+  linkedUser: User | null,
+  explicitCommId?: string
+): Community | null {
+  const db = getDatabase();
+  if (isGroupChat) {
+    return findCommunityForExternalChat(db, 'telegram', chatId);
+  }
+  if (!linkedUser) return null;
+  const userComms = getUserCommunitiesForBot(db, linkedUser.id);
+  if (userComms.length === 0) return null;
+
+  if (explicitCommId) {
+    const match = userComms.find((c) => c.id === explicitCommId);
+    if (match) return match;
+  }
+
+  // Check active selected community preference in botConversationStates
+  const pref = dbOperations.getBotConversationState('telegram', linkedUser.id, `pref_${chatId}`);
+  if (pref?.flow === 'active_community' && pref.payload?.communityId) {
+    const preferred = userComms.find((c) => c.id === pref.payload.communityId);
+    if (preferred) return preferred;
+  }
+  return userComms[0];
+}
+
+function renderHubView(
+  community: Community,
+  linkedUser: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const openRequests = db.requests.filter(
+    (r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status)
+  );
+  const openTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed');
+  const pendingReviews = db.contributions.filter(
+    (c) => c.communityId === community.id && c.reviewStatus === 'pending'
+  );
+  const upcomingEvents = db.events.filter((e) => e.communityId === community.id);
+  const multiCommCount = linkedUser ? getUserCommunitiesForBot(db, linkedUser.id).length : 0;
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text: isAr
+      ? `🌐 <b>${escapeHtml(community.name)} — مركز المجتمع</b>\n\n` +
+        `• <b>طلبات مفتوحة</b>: ${openRequests.length}\n` +
+        `• <b>مهام نشطة</b>: ${openTasks.length}\n` +
+        `• <b>مساهمات بانتظار المراجعة</b>: ${pendingReviews.length}\n` +
+        `• <b>الفعاليات القادمة</b>: ${upcomingEvents.length}\n` +
+        `• <b>ملفك الشخصي</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ غير مربوط (/connect)'}\n\n` +
+        `اختر الإجراء من الأزرار أدناه:`
+      : `🌐 <b>${escapeHtml(community.name)} — Community Action Hub</b>\n\n` +
+        `• <b>Open Requests</b>: ${openRequests.length}\n` +
+        `• <b>Active Tasks</b>: ${openTasks.length}\n` +
+        `• <b>Pending Reviews</b>: ${pendingReviews.length}\n` +
+        `• <b>Events</b>: ${upcomingEvents.length}\n` +
+        `• <b>Your Profile</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ Not linked (/connect)'}\n\n` +
+        `Use the interactive controls below:`,
+    parse_mode: 'HTML',
+    reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount)
+  };
+}
+
+function renderRequestsView(
+  community: Community,
+  linkedUser: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const openRequests = db.requests
+    .filter((r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status))
+    .slice(0, 5);
+
+  const lines = openRequests.map((r, idx) => {
+    const offersCount = db.offers.filter((o) => o.requestId === r.id).length;
+    return `${idx + 1}. <b>${escapeHtml(r.title)}</b> [${r.priority.toUpperCase()}]\n   Status: <code>${escapeHtml(r.status)}</code> • Offers: ${offersCount}`;
+  });
+
+  const actionRows: any[][] = openRequests.map((r) => [
+    {
+      text: isAr ? `🤝 تقديم مساعدة: ${shortLabel(r.title, 20)}` : `🤝 Offer Help: ${shortLabel(r.title, 22)}`,
+      callback_data: safeCallbackData(`offer_req:${r.id}`)
+    }
+  ]);
+
+  if (linkedUser) {
+    actionRows.push([{ text: isAr ? '➕ طلب مساعدة جديد' : '➕ Create New Help Request', callback_data: 'menu_new_request' }]);
+  }
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      openRequests.length > 0
+        ? `🆘 <b>${escapeHtml(community.name)} — NeedSignal Requests</b>\n\n${lines.join('\n\n')}`
+        : `✅ <b>${escapeHtml(community.name)}</b> currently has no open help requests.\n\nTap <b>➕ Create New Help Request</b> or run <code>/help_request</code> to post one.`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_requests:${community.id}`, isAr)]
+    }
+  };
+}
+
+function renderTasksView(
+  community: Community,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const tasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').slice(0, 5);
+
+  const lines = tasks.map((t, idx) => {
+    const assignee = t.assigneeId ? db.users.find((u) => u.id === t.assigneeId)?.name || 'Assigned' : 'Open / Unclaimed';
+    return `${idx + 1}. <b>${escapeHtml(t.title)}</b>\n   Status: <code>${escapeHtml(t.status)}</code> • Owner: ${escapeHtml(assignee)}`;
+  });
+
+  const actionRows: any[][] = tasks.map((t) => [
+    { text: `👁️ ${shortLabel(t.title, 22)}`, callback_data: safeCallbackData(`task_detail:${t.id}`) },
+    ...(t.assigneeId
+      ? [{ text: '📊 Status', callback_data: safeCallbackData(`task_status:${t.id}`) }]
+      : [{ text: '🙋 Volunteer / Claim', callback_data: safeCallbackData(`task_vol:${t.id}`) }])
+  ]);
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      tasks.length > 0
+        ? `📋 <b>${escapeHtml(community.name)} — QuestLoop Tasks</b>\n\n${lines.join('\n\n')}\n\nTap any task to inspect details, volunteer, or submit deliverable evidence:`
+        : `📋 <b>${escapeHtml(community.name)}</b> has no active open tasks right now.`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_tasks:${community.id}`, isAr)]
+    }
+  };
+}
+
+function renderTaskDetailView(
+  community: Community,
+  taskId: string,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const task = db.tasks.find((t) => t.id === taskId && t.communityId === community.id);
+  if (!task) {
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: '⚠️ Task not found in this community.',
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: buildNavFooter(hubLink, `menu_tasks:${community.id}`, isAr) }
+    };
+  }
+
+  const assignee = task.assigneeId ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId : 'Unassigned';
+  const contribs = db.contributions.filter((c) => c.relatedTaskId === task.id);
+  const doneChecklist = (task.checklist || []).filter((c) => c.completed).length;
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      `📌 <b>${escapeHtml(task.title)}</b>\n\n` +
+      `${escapeHtml(task.description || 'No description provided.')}\n\n` +
+      `• <b>Status</b>: <code>${escapeHtml(task.status)}</code>\n` +
+      `• <b>Assignee</b>: ${escapeHtml(assignee)}\n` +
+      `• <b>Deadline</b>: ${task.deadline ? escapeHtml(task.deadline.slice(0, 10)) : 'Flexible'}\n` +
+      `• <b>Expected Output</b>: ${escapeHtml(task.expectedOutput || 'Verifiable deliverable link')}\n` +
+      `• <b>Checklist</b>: ${doneChecklist}/${(task.checklist || []).length}\n` +
+      `• <b>Submissions</b>: ${contribs.length}`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '🙋 Volunteer', callback_data: safeCallbackData(`task_vol:${task.id}`) },
+          { text: '📤 Submit Evidence', callback_data: safeCallbackData(`ev_start:${task.id}`) }
+        ],
+        [
+          { text: '📊 View Status', callback_data: safeCallbackData(`task_status:${task.id}`) },
+          { text: '◀️ All Tasks', callback_data: safeCallbackData(`menu_tasks:${community.id}`) }
+        ],
+        ...(hubLink.startsWith('https://') ? [[{ text: '🌐 Open Web Task', url: hubLink }]] : [])
+      ]
+    }
+  };
+}
+
+function renderEventsView(
+  community: Community,
+  linkedUser: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const events = db.events.filter((e) => e.communityId === community.id).slice(0, 5);
+
+  const lines = events.map((e, i) => {
+    const rsvped = linkedUser ? e.rsvps.some((r) => r.userId === linkedUser.id) : false;
+    return `${i + 1}. <b>${escapeHtml(e.title)}</b>\n   📅 ${escapeHtml(e.date.slice(0, 16).replace('T', ' '))} • 📍 ${escapeHtml(e.location)}\n   RSVPs: ${e.rsvps.length} ${rsvped ? '• ✅ You are going' : ''}`;
+  });
+
+  const actionRows: any[][] = events.map((e) => {
+    const rsvped = linkedUser ? e.rsvps.some((r) => r.userId === linkedUser.id) : false;
+    return [
+      {
+        text: `${rsvped ? '❌ Cancel RSVP' : '✅ RSVP'}: ${shortLabel(e.title, 22)}`,
+        callback_data: safeCallbackData(`rsvp_evt:${e.id}`)
+      }
+    ];
+  });
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      events.length > 0
+        ? `📅 <b>${escapeHtml(community.name)} — Community Events</b>\n\n${lines.join('\n\n')}`
+        : `📅 <b>${escapeHtml(community.name)}</b> has no upcoming scheduled events.`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_events:${community.id}`, isAr)]
+    }
+  };
+}
+
+function renderCommunityInfoView(
+  community: Community,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const membersCount = db.memberships.filter((m) => m.communityId === community.id).length;
+  const verifiedOutcomes = db.contributions.filter(
+    (c) => c.communityId === community.id && c.reviewStatus === 'verified'
+  ).length;
+  const rulesText = (community.rules || []).slice(0, 5).map((r, i) => `${i + 1}. ${escapeHtml(r)}`).join('\n');
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      `ℹ️ <b>${escapeHtml(community.name)}</b>\n` +
+      `${escapeHtml(community.description || 'Community OS Collaborative Workspace')}\n\n` +
+      `• <b>Category</b>: ${escapeHtml(community.category)}\n` +
+      `• <b>Members</b>: ${membersCount}\n` +
+      `• <b>Verified Outcomes</b>: ${verifiedOutcomes}\n` +
+      (rulesText ? `\n<b>Rules:</b>\n${rulesText}` : ''),
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: buildNavFooter(hubLink, `menu_info:${community.id}`, isAr)
+    }
+  };
+}
+
+function renderPrivateMyTasksText(user: User, community: Community): { text: string; buttons: any[][] } {
+  const db = getDatabase();
+  const myTasks = db.tasks.filter(
+    (t) => t.assigneeId === user.id && t.communityId === community.id && t.status !== 'completed'
+  );
+  if (myTasks.length === 0) {
+    return {
+      text: `🎯 <b>My Active Tasks (${escapeHtml(community.name)})</b>\n\nYou have no active assigned tasks in this community. Browse /tasks to volunteer or claim an open task!`,
+      buttons: [[{ text: '📋 Browse Open Tasks', callback_data: safeCallbackData(`menu_tasks:${community.id}`) }]]
+    };
+  }
+  const lines = myTasks.slice(0, 6).map((t, i) => `${i + 1}. <b>${escapeHtml(t.title)}</b> [<code>${escapeHtml(t.status)}</code>]`);
+  const buttons = myTasks.slice(0, 4).map((t) => [
+    { text: `👁️ ${shortLabel(t.title, 18)}`, callback_data: safeCallbackData(`task_detail:${t.id}`) },
+    { text: `📤 Submit Evidence`, callback_data: safeCallbackData(`ev_start:${t.id}`) }
+  ]);
+  return {
+    text: `🎯 <b>My Active Tasks — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n')}`,
+    buttons
+  };
+}
+
+function renderPrivatePassportText(user: User, community: Community, appUrl: string): { text: string; buttons: any[][] } {
+  const db = getDatabase();
+  const verifiedContribs = db.contributions.filter(
+    (c) => c.memberId === user.id && c.reviewStatus === 'verified'
+  ).length;
+  const activeSkills = (user.passport?.skills || [])
+    .slice(0, 6)
+    .map((s) => `${s.verified ? '✅' : '▫️'} ${escapeHtml(s.name)}`)
+    .join('\n');
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+
+  return {
+    text:
+      `🎖️ <b>Member Passport — ${escapeHtml(user.name)}</b>\n\n` +
+      `${escapeHtml(user.passport?.biography || user.bio || 'Verified Community OS Contributor')}\n\n` +
+      `• <b>Verified Outcomes</b>: ${verifiedContribs}\n` +
+      `• <b>Active Community</b>: ${escapeHtml(community.name)}\n\n` +
+      `<b>Skills:</b>\n${activeSkills || 'No skills listed yet.'}`,
+    buttons: hubLink.startsWith('https://') ? [[{ text: '🌐 Open Full Web Passport', url: hubLink }]] : []
+  };
+}
+
+export async function processTelegramUpdate(
+  rawBody: any,
+  env: CloudflareEnv
+): Promise<TelegramReplyPayload> {
+  const startedAt = Date.now();
+  await ensureDatabaseHydrated(env);
+  const db = getDatabase();
+  const appUrl = getVerifiedAppUrl(env);
+  const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
+  const botUsername = (env.TELEGRAM_BOT_USERNAME || 'CommunityOutcomeBot').replace(/^@/, '');
+
+  // 0. Handle my_chat_member updates (bot added, promoted, demoted, kicked)
+  if (rawBody?.my_chat_member) {
+    const memberEvt = rawBody.my_chat_member;
+    const chat = memberEvt.chat || {};
+    const chatId = String(chat.id || '').trim();
+    const newStatus = String(memberEvt.new_chat_member?.status || '');
+    const inGroup = ['creator', 'administrator', 'member', 'restricted'].includes(newStatus);
+    const isAdmin = newStatus === 'creator' || newStatus === 'administrator';
+    const perms: string[] = [];
+    if (isAdmin) {
+      const m = memberEvt.new_chat_member || {};
+      if (m.can_delete_messages || newStatus === 'creator') perms.push('can_delete_messages');
+      if (m.can_pin_messages || newStatus === 'creator') perms.push('can_pin_messages');
+      if (m.can_manage_chat || newStatus === 'creator') perms.push('can_manage_chat');
+    }
+
+    dbOperations.updateBotMembershipState({
+      platform: 'telegram',
+      chatOrServerId: chatId,
+      title: chat.title,
+      inGroup,
+      isAdmin,
+      permissions: perms,
+      missingPermissions: inGroup && !isAdmin ? ['administrator_status'] : []
+    });
+
+    dbOperations.addBotInteractionLog({
+      platform: 'telegram',
+      chatId,
+      externalUserId: memberEvt.from?.id ? String(memberEvt.from.id) : undefined,
+      interactionType: 'membership',
+      actionName: `my_chat_member:${newStatus}`,
+      status: 'ok',
+      latencyMs: Date.now() - startedAt
+    });
+
+    if (inGroup && (chat.type === 'group' || chat.type === 'supergroup')) {
+      const existingComm = findCommunityForExternalChat(db, 'telegram', chatId);
+      if (existingComm) {
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAdmin
+            ? `✅ <b>@${escapeHtml(botUsername)}</b> is active with Administrator permissions in <b>${escapeHtml(existingComm.name)}</b>.`
+            : `⚠️ <b>@${escapeHtml(botUsername)}</b> is in this group, but needs <b>Administrator</b> status to verify commands and pin menus cleanly.`,
+          parse_mode: 'HTML'
+        };
+      }
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text:
+          `👋 <b>Community OS Bot Added!</b>\n\n` +
+          `Next step: an admin of this group should generate a <code>CONNECT-TG-XXXX</code> code in <b>Community OS Owner Workspace &rarr; Connections</b> and send:\n` +
+          `<code>/connect CONNECT-TG-XXXX</code>`,
+        parse_mode: 'HTML'
+      };
+    }
+
+    return { ok: true };
+  }
+
   // 1. Handle Inline Button Callback Queries
   if (rawBody?.callback_query) {
     const cb = rawBody.callback_query;
     const cbChatId = cb.message?.chat?.id;
+    const cbMsgId: number | undefined = cb.message?.message_id;
     const cbData = String(cb.data || '');
     const cbFrom = cb.from || {};
+    const telegramUserId = cbFrom.id ? String(cbFrom.id) : '';
     const isAr = detectIsArabic(cb.message?.text, cbFrom.language_code);
-    const token = env.TELEGRAM_BOT_TOKEN;
-    const appUrl = getVerifiedAppUrl(env);
-    await ensureDatabaseHydrated(env);
-    const db = getDatabase();
-    const matchedCommunity = db.communities.find(
-      (c) =>
-        c.telegramConfig?.groupId === String(cbChatId) ||
-        c.connectedTelegramGroups?.some((g) => g.groupId === String(cbChatId))
-    );
-    const community =
-      matchedCommunity ||
-      db.communities.find((c) => c.id === 'comm_devforge') ||
-      db.communities[0];
+    const isGroupChat = cb.message?.chat?.type === 'group' || cb.message?.chat?.type === 'supergroup';
+    const linkedUser = resolveLinkedBotUser(db, 'telegram', telegramUserId);
+    const community = resolveActiveCommunity(isGroupChat, cbChatId, linkedUser);
 
-    const hubSlug = getCommunityHubSlug(community, db.links);
-    const hubLink = `${appUrl}/l/${hubSlug}`;
-    const cbUid = String(cbFrom.id || '');
-    const cbUsername = cbFrom.username || '';
-    const cbDisplayName = [cbFrom.first_name, cbFrom.last_name].filter(Boolean).join(' ') || cbUsername || `tg_${cbUid}`;
-    const linkedUser = db.users.find(
-      (u) =>
-        (u.identities?.telegramId && u.identities.telegramId === cbUid) ||
-        (cbUsername && u.identities?.telegramUsername?.toLowerCase() === cbUsername.toLowerCase()) ||
-        (cbUsername && u.identities?.telegramId === `@${cbUsername}`)
-    );
-
-    if (cbChatId === undefined || cbChatId === null) {
-      await answerCallback(token, cb.id, 'Done');
-      return { ok: true };
-    }
-
-    // Home Menu
-    if (cbData === 'menu_home') {
-      await answerCallback(token, cb.id, isAr ? 'القائمة الرئيسية' : 'Main menu');
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text: isAr
-          ? `<b>Community OS — ${escapeHtml(community.name)}</b>\nجميع الإجراءات متزامنة لحظياً مع المنصة.\n\nاختر إجراءً:`
-          : `<b>Community OS — ${escapeHtml(community.name)}</b>\nEverything here stays synced in real time with the Web platform.\n\nChoose an action below:`,
-        parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(community.name, hubLink, isAr)
-      };
-    }
-
-    // New Request Guide
-    if (cbData === 'menu_new_request') {
-      await answerCallback(token, cb.id, 'New Request guide');
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text:
-          `<b>Create a NeedSignal Help Request</b>\n\n` +
-          `Send a command right here and it will appear instantly on the Web platform:\n` +
-          `<code>/help_request Fix payment webhook | high</code>\n\n` +
-          `Priorities: <code>low</code>, <code>medium</code>, <code>high</code>, <code>urgent</code>`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
-      };
-    }
-
-    // Requests List with Direct "Offer Help" Buttons
-    if (cbData === 'menu_requests') {
-      await answerCallback(token, cb.id, 'Loading open requests...');
-      const openReqs = db.requests.filter(
-        (r) => r.communityId === community.id && (r.status === 'open' || r.status === 'receiving_offers')
-      );
-      if (openReqs.length === 0) {
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `<b>NeedSignal (${escapeHtml(community.name)})</b>: Zero open help requests right now.\n\nCreate one with <code>/help_request Title | high</code>.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_requests') }
-        };
-      }
-
-      const topReqs = openReqs.slice(0, 4);
-      const listText = topReqs
-        .map(
-          (r, idx) =>
-            `${idx + 1}. <b>${escapeHtml(r.title)}</b> [${escapeHtml(r.priority.toUpperCase())}]\n   Status: <code>${escapeHtml(r.status)}</code>`
-        )
-        .join('\n\n');
-
-      const offerButtons = topReqs.map((r) => [
-        { text: `🤝 Offer Help: ${shortLabel(r.title, 26)}`, callback_data: `offer_req:${r.id}` }
-      ]);
-
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text:
-          `<b>Active NeedSignal Requests (${openReqs.length})</b>\n\n` +
-          `${listText}\n\n` +
-          `Tap a button below to submit an offer directly from Telegram (synced live to Web):`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [...offerButtons, ...buildNavFooter(hubLink, 'menu_requests')]
-        }
-      };
-    }
-
-    // Direct Offer Help on a Request from Telegram
-    if (cbData.startsWith('offer_req:')) {
-      const reqId = cbData.slice('offer_req:'.length).trim();
-      const targetReq = db.requests.find((r) => r.id === reqId);
-      if (!targetReq) {
-        await answerCallback(token, cb.id, 'Request no longer open');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `This NeedSignal request could not be found or was removed.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_requests') }
-        };
-      }
-
-      if (!linkedUser) {
-        await answerCallback(token, cb.id, 'Link your account first');
-        const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `<b>Link Account to Offer Help</b>\n\n` +
-            `Link your Telegram (@${escapeHtml(cbDisplayName)}) once so your offer appears under your real Member Profile on the platform:\n` +
-            `• Tap the button below to sign in &amp; auto-link\n` +
-            `• Or send <code>/connect OS-XXXX</code> from Member Space`,
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [
-              ...(authUrl.startsWith('https://') ? [[{ text: '⚡ Sign In & Link Telegram', url: authUrl }]] : []),
-              [{ text: '🔙 Back to Requests', callback_data: 'menu_requests' }, { text: '🏠 Main Menu', callback_data: 'menu_home' }]
-            ]
-          }
-        };
-      }
-
-      if (targetReq.status === 'in_progress' || targetReq.status === 'completed') {
-        await answerCallback(token, cb.id, 'Request already assigned');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `ℹ️ <b>Request Already In Progress</b>\n\n` +
-            `<b>${escapeHtml(targetReq.title)}</b> has already been assigned to a contributor and is no longer accepting new offers.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_requests') }
-        };
-      }
-
-      const isSuspended = db.memberships?.some(
-        (m) => m.communityId === targetReq.communityId && m.userId === linkedUser.id && m.moderationStatus === 'suspended'
-      );
-      if (isSuspended) {
-        await answerCallback(token, cb.id, 'Membership suspended');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `⛔ Your membership in <b>${escapeHtml(community.name)}</b> is currently suspended.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
-        };
-      }
-
-      const existingOffer = db.offers.find(
-        (o) => o.requestId === targetReq.id && o.memberId === linkedUser.id && o.status !== 'declined'
-      );
-      if (existingOffer) {
-        await answerCallback(token, cb.id, 'Offer already active!');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `✅ <b>Offer Already Recorded</b>\n\n` +
-            `You already submitted an active offer for <b>${escapeHtml(targetReq.title)}</b>.\n` +
-            `Status: <code>${escapeHtml(existingOffer.status)}</code>`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_requests') }
-        };
-      }
-
-      dbOperations.createOffer({
-        requestId: targetReq.id,
-        communityId: targetReq.communityId,
-        memberId: linkedUser.id,
-        proposedHelp: `Offered assistance directly via Telegram (@${cbDisplayName}). Ready to collaborate and deliver.`,
-        skills: linkedUser.passport.skills.map((s) => s.name).slice(0, 3),
-        experienceDescription: linkedUser.passport.biography || 'Community contributor via Telegram',
-        availability: 'Available immediately via Telegram & Web',
-        estimatedHours: 4,
-        portfolioLinks: linkedUser.passport.portfolioLinks || []
+    const logCallback = (status: 'ok' | 'rejected' | 'error', errorMessage?: string) => {
+      dbOperations.addBotInteractionLog({
+        platform: 'telegram',
+        communityId: community?.id,
+        externalUserId: telegramUserId,
+        userId: linkedUser?.id,
+        chatId: String(cbChatId || ''),
+        interactionType: 'callback',
+        actionName: cbData.split(':')[0] || cbData,
+        status,
+        errorMessage,
+        latencyMs: Date.now() - startedAt
       });
+    };
 
-      await answerCallback(token, cb.id, 'Offer submitted & synced!');
+    // Multi-tenant isolation in groups
+    if (isGroupChat && !community) {
+      await answerCallback(token, cb.id, 'Group not linked yet', true);
+      logCallback('rejected', 'Unlinked Telegram group');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
         text:
-          `✅ <b>Offer Submitted &amp; Synced!</b>\n\n` +
-          `• <b>Request</b>: ${escapeHtml(targetReq.title)}\n` +
-          `• <b>Contributor</b>: ${escapeHtml(linkedUser.name)}\n` +
-          `• <b>Request Status</b>: <code>${escapeHtml(targetReq.status)}</code>\n\n` +
-          `Your offer is now live on the Web platform for the owner to accept.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_requests') }
+          `⛔ <b>This Telegram group is not linked to a Community OS community.</b>\n` +
+          `An administrator must run <code>/connect CONNECT-TG-XXXX</code> inside this group first.`,
+        parse_mode: 'HTML'
       };
     }
 
-    // Tasks List with Direct "Claim Task" & "Submit Deliverable" Buttons
-    if (cbData === 'menu_tasks') {
-      await answerCallback(token, cb.id, 'Loading tasks...');
-      const commTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed');
-      if (commTasks.length === 0) {
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `<b>QuestLoop (${escapeHtml(community.name)})</b>: No pending tasks right now.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_tasks') }
-        };
-      }
-
-      const topTasks = commTasks.slice(0, 4);
-      const taskText = topTasks
-        .map((t, idx) => {
-          const assigneeName = t.assigneeId
-            ? db.users.find((u) => u.id === t.assigneeId)?.name || t.assigneeId
-            : 'Open Bounty';
-          return `${idx + 1}. <b>${escapeHtml(t.title)}</b> [${escapeHtml(t.status.toUpperCase())}]\n   Assignee: <code>${escapeHtml(assigneeName)}</code>`;
-        })
-        .join('\n\n');
-
-      const taskButtons: any[][] = [];
-      for (const t of topTasks) {
-        if (!t.assigneeId) {
-          taskButtons.push([{ text: `✋ Claim: ${shortLabel(t.title, 28)}`, callback_data: `claim_task:${t.id}` }]);
-        } else if (linkedUser && t.assigneeId === linkedUser.id) {
-          taskButtons.push([{ text: `✅ Complete: ${shortLabel(t.title, 25)}`, callback_data: `complete_task:${t.id}` }]);
-        }
-      }
-
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text:
-          `<b>Active QuestLoop Tasks (${commTasks.length})</b>\n\n` +
-          `${taskText}\n\n` +
-          `Claim open tasks or complete your assigned work directly below:`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [...taskButtons, ...buildNavFooter(hubLink, 'menu_tasks')]
-        }
-      };
-    }
-
-    // My Tasks Menu
-    if (cbData === 'menu_mytasks') {
-      if (!linkedUser) {
-        await answerCallback(token, cb.id, 'Account not linked');
-        const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `<b>My Tasks</b>: Link your Telegram account (@${escapeHtml(cbDisplayName)}) to see and complete tasks assigned to you.\n\n` +
-            `Send <code>/connect OS-XXXX</code> or sign in with 1 tap below:`,
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [
-              ...(authUrl.startsWith('https://') ? [[{ text: '⚡ Sign In & Link Telegram', url: authUrl }]] : []),
-              ...buildNavFooter(hubLink)
-            ]
-          }
-        };
-      }
-
-      await answerCallback(token, cb.id, 'Loading your tasks...');
-      const myTasks = db.tasks.filter((t) => t.assigneeId === linkedUser.id && t.status !== 'completed');
-      if (myTasks.length === 0) {
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `<b>My Tasks (${escapeHtml(linkedUser.name)})</b>\n\n` +
-            `You have no active pending tasks right now. Tap <b>QuestLoop Tasks</b> to claim an open bounty!`,
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: '📋 Browse Open Tasks', callback_data: 'menu_tasks' }],
-              ...buildNavFooter(hubLink, 'menu_mytasks')
-            ]
-          }
-        };
-      }
-
-      const topMine = myTasks.slice(0, 4);
-      const list = topMine
-        .map((t, i) => `${i + 1}. <b>${escapeHtml(t.title)}</b> [<code>${escapeHtml(t.status)}</code>]`)
-        .join('\n');
-      const completeButtons = topMine.map((t) => [
-        { text: `✅ Mark Delivered: ${shortLabel(t.title, 22)}`, callback_data: `complete_task:${t.id}` }
-      ]);
-
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text:
-          `<b>Your Assigned Tasks (${myTasks.length})</b>\n\n` +
-          `${list}\n\n` +
-          `Tap a task below to submit completion immediately (or use <code>/contribution task_id | url | note</code>):`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [...completeButtons, ...buildNavFooter(hubLink, 'menu_mytasks')]
-        }
-      };
-    }
-
-    // Direct Claim Task
-    if (cbData.startsWith('claim_task:')) {
-      const taskId = cbData.slice('claim_task:'.length).trim();
-      if (!linkedUser) {
-        await answerCallback(token, cb.id, 'Link account first');
-        const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `<b>Link Account to Claim Task</b>\n\n` +
-            `Link your Telegram (@${escapeHtml(cbDisplayName)}) once to claim tasks under your Member Passport:`,
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [
-              ...(authUrl.startsWith('https://') ? [[{ text: '⚡ Sign In & Link Telegram', url: authUrl }]] : []),
-              [{ text: '🔙 Back to Tasks', callback_data: 'menu_tasks' }, { text: '🏠 Main Menu', callback_data: 'menu_home' }]
-            ]
-          }
-        };
-      }
-
-      const claimed = dbOperations.claimTask(taskId, linkedUser.id);
-      if (!claimed || (claimed as any).error) {
-        await answerCallback(token, cb.id, 'Already claimed or unavailable');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `⚠️ ${(claimed as any)?.error || 'Task was not found or already claimed.'}`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_tasks') }
-        };
-      }
-
-      await answerCallback(token, cb.id, 'Task claimed & synced!');
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text:
-          `✋ <b>Task Claimed &amp; Synced!</b>\n\n` +
-          `• <b>Task</b>: ${escapeHtml((claimed as any).title)}\n` +
-          `• <b>Assignee</b>: ${escapeHtml(linkedUser.name)}\n` +
-          `• <b>Status</b>: <code>in_progress</code>\n\n` +
-          `Your active commitment is live on the Web platform. When ready, tap below to mark it delivered:`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '✅ Mark Delivered Now', callback_data: `complete_task:${taskId}` }],
-            [{ text: '🎯 My Tasks', callback_data: 'menu_mytasks' }, { text: '🏠 Main Menu', callback_data: 'menu_home' }]
-          ]
-        }
-      };
-    }
-
-    // Direct Complete Task
-    if (cbData.startsWith('complete_task:')) {
-      const taskId = cbData.slice('complete_task:'.length).trim();
-      if (!linkedUser) {
-        await answerCallback(token, cb.id, 'Link account first');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `Link your Telegram account first via <code>/connect OS-XXXX</code> to submit deliverables.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
-        };
-      }
-
-      const targetTask = db.tasks.find((t) => t.id === taskId);
-      if (!targetTask) {
-        await answerCallback(token, cb.id, 'Task not found');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `Task <code>${escapeHtml(taskId)}</code> was not found.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_mytasks') }
-        };
-      }
-      if (targetTask.status === 'completed') {
-        await answerCallback(token, cb.id, 'Already completed!');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `✅ <b>Already Delivered</b>\n\nTask <b>${escapeHtml(targetTask.title)}</b> was already marked as completed.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_mytasks') }
-        };
-      }
-      if (targetTask.assigneeId && targetTask.assigneeId !== linkedUser.id) {
-        await answerCallback(token, cb.id, 'Assigned to another member');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `⛔ This task is assigned to another contributor.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_tasks') }
-        };
-      }
-
-      const res = dbOperations.completeTaskWithEvidence(
-        taskId,
-        hubLink,
-        `Delivered directly from Telegram Bot by ${linkedUser.name} (@${cbDisplayName})`,
-        linkedUser.id
-      );
-
-      if (!res || (res as any).error || !res.task || !res.contribution) {
-        const errMsg = (res as any)?.error || `Task ${taskId} was not found or unavailable.`;
-        await answerCallback(token, cb.id, 'Unavailable');
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text: `⚠️ ${escapeHtml(errMsg)}`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_mytasks') }
-        };
-      }
-
-      await answerCallback(token, cb.id, 'Deliverable submitted!');
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text:
-          `🎉 <b>Deliverable Submitted &amp; Synced!</b>\n\n` +
-          `• <b>Task</b>: ${escapeHtml(res.task.title)}\n` +
-          `• <b>Contribution ID</b>: <code>${escapeHtml(res.contribution.id)}</code>\n` +
-          `• <b>Status</b>: Pending Peer Review in Web Workspace\n\n` +
-          `To attach a custom GitHub/URL proof instead, send:\n<code>/contribution ${escapeHtml(taskId)} | https://your-proof-url | summary</code>`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '🎯 My Tasks', callback_data: 'menu_mytasks' }, { text: '🎖️ My Passport', callback_data: 'menu_passport' }],
-            ...buildNavFooter(hubLink)
-          ]
-        }
-      };
-    }
-
-    // Passport View
-    if (cbData === 'menu_passport') {
-      await answerCallback(token, cb.id, 'Loading passport...');
-      const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
-      const passportText = linkedUser
-        ? `<b>Verified Member Passport — ${escapeHtml(linkedUser.passport.displayName)}</b>\n\n` +
-          `• <b>Verified Skills</b>: ${escapeHtml(linkedUser.passport.skills.filter((s) => s.verified).map((s) => s.name).join(', ') || 'Self-declared')}\n` +
-          `• <b>Bio</b>: ${escapeHtml(linkedUser.passport.biography)}`
-        : `<b>Member Passport</b>: Your Telegram account (@${escapeHtml(cbDisplayName)}) is not linked yet.\n` +
-          `Tap below to sign in &amp; link instantly, or send <code>/connect OS-XXXX</code>.`;
-
-      return {
-        method: 'sendMessage',
-        chat_id: cbChatId,
-        text: passportText,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            ...(!linkedUser && authUrl.startsWith('https://') ? [[{ text: '⚡ Sign In & Link Telegram', url: authUrl }]] : []),
-            [{ text: '🎯 My Tasks', callback_data: 'menu_mytasks' }],
-            ...buildNavFooter(hubLink, 'menu_passport')
-          ]
-        }
-      };
-    }
-
-    // Connect Profile View
+    // Navigation & Connect Actions
     if (cbData === 'menu_connect') {
-      await answerCallback(token, cb.id, linkedUser ? 'Account linked' : 'Link options');
-      if (linkedUser) {
-        return {
-          method: 'sendMessage',
-          chat_id: cbChatId,
-          text:
-            `✅ <b>Already Linked &amp; Synced</b>\n\n` +
-            `Your Telegram account (@${escapeHtml(cbDisplayName)}) is linked to <b>${escapeHtml(linkedUser.name)}</b>.\n` +
-            `All buttons and commands sync directly with your Web account.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
-        };
-      }
+      await answerCallback(token, cb.id, 'Connection guide opened');
       const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
+      logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text:
-          `<b>Link Your Community OS Profile</b>\n\n` +
-          `1. <b>One-Click Telegram Sign-In / Link</b>:\n${escapeHtml(authUrl)}\n\n` +
-          `2. <b>Or Link Existing Web Account via Code</b>:\n` +
-          `Open Member Space &rarr; Connected Accounts &rarr; Telegram, generate an <code>OS-XXXX</code> code, and send <code>/connect OS-XXXX</code> here.`,
+        text: linkedUser
+          ? `✅ Your Telegram ID (<code>${escapeHtml(telegramUserId)}</code>) is already linked to <b>${escapeHtml(linkedUser.name)}</b>.`
+          : `<b>Link Your Telegram Profile</b>\n\n` +
+            `Option 1: <a href="${escapeHtml(authUrl)}">One-Click Telegram Sign-In / Link</a>\n` +
+            `Option 2: Copy code <code>OS-XXXX</code> from Member Space and reply <code>/connect OS-XXXX</code>`,
+        parse_mode: 'HTML',
+        reply_markup: authUrl.startsWith('https://') && !linkedUser
+          ? { inline_keyboard: [[{ text: '⚡ One-Click Telegram Link', url: authUrl }]] }
+          : undefined
+      };
+    }
+
+    if (cbData === 'wiz_cancel') {
+      if (telegramUserId && cbChatId !== undefined) {
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(cbChatId), env);
+      }
+      await answerCallback(token, cb.id, 'Cancelled');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr ? '✅ تم إلغاء العملية الحالية.' : '✅ Current wizard cancelled.',
+        parse_mode: 'HTML'
+      };
+    }
+
+    if (!linkedUser && !cbData.startsWith('menu_requests') && !cbData.startsWith('menu_tasks') && !cbData.startsWith('menu_events') && !cbData.startsWith('menu_info') && cbData !== 'menu_home') {
+      await answerCallback(token, cb.id, 'Link your Community OS profile first', true);
+      logCallback('rejected', 'Unlinked user attempted authenticated callback');
+      return buildLinkAccountReply(cbChatId, appUrl, isAr);
+    }
+
+    // Private DM Privacy Guard for Personal Actions in Public Groups
+    if (isGroupChat && (cbData === 'menu_mytasks' || cbData === 'menu_passport')) {
+      const targetKey = cbData === 'menu_mytasks' ? 'mytasks' : 'passport';
+      if (linkedUser && community) {
+        const dmContent =
+          targetKey === 'mytasks'
+            ? renderPrivateMyTasksText(linkedUser, community)
+            : renderPrivatePassportText(linkedUser, community, appUrl);
+        await sendTelegramDirectMessage(telegramUserId, dmContent.text, dmContent.buttons, env);
+      }
+      await answerCallback(token, cb.id, 'Sent privately / Open DM');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: `🔒 <b>Privacy Protected</b>\nPersonal ${targetKey === 'mytasks' ? 'tasks' : 'passport details'} are never posted publicly in group chats. Check your DM with @${escapeHtml(botUsername)} or tap below:`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[{ text: '📩 Open Private Bot DM', url: `https://t.me/${botUsername}?start=${targetKey}` }]]
+        }
+      };
+    }
+
+    // Require community context for domain operations
+    if (!community) {
+      await answerCallback(token, cb.id, linkedUser ? 'No community joined yet' : 'Link profile first');
+      logCallback('rejected', 'No community context');
+      return linkedUser
+        ? {
+            method: 'sendMessage',
+            chat_id: cbChatId,
+            text: `You are not a member of any Community OS workspace yet. Open ${escapeHtml(appUrl)} to join or create a community.`,
+            parse_mode: 'HTML'
+          }
+        : buildLinkAccountReply(cbChatId, appUrl, isAr);
+    }
+
+    const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+
+    if (cbData === 'menu_home') {
+      await answerCallback(token, cb.id, 'Hub updated');
+      logCallback('ok');
+      return renderHubView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_switch_comm' && linkedUser) {
+      const userComms = getUserCommunitiesForBot(db, linkedUser.id);
+      await answerCallback(token, cb.id, 'Choose community');
+      logCallback('ok');
+      return {
+        method: cbMsgId ? 'editMessageText' : 'sendMessage',
+        chat_id: cbChatId,
+        message_id: cbMsgId,
+        text: `🔄 <b>Select Active Community</b>\nCurrent: <b>${escapeHtml(community.name)}</b>`,
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
-            ...(authUrl.startsWith('https://') ? [[{ text: '⚡ One-Click Telegram Link', url: authUrl }]] : []),
-            ...buildNavFooter(hubLink)
+            ...userComms.slice(0, 6).map((c) => [
+              {
+                text: `${c.id === community.id ? '✅ ' : ''}${shortLabel(c.name, 26)}`,
+                callback_data: safeCallbackData(`switch_comm:${c.id}`)
+              }
+            ]),
+            ...buildNavFooter(hubLink, undefined, isAr)
           ]
         }
       };
     }
 
-    await answerCallback(token, cb.id, 'Done');
+    if (cbData.startsWith('switch_comm:') && linkedUser) {
+      const targetId = cbData.slice('switch_comm:'.length);
+      const userComms = getUserCommunitiesForBot(db, linkedUser.id);
+      const nextComm = userComms.find((c) => c.id === targetId);
+      if (!nextComm) {
+        await answerCallback(token, cb.id, 'Access denied for this community', true);
+        logCallback('rejected', 'Unauthorized community switch');
+        return { ok: true };
+      }
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: linkedUser.id,
+        chatId: `pref_${cbChatId}`,
+        communityId: nextComm.id,
+        flow: 'active_community',
+        step: 'selected',
+        payload: { communityId: nextComm.id },
+        ttlMinutes: 60 * 24 * 30
+      });
+      await answerCallback(token, cb.id, `Switched to ${nextComm.name}`);
+      logCallback('ok');
+      return renderHubView(nextComm, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_requests' || cbData.startsWith('menu_requests:')) {
+      if (!isBotServiceEnabled(community, 'telegram', 'helpRequests')) {
+        await answerCallback(token, cb.id, 'Help Requests are disabled in bot settings', true);
+        return { ok: true };
+      }
+      await answerCallback(token, cb.id, 'Requests loaded');
+      logCallback('ok');
+      return renderRequestsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_tasks' || cbData.startsWith('menu_tasks:')) {
+      if (!isBotServiceEnabled(community, 'telegram', 'tasks')) {
+        await answerCallback(token, cb.id, 'Tasks are disabled in bot settings', true);
+        return { ok: true };
+      }
+      await answerCallback(token, cb.id, 'Tasks loaded');
+      logCallback('ok');
+      return renderTasksView(community, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_events' || cbData.startsWith('menu_events:')) {
+      if (!isBotServiceEnabled(community, 'telegram', 'events')) {
+        await answerCallback(token, cb.id, 'Events are disabled in bot settings', true);
+        return { ok: true };
+      }
+      await answerCallback(token, cb.id, 'Events loaded');
+      logCallback('ok');
+      return renderEventsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_info' || cbData.startsWith('menu_info:')) {
+      await answerCallback(token, cb.id, 'Community Info');
+      logCallback('ok');
+      return renderCommunityInfoView(community, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_mytasks' && linkedUser) {
+      await answerCallback(token, cb.id, 'Your active tasks');
+      const view = renderPrivateMyTasksText(linkedUser, community);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    if (cbData === 'menu_passport' && linkedUser) {
+      await answerCallback(token, cb.id, 'Your Member Passport');
+      const view = renderPrivatePassportText(linkedUser, community, appUrl);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    // Help Request Wizard Callback Triggers
+    if (cbData === 'menu_new_request' && linkedUser) {
+      if (!isBotServiceEnabled(community, 'telegram', 'helpRequests')) {
+        await answerCallback(token, cb.id, 'Help Requests are disabled', true);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      if (!access.ok) {
+        await answerCallback(token, cb.id, access.error, true);
+        logCallback('rejected', access.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };
+      }
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'help_request',
+        step: 'title',
+        payload: { communityId: community.id },
+        ttlMinutes: 30
+      });
+      await answerCallback(token, cb.id, 'Starting Help Request wizard');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `🆘 <b>New Help Request — Step 1/4</b> (${escapeHtml(community.name)})\n\n` +
+          `Reply with a concise <b>Title</b> for your help request (or send /cancel to abort):`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if (cbData.startsWith('wiz_hr_pri:') && linkedUser) {
+      const priority = cbData.slice('wiz_hr_pri:'.length) as NeedSignalRequest['priority'];
+      const st = dbOperations.getBotConversationState('telegram', telegramUserId, String(cbChatId));
+      if (!st || st.flow !== 'help_request') {
+        await answerCallback(token, cb.id, 'Wizard expired. Run /help_request again.', true);
+        return { ok: true };
+      }
+      const updated = dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: st.communityId || community.id,
+        flow: 'help_request',
+        step: 'confirm',
+        payload: { ...st.payload, priority },
+        ttlMinutes: 30
+      });
+      await answerCallback(token, cb.id, `Priority: ${priority}`);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `📋 <b>Confirm Help Request — Final Review</b>\n\n` +
+          `• <b>Title</b>: ${escapeHtml(updated.payload.title)}\n` +
+          `• <b>Description</b>: ${escapeHtml(updated.payload.description)}\n` +
+          `• <b>Skills</b>: ${escapeHtml((updated.payload.skills || []).join(', ') || 'General')}\n` +
+          `• <b>Priority</b>: <code>${escapeHtml(priority.toUpperCase())}</code>`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Publish Request', callback_data: 'wiz_hr_confirm' },
+              { text: '❌ Cancel', callback_data: 'wiz_cancel' }
+            ]
+          ]
+        }
+      };
+    }
+
+    if (cbData === 'wiz_hr_confirm' && linkedUser) {
+      const st = dbOperations.getBotConversationState('telegram', telegramUserId, String(cbChatId));
+      if (!st || st.flow !== 'help_request' || !st.payload?.title) {
+        await answerCallback(token, cb.id, 'Wizard expired or incomplete', true);
+        return { ok: true };
+      }
+      const targetComm = db.communities.find((c) => c.id === (st.communityId || community.id)) || community;
+      const res = await submitBotHelpRequest({
+        community: targetComm,
+        actor: linkedUser,
+        title: String(st.payload.title),
+        description: String(st.payload.description || st.payload.title),
+        skills: Array.isArray(st.payload.skills) ? st.payload.skills : [],
+        priority: (st.payload.priority || 'medium') as NeedSignalRequest['priority'],
+        explicitEnv: env
+      });
+      dbOperations.clearBotConversationState('telegram', telegramUserId, String(cbChatId), env);
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true);
+        logCallback('error', res.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `❌ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, 'Help request published!');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: `✅ <b>Help Request Published!</b>\n\n<b>${escapeHtml(res.request.title)}</b>\nSynced to ${escapeHtml(targetComm.name)} Hub & Supabase.`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, `menu_requests:${targetComm.id}`, isAr) }
+      };
+    }
+
+    // Contribution / Evidence Wizard Callback Triggers
+    if ((cbData === 'menu_contribution' || cbData.startsWith('ev_start:') || cbData.startsWith('complete_task:')) && linkedUser) {
+      if (!isBotServiceEnabled(community, 'telegram', 'contributions')) {
+        await answerCallback(token, cb.id, 'Contributions are disabled', true);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      if (!access.ok) {
+        await answerCallback(token, cb.id, access.error, true);
+        logCallback('rejected', access.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };
+      }
+
+      const explicitTaskId = cbData.includes(':') ? cbData.split(':')[1] : '';
+      if (explicitTaskId) {
+        const task = db.tasks.find((t) => t.id === explicitTaskId && t.communityId === community.id);
+        if (!task) {
+          await answerCallback(token, cb.id, 'Task not found in this community', true);
+          return { ok: true };
+        }
+        dbOperations.setBotConversationState({
+          platform: 'telegram',
+          externalUserId: telegramUserId,
+          chatId: String(cbChatId),
+          communityId: community.id,
+          flow: 'contribution',
+          step: 'summary',
+          payload: { communityId: community.id, relatedTaskId: task.id, taskTitle: task.title },
+          ttlMinutes: 30
+        });
+        await answerCallback(token, cb.id, 'Submit deliverable summary');
+        logCallback('ok');
+        return {
+          method: 'sendMessage',
+          chat_id: cbChatId,
+          text:
+            `📤 <b>Submit Evidence for Task:</b> ${escapeHtml(task.title)}\n\n` +
+            `Reply with a brief <b>summary of your deliverable</b>:`,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+        };
+      }
+
+      const myTasks = db.tasks
+        .filter((t) => t.communityId === community.id && t.status !== 'completed' && (!t.assigneeId || t.assigneeId === linkedUser.id))
+        .slice(0, 4);
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'contribution',
+        step: 'target',
+        payload: { communityId: community.id },
+        ttlMinutes: 30
+      });
+      await answerCallback(token, cb.id, 'Select contribution target');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: `📤 <b>Log Contribution — Step 1/3</b>\nSelect an active task to complete, or log a standalone contribution:`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            ...myTasks.map((t) => [
+              { text: `📋 Task: ${shortLabel(t.title, 26)}`, callback_data: safeCallbackData(`wiz_cnt_task:${t.id}`) }
+            ]),
+            [{ text: '📝 Standalone Contribution', callback_data: 'wiz_cnt_task:standalone' }],
+            [{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]
+          ]
+        }
+      };
+    }
+
+    if (cbData.startsWith('wiz_cnt_task:') && linkedUser) {
+      const target = cbData.slice('wiz_cnt_task:'.length);
+      const isStandalone = target === 'standalone';
+      const task = !isStandalone ? db.tasks.find((t) => t.id === target && t.communityId === community.id) : null;
+      if (!isStandalone && !task) {
+        await answerCallback(token, cb.id, 'Task not found in this community', true);
+        return { ok: true };
+      }
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'contribution',
+        step: 'summary',
+        payload: {
+          communityId: community.id,
+          relatedTaskId: task?.id,
+          taskTitle: task?.title
+        },
+        ttlMinutes: 30
+      });
+      await answerCallback(token, cb.id, 'Enter deliverable summary');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: task
+          ? `📤 <b>Task:</b> ${escapeHtml(task.title)}\n\nReply with your deliverable <b>Title / Summary</b>:`
+          : `📝 <b>Standalone Contribution</b>\n\nReply with your contribution <b>Title / Summary</b>:`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if (cbData === 'wiz_cnt_confirm' && linkedUser) {
+      const st = dbOperations.getBotConversationState('telegram', telegramUserId, String(cbChatId));
+      if (!st || st.flow !== 'contribution' || !st.payload?.evidenceUrl) {
+        await answerCallback(token, cb.id, 'Wizard expired or incomplete', true);
+        return { ok: true };
+      }
+      const targetComm = db.communities.find((c) => c.id === (st.communityId || community.id)) || community;
+      const res = await submitBotContribution({
+        community: targetComm,
+        actor: linkedUser,
+        title: String(st.payload.summary || st.payload.taskTitle || 'Bot Contribution'),
+        description: String(st.payload.summary || 'Submitted via Telegram Bot'),
+        evidenceUrl: String(st.payload.evidenceUrl),
+        relatedTaskId: st.payload.relatedTaskId,
+        explicitEnv: env
+      });
+      dbOperations.clearBotConversationState('telegram', telegramUserId, String(cbChatId), env);
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true);
+        logCallback('error', res.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `❌ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, 'Evidence submitted!');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `✅ <b>Deliverable Logged for Review!</b>\n\n` +
+          `• <b>Title</b>: ${escapeHtml(res.contribution.title)}\n` +
+          `• <b>Status</b>: <code>pending_review</code>\n` +
+          `• <b>Evidence</b>: ${escapeHtml(res.contribution.evidence[0]?.url || '')}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Approve (Reviewer)', callback_data: safeCallbackData(`rev_ok:${res.contribution.id}`) },
+              { text: '📝 Request Info', callback_data: safeCallbackData(`rev_info:${res.contribution.id}`) },
+              { text: '❌ Reject', callback_data: safeCallbackData(`rev_rej:${res.contribution.id}`) }
+            ],
+            ...buildNavFooter(hubLink, undefined, isAr)
+          ]
+        }
+      };
+    }
+
+    // Task Details, Volunteer, Claim & Status
+    if (cbData.startsWith('task_detail:')) {
+      const taskId = cbData.slice('task_detail:'.length);
+      await answerCallback(token, cb.id, 'Task details loaded');
+      logCallback('ok');
+      return renderTaskDetailView(community, taskId, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData.startsWith('task_status:')) {
+      const taskId = cbData.slice('task_status:'.length);
+      const task = db.tasks.find((t) => t.id === taskId && t.communityId === community.id);
+      if (!task) {
+        await answerCallback(token, cb.id, 'Task not found', true);
+        return { ok: true };
+      }
+      const contrib = db.contributions.find((c) => c.relatedTaskId === task.id);
+      const assignee = task.assigneeId ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId : 'Unassigned';
+      await answerCallback(token, cb.id, `Task: ${task.status}`);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `📊 <b>Task Status — ${escapeHtml(task.title)}</b>\n\n` +
+          `• <b>Task Status</b>: <code>${escapeHtml(task.status)}</code>\n` +
+          `• <b>Assignee</b>: ${escapeHtml(assignee)}\n` +
+          `• <b>Deliverable</b>: ${contrib ? `<code>${escapeHtml(contrib.reviewStatus)}</code> (${escapeHtml(contrib.evidence[0]?.url || '')})` : 'No evidence submitted yet'}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '📌 Back to Task Details', callback_data: safeCallbackData(`task_detail:${task.id}`) }]
+          ]
+        }
+      };
+    }
+
+    if ((cbData.startsWith('task_vol:') || cbData.startsWith('claim_task:')) && linkedUser) {
+      const taskId = cbData.split(':')[1];
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      if (!access.ok) {
+        await answerCallback(token, cb.id, access.error, true);
+        logCallback('rejected', access.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };
+      }
+
+      const result = cbData.startsWith('claim_task:')
+        ? await claimBotTask({ community, actor: linkedUser, taskId, explicitEnv: env })
+        : volunteerBotTask({ community, actor: linkedUser, taskId });
+
+      if (!result.ok) {
+        await answerCallback(token, cb.id, result.error, true);
+        logCallback('rejected', result.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⚠️ ${escapeHtml(result.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, 'Task claimed / volunteered!');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `🙋 <b>You are now active on "${escapeHtml(result.task.title)}"!</b>\n\n` +
+          `Status: <code>${escapeHtml(result.task.status)}</code>\nWhen ready, tap <b>Submit Evidence</b> below to attach your deliverable URL.`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '📤 Submit Evidence', callback_data: safeCallbackData(`ev_start:${result.task.id}`) },
+              { text: '📌 Task Details', callback_data: safeCallbackData(`task_detail:${result.task.id}`) }
+            ],
+            ...buildNavFooter(hubLink, `menu_tasks:${community.id}`, isAr)
+          ]
+        }
+      };
+    }
+
+    // Offers Flow
+    if (cbData.startsWith('offer_req:') && linkedUser) {
+      const reqId = cbData.slice('offer_req:'.length);
+      const targetReq = db.requests.find((r) => r.id === reqId && r.communityId === community.id);
+      if (!targetReq) {
+        await answerCallback(token, cb.id, 'Request not found in this community', true);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      if (!access.ok) {
+        await answerCallback(token, cb.id, access.error, true);
+        return { ok: true };
+      }
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'offer_help',
+        step: 'proposal',
+        payload: { communityId: community.id, requestId: targetReq.id, requestTitle: targetReq.title },
+        ttlMinutes: 30
+      });
+      await answerCallback(token, cb.id, 'Reply with your offer proposal');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `🤝 <b>Offer Help for:</b> ${escapeHtml(targetReq.title)}\n\n` +
+          `Reply with how you can help, or tap <b>Quick Offer</b> below:`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '⚡ Send Quick Offer', callback_data: safeCallbackData(`offer_quick:${targetReq.id}`) },
+              { text: '❌ Cancel', callback_data: 'wiz_cancel' }
+            ]
+          ]
+        }
+      };
+    }
+
+    if (cbData.startsWith('offer_quick:') && linkedUser) {
+      const reqId = cbData.slice('offer_quick:'.length);
+      dbOperations.clearBotConversationState('telegram', telegramUserId, String(cbChatId), env);
+      const res = submitBotOfferForRequest({
+        community,
+        actor: linkedUser,
+        requestId: reqId,
+        proposal: `${linkedUser.name} offered to help via Telegram Bot.`
+      });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true);
+        logCallback('rejected', res.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, 'Offer submitted!');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: `✅ <b>Helper Offer Submitted!</b>\nRequest: <b>${escapeHtml(res.request.title)}</b>\nHelper: ${escapeHtml(linkedUser.name)}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Accept Offer (Owner)', callback_data: safeCallbackData(`offer_acc:${res.offer.id}`) },
+              { text: '❌ Decline', callback_data: safeCallbackData(`offer_dec:${res.offer.id}`) }
+            ],
+            ...buildNavFooter(hubLink, undefined, isAr)
+          ]
+        }
+      };
+    }
+
+    if ((cbData.startsWith('offer_acc:') || cbData.startsWith('offer_dec:')) && linkedUser) {
+      const offerId = cbData.split(':')[1];
+      const decision = cbData.startsWith('offer_acc:') ? 'accept' : 'decline';
+      const res = decideBotOffer({ community, actor: linkedUser, offerId, decision });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true);
+        logCallback('rejected', res.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, res.message);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: `✅ <b>${escapeHtml(res.message)}</b>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
+      };
+    }
+
+    // Contribution Review Flow (Approve / Reject with Reason / Request Info)
+    if (cbData.startsWith('rev_open:')) {
+      const contribId = cbData.slice('rev_open:'.length);
+      const cnt = db.contributions.find((c) => c.id === contribId && c.communityId === community.id);
+      if (!cnt) {
+        await answerCallback(token, cb.id, 'Contribution not found', true);
+        return { ok: true };
+      }
+      const author = db.users.find((u) => u.id === cnt.memberId);
+      await answerCallback(token, cb.id, 'Contribution review card');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          `🔍 <b>Contribution Review</b>\n\n` +
+          `• <b>Title</b>: ${escapeHtml(cnt.title)}\n` +
+          `• <b>Member</b>: ${escapeHtml(author?.name || cnt.memberId)}\n` +
+          `• <b>Status</b>: <code>${escapeHtml(cnt.reviewStatus)}</code>\n` +
+          `• <b>Evidence</b>: ${escapeHtml(cnt.evidence[0]?.url || 'N/A')}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Approve', callback_data: safeCallbackData(`rev_ok:${cnt.id}`) },
+              { text: '📝 Request Info', callback_data: safeCallbackData(`rev_info:${cnt.id}`) },
+              { text: '❌ Reject', callback_data: safeCallbackData(`rev_rej:${cnt.id}`) }
+            ],
+            ...buildNavFooter(hubLink, undefined, isAr)
+          ]
+        }
+      };
+    }
+
+    if (cbData.startsWith('rev_ok:') && linkedUser) {
+      const contribId = cbData.slice('rev_ok:'.length);
+      const res = await reviewBotContribution({
+        community,
+        actor: linkedUser,
+        contributionId: contribId,
+        decision: 'verified',
+        reason: `Verified by ${linkedUser.name} via Telegram Bot`,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true);
+        logCallback('rejected', res.error);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, 'Contribution verified!');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: `✅ <b>Contribution Verified!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b> has been verified by ${escapeHtml(linkedUser.name)} and synced to Member Passport & TrustGraph.`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
+      };
+    }
+
+    if ((cbData.startsWith('rev_info:') || cbData.startsWith('rev_rej:')) && linkedUser) {
+      const contribId = cbData.split(':')[1];
+      const decision = cbData.startsWith('rev_rej:') ? 'rejected' : 'revision_requested';
+      const access = resolveCommunityAccessForBot(db, linkedUser, community);
+      if (!access.ok || !access.isReviewer) {
+        await answerCallback(token, cb.id, 'Reviewer or Owner permission required', true);
+        logCallback('rejected', 'Unauthorized contribution review');
+        return {
+          method: 'sendMessage',
+          chat_id: cbChatId,
+          text: `⛔ Only community owners or reviewers can ${decision === 'rejected' ? 'reject' : 'request info on'} contributions.`,
+          parse_mode: 'HTML'
+        };
+      }
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'review_reason',
+        step: 'note',
+        payload: { communityId: community.id, contributionId: contribId, decision },
+        ttlMinutes: 20
+      });
+      await answerCallback(token, cb.id, 'Reply with feedback reason');
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text:
+          decision === 'rejected'
+            ? `❌ <b>Reject Contribution</b>\n\nPlease reply with the <b>rejection reason</b> to send to the contributor:`
+            : `📝 <b>Request Revision / More Info</b>\n\nPlease reply with what details or evidence updates are needed:`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    // Event RSVP Toggle
+    if (cbData.startsWith('rsvp_evt:') && linkedUser) {
+      const eventId = cbData.slice('rsvp_evt:'.length);
+      const res = toggleBotEventRsvp({ community, actor: linkedUser, eventId });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true);
+        return { ok: true };
+      }
+      await answerCallback(token, cb.id, res.attending ? 'RSVP confirmed!' : 'RSVP removed');
+      logCallback('ok');
+      return renderEventsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    await answerCallback(token, cb.id, 'Unknown button action', true);
+    logCallback('rejected', `Unknown callback ${cbData}`);
     return { ok: true };
   }
 
-  // 2. Handle Text Commands
-  const message = rawBody?.message || rawBody?.channel_post;
-  if (!message || !message.text) {
-    return { ok: true };
+  // 2. Handle Standard Messages, Edited Messages, and Channel Posts
+  const message = rawBody?.message || rawBody?.edited_message || rawBody?.channel_post;
+  if (!message || !message.chat) {
+    return { ok: true, ignored: true };
   }
 
-  const chatId = message.chat?.id;
-  if (chatId === undefined || chatId === null) {
-    return { ok: true };
+  if (message.migrate_to_chat_id && message.chat?.id) {
+    dbOperations.migrateTelegramGroupChatId(String(message.chat.id), String(message.migrate_to_chat_id));
   }
 
-  const rawText = message.text.trim();
-  const firstWordToken = rawText.split(/\s+/)[0];
-  const firstWord = firstWordToken.toLowerCase().split('@')[0];
-  const argsString = rawText.slice(firstWordToken.length).trim();
+  const chatId = message.chat.id;
+  const rawText = String(message.text || message.caption || '').trim();
+  const isGroupChat = message.chat.type === 'group' || message.chat.type === 'supergroup';
+  const telegramUserId = message.from?.id ? String(message.from.id) : '';
+  const telegramUsername = String(message.from?.username || '').trim();
   const isAr = detectIsArabic(rawText, message.from?.language_code);
 
-  await ensureDatabaseHydrated(env);
-  const db = getDatabase();
-  const appUrl = getVerifiedAppUrl(env);
+  const normalizedCmd = rawText.split(/\s+/)[0]?.split('@')[0]?.toLowerCase() || '';
+  const argsText = rawText.replace(/^\/\S+\s*/, '').trim();
 
-  const matchedGroupComm = db.communities.find(
-    (c) =>
-      c.telegramConfig?.groupId === String(chatId) ||
-      c.connectedTelegramGroups?.some((g) => g.groupId === String(chatId))
-  );
-  const isGroupChat = message.chat?.type === 'group' || message.chat?.type === 'supergroup';
-  const community =
-    matchedGroupComm ||
-    db.communities.find((c) => c.id === 'comm_devforge') ||
-    db.communities[0];
+  const linkedUser = resolveLinkedBotUser(db, 'telegram', telegramUserId);
+  const community = resolveActiveCommunity(isGroupChat, chatId, linkedUser);
+  const hubLink = community ? `${appUrl}/l/${getCommunityHubSlug(community, db.links)}` : appUrl;
+  const multiCommCount = linkedUser ? getUserCommunitiesForBot(db, linkedUser.id).length : 0;
 
-  const hubSlug = getCommunityHubSlug(community, db.links);
-  const hubLink = `${appUrl}/l/${hubSlug}`;
-
-  const telegramUserId = String(message.from?.id || '');
-  const telegramUsername = message.from?.username || '';
-  const telegramFirstName = [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ');
-  const linkedUser = db.users.find(
-    (u) =>
-      (u.identities?.telegramId && u.identities.telegramId === telegramUserId) ||
-      (telegramUsername && u.identities?.telegramUsername?.toLowerCase() === telegramUsername.toLowerCase()) ||
-      (telegramUsername && u.identities?.telegramId === `@${telegramUsername}`)
-  );
-
-  const isConnectDeepLink = firstWord === '/start' && argsString.toLowerCase() === 'connect';
-
-  if ((firstWord === '/start' && !isConnectDeepLink) || firstWord === '/help') {
-    const text = isAr
-      ? `<b>Community OS — مركز الأوامر التفاعلي</b>\n` +
-        `المجتمع النشط: <b>${escapeHtml(community.name)}</b>\n\n` +
-        `استخدم الأزرار التفاعلية أدناه أو الأوامر:\n` +
-        `• <code>/hub</code> — فتح بوابة المجتمع\n` +
-        `• <code>/requests</code> — استعراض طلبات المساعدة وتقديم عروض\n` +
-        `• <code>/help_request العنوان | high</code> — إنشاء طلب جديد\n` +
-        `• <code>/tasks</code> — استعراض ومطالبة المهام\n` +
-        `• <code>/mytasks</code> — إدارة وتسليم مهامي\n` +
-        `• <code>/passport</code> — عرض جواز المهارات الموثق\n` +
-        `• <code>/contribution task_id | https://url | الملخص</code> — إرسال إثبات الإنجاز\n` +
-        `• <code>/connect OS-XXXX</code> — ربط حسابك الشخصي\n` +
-        `• <code>/status</code> — فحص حالة البوت والمزامنة`
-      : `<b>Community OS — Interactive Command Center</b>\n` +
-        `Operating on <b>${escapeHtml(community.name)}</b>\n\n` +
-        `Use the live buttons below to browse &amp; act directly from Telegram, or use commands:\n` +
-        `• <code>/hub</code> — Open Community Action Hub\n` +
-        `• <code>/requests</code> — Browse &amp; offer help on open requests\n` +
-        `• <code>/help_request title | priority</code> — Create a help request\n` +
-        `• <code>/tasks</code> — Browse &amp; claim QuestLoop tasks\n` +
-        `• <code>/mytasks</code> — Manage &amp; complete your assigned tasks\n` +
-        `• <code>/passport</code> — View your verified competencies\n` +
-        `• <code>/contribution task_id | evidence_url | summary</code> — Submit deliverable\n` +
-        `• <code>/connect OS-XXXX</code> — Link your personal Member account\n` +
-        `• <code>/connect CONNECT-TG-XXXX</code> — Link a Telegram Group (Group Admin)\n` +
-        `• <code>/status</code> — Verify bot and database health`;
-
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text,
-      parse_mode: 'HTML',
-      reply_markup: buildMainMenuKeyboard(community.name, hubLink, isAr)
-    };
-  }
-
-  if (firstWord === '/hub') {
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text: `<b>${escapeHtml(community.name)} Action Hub</b>:\n${escapeHtml(hubLink)}\n\nTap below to open the synced interactive Hub or act directly in Telegram:`,
-      parse_mode: 'HTML',
-      reply_markup: buildMainMenuKeyboard(community.name, hubLink)
-    };
-  }
-
-  if (firstWord === '/requests') {
-    const openReqs = db.requests.filter(
-      (r) => r.communityId === community.id && (r.status === 'open' || r.status === 'receiving_offers')
-    );
-    if (openReqs.length === 0) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `<b>${escapeHtml(community.name)} NeedSignal</b>: Zero open help requests currently pending.\nPost one using <code>/help_request Title | high</code> or via the Action Hub.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_requests') }
-      };
-    }
-
-    const topReqs = openReqs.slice(0, 4);
-    const list = topReqs
-      .map(
-        (r, i) =>
-          `${i + 1}. <b>${escapeHtml(r.title)}</b> [${escapeHtml(r.priority.toUpperCase())}]\n   Skills: <i>${escapeHtml(r.skillsRequired.join(', '))}</i>\n   Status: <code>${escapeHtml(r.status)}</code>`
-      )
-      .join('\n\n');
-    const offerButtons = topReqs.map((r) => [
-      { text: `🤝 Offer Help: ${shortLabel(r.title, 26)}`, callback_data: `offer_req:${r.id}` }
-    ]);
-
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text: `<b>Active NeedSignal Requests (${openReqs.length})</b>:\n\n${list}\n\nTap any request below to offer help directly:`,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [...offerButtons, ...buildNavFooter(hubLink, 'menu_requests')]
-      }
-    };
-  }
-
-  if (firstWord === '/help_request') {
-    if (!argsString) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `<b>Usage</b>: <code>/help_request title | priority</code>\nExample: <code>/help_request Need assistance reviewing smart contract | high</code>`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
-      };
-    }
-
-    const parts = argsString.split('|').map((s: string) => s.trim());
-    const title = parts[0] || 'Community Support Needed';
-    let priority: 'low' | 'medium' | 'high' | 'urgent' = 'medium';
-    if (parts[1]) {
-      const p = parts[1].toLowerCase();
-      if (p === 'low' || p === 'medium' || p === 'high' || p === 'urgent') {
-        priority = p;
-      }
-    }
-
-    const activeCreatorId = linkedUser ? linkedUser.id : `tg_${telegramUserId || 'anonymous'}`;
-    if (
-      linkedUser &&
-      db.memberships?.some(
-        (m) => m.communityId === community.id && m.userId === linkedUser.id && m.moderationStatus === 'suspended'
-      )
-    ) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `⛔ Suspended members cannot create help requests in <b>${escapeHtml(community.name)}</b>.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
-      };
-    }
-    const newReq = dbOperations.createRequest({
-      communityId: community.id,
-      creatorId: activeCreatorId,
-      title,
-      description: `Created via Telegram Bot by @${telegramUsername || telegramUserId}${isGroupChat && !matchedGroupComm ? ' (Unlinked group fallback)' : ''}`,
-      category: community.contributionCategories[0]?.id || 'cat_core',
-      skillsRequired: ['General Assistance & Verification'],
-      priority,
-      deadline: new Date(Date.now() + 7 * 86400000).toISOString(),
-      status: 'open',
-      visibility: 'community'
+  const logMessage = (status: 'ok' | 'rejected' | 'error', actionName: string, errorMessage?: string) => {
+    dbOperations.addBotInteractionLog({
+      platform: 'telegram',
+      communityId: community?.id,
+      externalUserId: telegramUserId,
+      userId: linkedUser?.id,
+      chatId: String(chatId),
+      interactionType: normalizedCmd.startsWith('/') ? 'command' : 'message',
+      actionName,
+      status,
+      errorMessage,
+      latencyMs: Date.now() - startedAt
     });
+  };
 
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text:
-        `<b>NeedSignal Request Created &amp; Synced</b>:\n` +
-        `• <b>Title</b>: "${escapeHtml(newReq.title)}"\n` +
-        `• <b>Priority</b>: <code>${escapeHtml(newReq.priority.toUpperCase())}</code>\n` +
-        `• <b>Community</b>: ${escapeHtml(community.name)}\n` +
-        `• <b>Status</b>: Open for member offers`,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '🆘 View All Requests', callback_data: 'menu_requests' }],
-          ...buildNavFooter(hubLink)
-        ]
-      }
-    };
-  }
-
-  if (firstWord === '/tasks') {
-    const commTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed');
-    if (commTasks.length === 0) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `<b>QuestLoop</b>: No open tasks currently pending in ${escapeHtml(community.name)}.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_tasks') }
-      };
-    }
-
-    const topTasks = commTasks.slice(0, 4);
-    const taskList = topTasks
-      .map(
-        (t, i) =>
-          `${i + 1}. <b>${escapeHtml(t.title)}</b> [${escapeHtml(t.status.toUpperCase())}]\n   ID: <code>${escapeHtml(t.id)}</code> | Assignee: <code>${escapeHtml(t.assigneeId || 'Unassigned')}</code>`
-      )
-      .join('\n\n');
-    const taskButtons: any[][] = [];
-    for (const t of topTasks) {
-      if (!t.assigneeId) {
-        taskButtons.push([{ text: `✋ Claim: ${shortLabel(t.title, 28)}`, callback_data: `claim_task:${t.id}` }]);
-      } else if (linkedUser && t.assigneeId === linkedUser.id) {
-        taskButtons.push([{ text: `✅ Complete: ${shortLabel(t.title, 25)}`, callback_data: `complete_task:${t.id}` }]);
-      }
-    }
-
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text: `<b>Active QuestLoop Tasks (${commTasks.length})</b>:\n\n${taskList}\n\nTap a button below to claim or deliver:`,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [...taskButtons, ...buildNavFooter(hubLink, 'menu_tasks')]
-      }
-    };
-  }
-
-  if (firstWord === '/mytasks') {
-    if (!linkedUser) {
+  // Multi-Tenant Group Isolation: Unlinked groups can ONLY run /connect CONNECT-TG-... or /status or /help
+  if (isGroupChat && !community && !['/connect', '/status', '/help'].includes(normalizedCmd)) {
+    logMessage('rejected', normalizedCmd || 'group_message', 'Unlinked Telegram group');
+    if (normalizedCmd.startsWith('/')) {
       return {
         method: 'sendMessage',
         chat_id: chatId,
         text:
-          `Your Telegram account (@${escapeHtml(telegramUsername || telegramUserId)}) is not yet linked to a Community OS profile.\n\n` +
-          `Link instantly here:\n${escapeHtml(appUrl)}/api/auth/telegram/authorize?redirect=true\n` +
-          `Or run <code>/connect OS-XXXX</code> using a code from Member Space.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
+          `⛔ <b>This Telegram group is not linked to any Community OS community yet.</b>\n\n` +
+          `An administrator must generate a connection code in Community OS and send:\n` +
+          `<code>/connect CONNECT-TG-XXXX</code>`,
+        parse_mode: 'HTML'
       };
     }
+    return { ok: true, ignored: true };
+  }
 
-    const myTasks = db.tasks.filter((t) => t.assigneeId === linkedUser.id && t.status !== 'completed');
-    if (myTasks.length === 0) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `<b>My Tasks (${escapeHtml(linkedUser.name)})</b>: You have no active pending tasks.\nBrowse open opportunities with <code>/tasks</code>.`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '📋 Browse Open Tasks', callback_data: 'menu_tasks' }],
-            ...buildNavFooter(hubLink, 'menu_mytasks')
-          ]
+  // Handle /cancel regardless of wizard step
+  if (normalizedCmd === '/cancel') {
+    if (telegramUserId) {
+      dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+    }
+    logMessage('ok', '/cancel');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr ? '✅ تم إلغاء العملية الحالية.' : '✅ Active wizard flow cancelled.',
+      parse_mode: 'HTML'
+    };
+  }
+
+  // Process Active Multi-Step Wizard Reply (when user sends plain text inside an active flow)
+  if (rawText && !rawText.startsWith('/') && telegramUserId && linkedUser && community) {
+    const activeState = dbOperations.getBotConversationState('telegram', telegramUserId, String(chatId));
+    if (activeState) {
+      const targetComm = db.communities.find((c) => c.id === (activeState.communityId || community.id)) || community;
+      const targetHubLink = `${appUrl}/l/${getCommunityHubSlug(targetComm, db.links)}`;
+
+      if (activeState.flow === 'help_request') {
+        if (activeState.step === 'title') {
+          if (rawText.length < 4) {
+            return {
+              method: 'sendMessage',
+              chat_id: chatId,
+              text: '⚠️ Title is too short (min 4 characters). Send a clear title or /cancel:',
+              parse_mode: 'HTML'
+            };
+          }
+          dbOperations.setBotConversationState({
+            platform: 'telegram',
+            externalUserId: telegramUserId,
+            chatId: String(chatId),
+            communityId: targetComm.id,
+            flow: 'help_request',
+            step: 'description',
+            payload: { ...activeState.payload, title: rawText },
+            ttlMinutes: 30
+          });
+          logMessage('ok', 'wizard:help_request:title');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: `🆘 <b>Step 2/4 — Description</b>\nDescribe what help you need for "<b>${escapeHtml(rawText)}</b>":`,
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+          };
         }
-      };
-    }
-
-    const topMine = myTasks.slice(0, 4);
-    const list = topMine
-      .map((t) => `• <b>${escapeHtml(t.title)}</b> [${escapeHtml(t.status)}] — Deadline: ${escapeHtml(new Date(t.deadline).toLocaleDateString())}`)
-      .join('\n');
-    const completeButtons = topMine.map((t) => [
-      { text: `✅ Mark Delivered: ${shortLabel(t.title, 22)}`, callback_data: `complete_task:${t.id}` }
-    ]);
-
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text: `<b>Your Assigned Tasks (${myTasks.length})</b>:\n\n${list}\n\nTap a button below to complete immediately:`,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [...completeButtons, ...buildNavFooter(hubLink, 'menu_mytasks')]
-      }
-    };
-  }
-
-  if (firstWord === '/passport') {
-    if (!linkedUser) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text:
-          `Your Telegram account (@${escapeHtml(telegramUsername || telegramUserId)}) is not linked yet.\n` +
-          `Link here: ${escapeHtml(appUrl)}/api/auth/telegram/authorize?redirect=true\n` +
-          `Or send <code>/connect OS-XXXX</code> with a challenge code from your Member Space.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
-      };
-    }
-
-    const verifiedSkills = linkedUser.passport.skills
-      .filter((s) => s.verified)
-      .map((s) => s.name)
-      .join(', ');
-
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text:
-        `<b>Member Passport — ${escapeHtml(linkedUser.passport.displayName)}</b>\n\n` +
-        `• <b>Verified Competencies</b>: ${escapeHtml(verifiedSkills || 'Self-declared only')}\n` +
-        `• <b>Collaboration Bio</b>: ${escapeHtml(linkedUser.passport.biography)}\n` +
-        `• <b>Portfolio</b>: ${escapeHtml(linkedUser.passport.portfolioLinks.join(', ') || 'None attached')}\n\n` +
-        `<i>Decentralized verified outcomes managed by Community OS.</i>`,
-      parse_mode: 'HTML',
-      reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_passport') }
-    };
-  }
-
-  if (firstWord === '/contribution') {
-    if (!argsString) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text:
-          `<b>Submit Deliverable Evidence (SourceTrail)</b>:\n\n` +
-          `Usage: <code>/contribution task_id | evidence_url | description</code>\n` +
-          `Or tap <b>My Tasks</b> below to submit with one tap:`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '🎯 My Tasks', callback_data: 'menu_mytasks' }],
-            ...buildNavFooter(hubLink)
-          ]
+        if (activeState.step === 'description') {
+          if (rawText.length < 8) {
+            return {
+              method: 'sendMessage',
+              chat_id: chatId,
+              text: '⚠️ Please enter at least 8 characters describing the request:',
+              parse_mode: 'HTML'
+            };
+          }
+          dbOperations.setBotConversationState({
+            platform: 'telegram',
+            externalUserId: telegramUserId,
+            chatId: String(chatId),
+            communityId: targetComm.id,
+            flow: 'help_request',
+            step: 'skills',
+            payload: { ...activeState.payload, description: rawText },
+            ttlMinutes: 30
+          });
+          logMessage('ok', 'wizard:help_request:description');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: `🆘 <b>Step 3/4 — Skills Needed</b>\nReply with comma-separated skills (e.g., <code>TypeScript, PostgreSQL</code>) or send <code>skip</code>:`,
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+          };
         }
-      };
-    }
+        if (activeState.step === 'skills') {
+          const skills =
+            rawText.toLowerCase() === 'skip'
+              ? []
+              : rawText.split(',').map((s) => s.trim()).filter(Boolean);
+          dbOperations.setBotConversationState({
+            platform: 'telegram',
+            externalUserId: telegramUserId,
+            chatId: String(chatId),
+            communityId: targetComm.id,
+            flow: 'help_request',
+            step: 'priority',
+            payload: { ...activeState.payload, skills },
+            ttlMinutes: 30
+          });
+          logMessage('ok', 'wizard:help_request:skills');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: `🆘 <b>Step 4/4 — Select Priority</b>`,
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: '🟢 Low', callback_data: 'wiz_hr_pri:low' },
+                  { text: '🟡 Medium', callback_data: 'wiz_hr_pri:medium' }
+                ],
+                [
+                  { text: '🟠 High', callback_data: 'wiz_hr_pri:high' },
+                  { text: '🔴 Urgent', callback_data: 'wiz_hr_pri:urgent' }
+                ],
+                [{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]
+              ]
+            }
+          };
+        }
+      }
 
-    const parts = argsString.split('|').map((s: string) => s.trim());
-    const taskId = parts[0];
-    const evidenceUrlRaw = parts[1] || '';
-    const summary = parts[2] || 'Submitted via Telegram bot';
+      if (activeState.flow === 'contribution') {
+        if (activeState.step === 'summary') {
+          dbOperations.setBotConversationState({
+            platform: 'telegram',
+            externalUserId: telegramUserId,
+            chatId: String(chatId),
+            communityId: targetComm.id,
+            flow: 'contribution',
+            step: 'evidence_url',
+            payload: { ...activeState.payload, summary: rawText },
+            ttlMinutes: 30
+          });
+          logMessage('ok', 'wizard:contribution:summary');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: `🔗 <b>Final Step — Evidence URL</b>\nReply with a valid public <code>https://</code> deliverable link (e.g. GitHub PR, Figma, Notion, Drive):`,
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+          };
+        }
+        if (activeState.step === 'evidence_url') {
+          const urlCheck = validateEvidenceUrl(rawText);
+          if (!urlCheck.valid || !urlCheck.normalized) {
+            logMessage('rejected', 'wizard:contribution:evidence_url', urlCheck.error || 'Invalid evidence URL');
+            return {
+              method: 'sendMessage',
+              chat_id: chatId,
+              text: `⚠️ ${escapeHtml(urlCheck.error || 'Please enter a valid https:// URL')} (or send /cancel to abort):`,
+              parse_mode: 'HTML'
+            };
+          }
+          dbOperations.setBotConversationState({
+            platform: 'telegram',
+            externalUserId: telegramUserId,
+            chatId: String(chatId),
+            communityId: targetComm.id,
+            flow: 'contribution',
+            step: 'confirm',
+            payload: { ...activeState.payload, evidenceUrl: urlCheck.normalized },
+            ttlMinutes: 30
+          });
+          logMessage('ok', 'wizard:contribution:evidence_url');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text:
+              `📤 <b>Confirm Contribution Submission</b>\n\n` +
+              `• <b>Summary</b>: ${escapeHtml(activeState.payload.summary)}\n` +
+              `• <b>Evidence</b>: ${escapeHtml(rawText)}\n` +
+              (activeState.payload.taskTitle ? `• <b>Task</b>: ${escapeHtml(activeState.payload.taskTitle)}` : ''),
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: '✅ Submit Evidence', callback_data: 'wiz_cnt_confirm' },
+                  { text: '❌ Cancel', callback_data: 'wiz_cancel' }
+                ]
+              ]
+            }
+          };
+        }
+      }
 
-    const urlValidation = validateEvidenceUrl(evidenceUrlRaw);
-    if (!urlValidation.valid || !urlValidation.normalized) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text:
-          `❌ <b>Invalid Evidence URL</b>\n\n` +
-          `Please provide a valid public <code>https://</code> deliverable link:\n` +
-          `<code>/contribution ${escapeHtml(taskId || 'tsk_id')} | https://github.com/org/repo/pull/1 | summary</code>`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_mytasks', isAr) }
-      };
-    }
+      if (activeState.flow === 'offer_help' && activeState.step === 'proposal') {
+        const res = submitBotOfferForRequest({
+          community: targetComm,
+          actor: linkedUser,
+          requestId: String(activeState.payload.requestId),
+          proposal: rawText
+        });
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        if (!res.ok) {
+          logMessage('rejected', 'wizard:offer_help', res.error);
+          return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        logMessage('ok', 'wizard:offer_help');
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: `✅ <b>Helper Offer Sent!</b>\nRequest: <b>${escapeHtml(res.request.title)}</b>\nProposal: ${escapeHtml(rawText)}`,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: buildNavFooter(targetHubLink, undefined, isAr) }
+        };
+      }
 
-    const task = db.tasks.find((t) => t.id === taskId);
-    if (!task) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `Task with ID <code>${escapeHtml(taskId)}</code> was not found. Use <code>/tasks</code> to browse available tasks.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_tasks', isAr) }
-      };
-    }
-    if (task.status === 'completed') {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `✅ Task <b>${escapeHtml(task.title)}</b> was already completed and submitted for review.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_mytasks', isAr) }
-      };
-    }
-    if (!linkedUser) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `🔐 Link your Telegram profile first (<code>/connect OS-XXXX</code>) before submitting task deliverable evidence.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
-      };
-    }
-    const actorUserId = linkedUser.id;
-    if (task.assigneeId && task.assigneeId !== actorUserId) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `⛔ Task <code>${escapeHtml(task.id)}</code> is assigned to another contributor.`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_tasks', isAr) }
-      };
-    }
-
-    const result = dbOperations.completeTaskWithEvidence(
-      task.id,
-      urlValidation.normalized,
-      summary,
-      actorUserId
-    );
-    if (!result || (result as any).error) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text: `❌ ${escapeHtml((result as any)?.error || 'Could not submit contribution')}`,
-        parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: buildNavFooter(hubLink, 'menu_mytasks', isAr) }
-      };
-    }
-    const newContribution = (result as any).contribution;
-
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text:
-        `<b>Contribution Evidence Submitted &amp; Synced</b>\n\n` +
-        `• <b>Contribution ID</b>: <code>${escapeHtml(newContribution?.id || 'pending')}</code>\n` +
-        `• <b>Task</b>: ${escapeHtml(task.title)}\n` +
-        `• <b>Status</b>: Completed &amp; Pending Community Peer Review\n` +
-        `• <b>Evidence</b>: ${escapeHtml(urlValidation.normalized)}`,
-      parse_mode: 'HTML',
-      reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
-    };
-  }
-
-  if (firstWord === '/connect' || isConnectDeepLink) {
-    const codeArg = isConnectDeepLink ? '' : argsString.trim();
-
-    if (codeArg && codeArg.toUpperCase().startsWith('OS-')) {
-      const displayHandle = telegramUsername || telegramFirstName || `tg_${telegramUserId}`;
-      const verifyRes = dbOperations.verifyIdentityChallenge(codeArg, telegramUserId, displayHandle);
-
-      if (!verifyRes.success || !verifyRes.user) {
+      if (activeState.flow === 'review_reason' && activeState.step === 'note') {
+        const res = await reviewBotContribution({
+          community: targetComm,
+          actor: linkedUser,
+          contributionId: String(activeState.payload.contributionId),
+          decision: activeState.payload.decision,
+          reason: rawText,
+          explicitEnv: env
+        });
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        if (!res.ok) {
+          logMessage('rejected', 'wizard:review_reason', res.error);
+          return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        logMessage('ok', 'wizard:review_reason');
         return {
           method: 'sendMessage',
           chat_id: chatId,
           text:
-            `❌ <b>Account Linking Failed</b>: ${escapeHtml(verifyRes.message || 'Invalid or expired OS code.')}\n\n` +
-            `Open Member Space &rarr; Connected Accounts &rarr; Telegram to generate a fresh 15-minute <code>OS-XXXX</code> code.`,
+            `✅ <b>Review Decision Recorded</b>\n\n` +
+            `• <b>Contribution</b>: ${escapeHtml(res.contribution.title)}\n` +
+            `• <b>Decision</b>: <code>${escapeHtml(res.contribution.reviewStatus)}</code>\n` +
+            `• <b>Note</b>: ${escapeHtml(rawText)}`,
           parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
+          reply_markup: { inline_keyboard: buildNavFooter(targetHubLink, undefined, isAr) }
         };
       }
+    }
+  }
 
+  // Non-command group chatter -> ignore silently
+  if (rawText && !rawText.startsWith('/')) {
+    return { ok: true, ignored: true };
+  }
+
+  // Command: /start (including deep links: /start mytasks | passport | help_request | contribution)
+  if (normalizedCmd === '/start' || normalizedCmd === '/help') {
+    const startArg = normalizedCmd === '/start' ? argsText.toLowerCase() : '';
+
+    if (startArg === 'mytasks') {
+      if (!linkedUser) return buildLinkAccountReply(chatId, appUrl, isAr, 'My Tasks');
+      if (!community) {
+        return { method: 'sendMessage', chat_id: chatId, text: `Join a community at ${escapeHtml(appUrl)} first.`, parse_mode: 'HTML' };
+      }
+      const view = renderPrivateMyTasksText(linkedUser, community);
+      logMessage('ok', '/start:mytasks');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    if (startArg === 'passport') {
+      if (!linkedUser) return buildLinkAccountReply(chatId, appUrl, isAr, 'Member Passport');
+      if (!community) {
+        return { method: 'sendMessage', chat_id: chatId, text: `Join a community at ${escapeHtml(appUrl)} first.`, parse_mode: 'HTML' };
+      }
+      const view = renderPrivatePassportText(linkedUser, community, appUrl);
+      logMessage('ok', '/start:passport');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    if (!community) {
+      logMessage('ok', normalizedCmd);
+      if (!linkedUser) {
+        return buildLinkAccountReply(chatId, appUrl, isAr, 'Welcome to Community OS');
+      }
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text:
+          `👋 <b>Welcome back, ${escapeHtml(linkedUser.name)}!</b>\n\n` +
+          `Your Telegram is linked, but you haven't joined or created a community yet.\n` +
+          `Open ${escapeHtml(appUrl)} to create your first community or redeem an invite code.`,
+        parse_mode: 'HTML'
+      };
+    }
+
+    logMessage('ok', normalizedCmd);
+    if (normalizedCmd === '/help') {
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text:
+          `🤖 <b>Community OS Bot Commands (${escapeHtml(community.name)})</b>\n\n` +
+          `• /hub — Interactive community hub\n` +
+          `• /requests — Browse requests & offer help\n` +
+          `• /help_request — Guided help request wizard\n` +
+          `• /tasks — Browse tasks, view details & volunteer\n` +
+          `• /mytasks — Private view of your assigned tasks\n` +
+          `• /passport — Private view of your Member Passport\n` +
+          `• /contribution — Submit evidence wizard\n` +
+          `• /events — View events & RSVP\n` +
+          `• /info — Community overview & rules\n` +
+          `• /connect — Link Telegram profile or group\n` +
+          `• /cancel — Abort any active wizard`,
+        parse_mode: 'HTML',
+        reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount)
+      };
+    }
+
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  // Commands requiring linked user / community context
+  if (normalizedCmd === '/connect') {
+    const codeArg = argsText.split(/\s+/)[0]?.trim() || '';
+
+    if (codeArg && /^OS-/i.test(codeArg)) {
+      if (!telegramUserId) {
+        return { method: 'sendMessage', chat_id: chatId, text: '❌ Missing Telegram sender ID.', parse_mode: 'HTML' };
+      }
+      const displayHandle = telegramUsername || `tg_${telegramUserId}`;
+      const verifyRes = dbOperations.verifyIdentityChallenge(codeArg, telegramUserId, displayHandle);
+      if (!verifyRes.success || !verifyRes.user) {
+        logMessage('rejected', '/connect:personal', verifyRes.message);
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: `❌ <b>Verification Failed</b>: ${escapeHtml(verifyRes.message)}`,
+          parse_mode: 'HTML'
+        };
+      }
+      const userComms = getUserCommunitiesForBot(db, verifyRes.user.id);
+      const nextComm = community || userComms[0] || null;
+      logMessage('ok', '/connect:personal');
       return {
         method: 'sendMessage',
         chat_id: chatId,
         text:
           `✅ <b>Telegram Account Linked Successfully!</b>\n\n` +
           `• <b>Profile</b>: ${escapeHtml(verifyRes.user.name)}\n` +
-          `• <b>Telegram Handle</b>: @${escapeHtml(displayHandle)}\n` +
-          `• <b>Telegram ID</b>: <code>${escapeHtml(telegramUserId)}</code>\n\n` +
-          `All buttons (Offer Help, Claim Task, Complete, Passport) are now synced to your profile.`,
+          `• <b>Telegram ID</b>: <code>${escapeHtml(telegramUserId)}</code>`,
         parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(community.name, hubLink)
+        reply_markup: nextComm
+          ? buildMainMenuKeyboard(nextComm, `${appUrl}/l/${getCommunityHubSlug(nextComm, db.links)}`, isAr, userComms.length)
+          : undefined
       };
     }
 
-    if (codeArg) {
-      const isGroup = message.chat?.type === 'group' || message.chat?.type === 'supergroup';
-      if (!isGroup) {
+    if (codeArg && /^CONNECT-TG-/i.test(codeArg)) {
+      if (!isGroupChat) {
         return {
           method: 'sendMessage',
           chat_id: chatId,
-          text:
-            `⚠️ <b>Group Connection Required</b>\n\n` +
-            `Group-linking codes (<code>CONNECT-TG-...</code>) must be sent inside the target Telegram group where the bot is an administrator.\n\n` +
-            `To link your <b>personal member account</b> instead, generate an <code>OS-XXXX</code> code in your Member Space and send <code>/connect OS-XXXX</code>.`,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buildNavFooter(hubLink) }
+          text: `⚠️ Group codes (<code>CONNECT-TG-...</code>) must be sent inside the target Telegram group, not private DM.`,
+          parse_mode: 'HTML'
         };
       }
-
-      const token = env.TELEGRAM_BOT_TOKEN;
-      if (token && message.from?.id) {
+      if (token && telegramUserId) {
         try {
           const adminCheckRes = await fetch(
-            `https://api.telegram.org/bot${token.trim()}/getChatMember?chat_id=${chatId}&user_id=${message.from.id}`
+            `https://api.telegram.org/bot${token}/getChatMember?chat_id=${chatId}&user_id=${telegramUserId}`
           );
           const adminCheckJson = (await adminCheckRes.json()) as any;
-          if (adminCheckJson.ok && !['creator', 'administrator'].includes(adminCheckJson.result?.status)) {
+          if (!adminCheckRes.ok || !adminCheckJson.ok) {
             return {
               method: 'sendMessage',
               chat_id: chatId,
-              text:
-                `⛔ <b>Administrator Permission Required</b>\n\n` +
-                `Only verified group administrators or the group owner (@${escapeHtml(telegramUsername || 'user')}) can link this Telegram group to a Community OS community.`,
+              text: `⚠️ Group admin verification failed (${escapeHtml(adminCheckJson?.description || 'API error')}). Ensure bot is an admin in this group.`,
               parse_mode: 'HTML'
             };
           }
-        } catch (adminErr) {
-          console.warn('[Telegram Connect] getChatMember admin verification error:', adminErr);
+          if (!['creator', 'administrator'].includes(adminCheckJson.result?.status)) {
+            return {
+              method: 'sendMessage',
+              chat_id: chatId,
+              text: `⛔ Only verified group administrators or the group owner can link this Telegram group.`,
+              parse_mode: 'HTML'
+            };
+          }
+        } catch {
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: `⚠️ Could not reach Telegram API to verify group admin permissions.`,
+            parse_mode: 'HTML'
+          };
         }
       }
 
@@ -1236,92 +1963,264 @@ async function buildTelegramReply(rawBody: any, env: CloudflareEnv): Promise<Tel
         telegramUserId,
         telegramUsername
       );
-
       if (!verifyRes.success || !verifyRes.community) {
+        logMessage('rejected', '/connect:group', verifyRes.message);
         return {
           method: 'sendMessage',
           chat_id: chatId,
-          text:
-            `❌ <b>Connection Failed</b>: ${escapeHtml(verifyRes.message || 'Invalid or expired connection challenge code.')}\n\n` +
-            `Generate a fresh connection challenge from your Community OS Owner Workspace &rarr; Telegram Group Hub.`,
+          text: `❌ <b>Connection Failed</b>: ${escapeHtml(verifyRes.message)}`,
           parse_mode: 'HTML'
         };
       }
-
       const targetComm = verifyRes.community;
-      const targetHubSlug = getCommunityHubSlug(targetComm, db.links);
-      const targetHubLink = `${appUrl}/l/${targetHubSlug}`;
+      const targetHubLink = `${appUrl}/l/${getCommunityHubSlug(targetComm, db.links)}`;
+      logMessage('ok', '/connect:group');
       return {
         method: 'sendMessage',
         chat_id: chatId,
         text:
-          `🎉 <b>Community OS Successfully Connected!</b>\n\n` +
+          `🎉 <b>Telegram Group Connected!</b>\n\n` +
           `• <b>Community</b>: ${escapeHtml(targetComm.name)}\n` +
           `• <b>Group</b>: ${escapeHtml(groupTitle)}\n` +
-          `• <b>Verified Chat ID</b>: <code>${escapeHtml(chatId)}</code>\n` +
-          `• <b>Administrator</b>: @${escapeHtml(telegramUsername || telegramUserId)}\n` +
-          `• <b>Status</b>: <code>Connected &amp; Verified</code>`,
+          `• <b>Chat ID</b>: <code>${escapeHtml(chatId)}</code>`,
         parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(targetComm.name, targetHubLink)
+        reply_markup: buildMainMenuKeyboard(targetComm, targetHubLink, isAr, 0)
       };
     }
 
-    if (linkedUser) {
-      return {
-        method: 'sendMessage',
-        chat_id: chatId,
-        text:
-          `✅ <b>Telegram Account Connected</b>\n\n` +
-          `Your Telegram (@${escapeHtml(telegramUsername || telegramUserId)}) is linked to <b>${escapeHtml(linkedUser.name)}</b>.`,
-        parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(community.name, hubLink)
-      };
-    }
+    return buildLinkAccountReply(chatId, appUrl, isAr);
+  }
 
-    const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
+  if (normalizedCmd === '/status') {
+    logMessage('ok', '/status');
     return {
       method: 'sendMessage',
       chat_id: chatId,
       text:
-        `<b>Connect Your Telegram to Community OS</b>\n\n` +
-        `<b>Option 1 — Instant Telegram OIDC Sign-In / Link:</b>\n` +
-        `${escapeHtml(authUrl)}\n\n` +
-        `<b>Option 2 — Link to Existing Email/Discord Account via Code:</b>\n` +
-        `1. Sign in at ${escapeHtml(appUrl)}\n` +
-        `2. Open <b>Member Space &rarr; Connected Accounts &rarr; Telegram</b>\n` +
-        `3. Click <b>Generate 15-Minute Code</b> (<code>OS-XXXX</code>)\n` +
-        `4. Reply here with: <code>/connect OS-XXXX</code>`,
+        `<b>Community OS Bot Status</b>: <code>ONLINE</code>\n\n` +
+        `• <b>Bot</b>: @${escapeHtml(botUsername)}\n` +
+        `• <b>Active Community</b>: ${community ? `${escapeHtml(community.name)} (<code>${escapeHtml(community.id)}</code>)` : 'Not linked'}\n` +
+        `• <b>Your Profile</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : 'Not linked (/connect)'}\n` +
+        `• <b>Hub URL</b>: ${escapeHtml(hubLink)}`,
+      parse_mode: 'HTML'
+    };
+  }
+
+  // Enforce authenticated user profile on all personal/domain commands in private chat, and require community
+  if (!linkedUser) {
+    logMessage('rejected', normalizedCmd, 'Unlinked user');
+    return buildLinkAccountReply(chatId, appUrl, isAr, normalizedCmd);
+  }
+
+  if (!community) {
+    logMessage('rejected', normalizedCmd, 'No community membership');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: `You are not a member of any community yet. Join or create one at ${escapeHtml(appUrl)} first.`,
+      parse_mode: 'HTML'
+    };
+  }
+
+  // Group DM Privacy Boundary for /mytasks and /passport
+  if (isGroupChat && (normalizedCmd === '/mytasks' || normalizedCmd === '/passport')) {
+    const key = normalizedCmd === '/mytasks' ? 'mytasks' : 'passport';
+    const dmView =
+      key === 'mytasks'
+        ? renderPrivateMyTasksText(linkedUser, community)
+        : renderPrivatePassportText(linkedUser, community, appUrl);
+    await sendTelegramDirectMessage(telegramUserId, dmView.text, dmView.buttons, env);
+    logMessage('ok', `${normalizedCmd}:privacy_dm`);
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: `🔒 <b>Privacy Protected</b>\nSent your ${key === 'mytasks' ? 'personal task queue' : 'Member Passport'} privately via DM. Tap below to open:`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[{ text: '📩 Open Private Bot DM', url: `https://t.me/${botUsername}?start=${key}` }]]
+      }
+    };
+  }
+
+  // Verify access on community
+  const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+  if (!access.ok) {
+    logMessage('rejected', normalizedCmd, access.error);
+    return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };
+  }
+
+  if (normalizedCmd === '/hub') {
+    logMessage('ok', '/hub');
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/requests') {
+    logMessage('ok', '/requests');
+    return renderRequestsView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/tasks') {
+    logMessage('ok', '/tasks');
+    return renderTasksView(community, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/events') {
+    logMessage('ok', '/events');
+    return renderEventsView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/info') {
+    logMessage('ok', '/info');
+    return renderCommunityInfoView(community, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/mytasks') {
+    const view = renderPrivateMyTasksText(linkedUser, community);
+    logMessage('ok', '/mytasks');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: view.text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+    };
+  }
+
+  if (normalizedCmd === '/passport') {
+    const view = renderPrivatePassportText(linkedUser, community, appUrl);
+    logMessage('ok', '/passport');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: view.text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+    };
+  }
+
+  if (normalizedCmd === '/help_request') {
+    if (!isBotServiceEnabled(community, 'telegram', 'helpRequests')) {
+      return { method: 'sendMessage', chat_id: chatId, text: '⚠️ Help Requests are disabled in bot settings.', parse_mode: 'HTML' };
+    }
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const title = parts[0] || '';
+      const priCandidate = (parts[1] || 'medium').toLowerCase();
+      const priority = (['low', 'medium', 'high', 'urgent'].includes(priCandidate) ? priCandidate : 'medium') as NeedSignalRequest['priority'];
+      const description = parts[2] || `${title} — requested via Telegram Bot`;
+      const res = await submitBotHelpRequest({
+        community,
+        actor: linkedUser,
+        title,
+        description,
+        skills: [],
+        priority,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/help_request', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      logMessage('ok', '/help_request:direct');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: `✅ <b>Help Request Created!</b>\n\n<b>${escapeHtml(res.request.title)}</b> [<code>${escapeHtml(priority.toUpperCase())}</code>]`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, `menu_requests:${community.id}`, isAr) }
+      };
+    }
+
+    // Start multi-step guided wizard
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      chatId: String(chatId),
+      communityId: community.id,
+      flow: 'help_request',
+      step: 'title',
+      payload: { communityId: community.id },
+      ttlMinutes: 30
+    });
+    logMessage('ok', '/help_request:wizard_start');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text:
+        `🆘 <b>New Help Request — Step 1/4</b> (${escapeHtml(community.name)})\n\n` +
+        `Reply with a concise <b>Title</b> for your help request (or /cancel):`,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+    };
+  }
+
+  if (normalizedCmd === '/contribution') {
+    if (!isBotServiceEnabled(community, 'telegram', 'contributions')) {
+      return { method: 'sendMessage', chat_id: chatId, text: '⚠️ Contributions are disabled in bot settings.', parse_mode: 'HTML' };
+    }
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const evidenceUrl = parts[0] || '';
+      const summary = parts[1] || 'Deliverable submitted via Telegram Bot';
+      const res = await submitBotContribution({
+        community,
+        actor: linkedUser,
+        title: summary,
+        description: summary,
+        evidenceUrl,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/contribution', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      logMessage('ok', '/contribution:direct');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: `✅ <b>Contribution Logged!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b>\nEvidence: ${escapeHtml(evidenceUrl)}`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
+      };
+    }
+
+    const myTasks = db.tasks
+      .filter((t) => t.communityId === community.id && t.status !== 'completed' && (!t.assigneeId || t.assigneeId === linkedUser.id))
+      .slice(0, 4);
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      chatId: String(chatId),
+      communityId: community.id,
+      flow: 'contribution',
+      step: 'target',
+      payload: { communityId: community.id },
+      ttlMinutes: 30
+    });
+    logMessage('ok', '/contribution:wizard_start');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: `📤 <b>Log Contribution — Step 1/3</b>\nChoose a task or log a standalone deliverable:`,
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: [
-          ...(authUrl.startsWith('https://') ? [[{ text: '⚡ One-Click Telegram Link', url: authUrl }]] : []),
-          ...buildNavFooter(hubLink)
+          ...myTasks.map((t) => [
+            { text: `📋 ${shortLabel(t.title, 26)}`, callback_data: safeCallbackData(`wiz_cnt_task:${t.id}`) }
+          ]),
+          [{ text: '📝 Standalone Contribution', callback_data: 'wiz_cnt_task:standalone' }],
+          [{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]
         ]
       }
     };
   }
 
-  if (firstWord === '/status') {
-    return {
-      method: 'sendMessage',
-      chat_id: chatId,
-      text:
-        `<b>Community OS Gateway Status</b>: <code>ONLINE</code>\n\n` +
-        `• <b>Telegram Bot API</b>: Authenticated (@${escapeHtml(env.TELEGRAM_BOT_USERNAME || 'CommunityOutcomeBot')})\n` +
-        `• <b>Database Engine</b>: Multi-tenant Store + Supabase Sync Active\n` +
-        `• <b>Active Community</b>: ${escapeHtml(community.name)} (<code>${escapeHtml(community.id)}</code>)\n` +
-        `• <b>Linked Profile</b>: ${linkedUser ? escapeHtml(linkedUser.name) : 'Not linked yet (/connect)'}\n` +
-        `• <b>Hub URL</b>: ${escapeHtml(hubLink)}`,
-      parse_mode: 'HTML',
-      reply_markup: buildMainMenuKeyboard(community.name, hubLink)
-    };
-  }
-
+  // Explicit Unknown Command Error (Never claim unhandled commands succeeded)
+  logMessage('rejected', normalizedCmd || 'unknown', 'Unknown command');
   return {
     method: 'sendMessage',
     chat_id: chatId,
-    text: `Command <code>${escapeHtml(firstWord)}</code> received. Tap any button below or type <code>/help</code>.`,
-    parse_mode: 'HTML',
-    reply_markup: buildMainMenuKeyboard(community.name, hubLink)
+    text: `❌ Unknown command <code>${escapeHtml(normalizedCmd || rawText)}</code>. Run /help to see supported commands.`,
+    parse_mode: 'HTML'
   };
 }

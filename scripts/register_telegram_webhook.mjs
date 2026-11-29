@@ -2,17 +2,21 @@
 // Community OS — Telegram Webhook Production Registration Script for Cloudflare Workers
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
-const secret = process.env.TELEGRAM_WEBHOOK_SECRET || 'comm_tg_sec_prod_9918';
+const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const appUrl = (process.argv[2] || process.env.APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
 
-if (!token) {
-  console.error('[Error] TELEGRAM_BOT_TOKEN environment variable is not defined.');
+if (!token || !secret) {
+  console.error('[Error] TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET environment variables are required.');
   console.error('Usage: TELEGRAM_BOT_TOKEN=... TELEGRAM_WEBHOOK_SECRET=... node scripts/register_telegram_webhook.mjs https://<worker>.workers.dev');
   process.exit(1);
 }
 
 const webhookUrl = `${appUrl}/api/telegram/webhook`;
 const sanitizedSecret = secret.trim().replace(/[^A-Za-z0-9_-]/g, '');
+if (sanitizedSecret.length < 8) {
+  console.error('[Error] TELEGRAM_WEBHOOK_SECRET must contain at least 8 valid [A-Za-z0-9_-] characters.');
+  process.exit(1);
+}
 
 console.log(`[Telegram Registration] Setting Webhook for @CommunityOutcomeBot`);
 console.log(`Target Webhook URL: ${webhookUrl}`);

@@ -23,7 +23,11 @@ import {
   UserRole,
   DataMode,
   CommunitySubscription,
-  PlanEntitlements
+  PlanEntitlements,
+  ScheduledPost,
+  CommunityApiKey,
+  OutboundWebhook,
+  WebhookDelivery
 } from '@/lib/types';
 import {
   ShieldAlert,
@@ -52,7 +56,12 @@ import {
   UserCheck,
   Trash2,
   ListTodo,
-  XCircle
+  XCircle,
+  KeyRound,
+  Webhook,
+  Palette,
+  Clock,
+  Play
 } from 'lucide-react';
 import { CommunityConnectionCenter } from './CommunityConnectionCenter';
 import { PricingPlansSection } from './PricingPlansSection';
@@ -75,6 +84,10 @@ interface OwnerWorkspaceProps {
   inviteCodes?: CommunityInviteCode[];
   auditLogs?: AuditLogItem[];
   moderationActions?: ModerationAction[];
+  scheduledPosts?: ScheduledPost[];
+  communityApiKeys?: CommunityApiKey[];
+  outboundWebhooks?: OutboundWebhook[];
+  webhookDeliveries?: WebhookDelivery[];
   ownerActionItems: OwnerActionItem[];
   dataMode: DataMode;
   lang: Language;
@@ -101,6 +114,7 @@ interface OwnerWorkspaceProps {
     | 'roles'
     | 'config'
     | 'audit'
+    | 'pro_studio'
     | 'connect'
     | 'pricing';
 }
@@ -122,6 +136,10 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   inviteCodes = [],
   auditLogs = [],
   moderationActions = [],
+  scheduledPosts = [],
+  communityApiKeys = [],
+  outboundWebhooks = [],
+  webhookDeliveries = [],
   ownerActionItems,
   dataMode,
   lang,
@@ -146,6 +164,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     | 'roles'
     | 'config'
     | 'audit'
+    | 'pro_studio'
     | 'connect'
     | 'pricing'
   >(initialSection || 'operations');
@@ -236,6 +255,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     Boolean(community.settings?.requireInviteCode)
   );
 
+  const [brandAccent, setBrandAccent] = useState<string>(community.branding?.accentColor || '#6366f1');
+  const [brandLogoUrl, setBrandLogoUrl] = useState<string>(community.branding?.logoUrl || '');
+  const [brandHeaderText, setBrandHeaderText] = useState<string>(community.branding?.customHeaderText || '');
+  const [brandHideBadge, setBrandHideBadge] = useState<boolean>(Boolean(community.branding?.hidePoweredByBadge));
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setConfigName(community.name);
@@ -245,9 +269,27 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       setConfigCategories(community.contributionCategories || []);
       setAutoAnnounceOutcomes(Boolean(community.settings?.autoAnnounceVerifiedOutcomes));
       setRequireInviteCode(Boolean(community.settings?.requireInviteCode));
+      setBrandAccent(community.branding?.accentColor || '#6366f1');
+      setBrandLogoUrl(community.branding?.logoUrl || '');
+      setBrandHeaderText(community.branding?.customHeaderText || '');
+      setBrandHideBadge(Boolean(community.branding?.hidePoweredByBadge));
     }, 0);
     return () => clearTimeout(timer);
   }, [community]);
+
+  // Pro Studio States
+  const [schedTitle, setSchedTitle] = useState<string>('');
+  const [schedMessage, setSchedMessage] = useState<string>('');
+  const [schedTime, setSchedTime] = useState<string>(() => new Date(Date.now() + 3600000).toISOString().slice(0, 16));
+  const [schedChannels, setSchedChannels] = useState({ inApp: true, discord: true, telegram: true });
+
+  const [newApiKeyName, setNewApiKeyName] = useState<string>('');
+  const [revealedApiKey, setRevealedApiKey] = useState<string | null>(null);
+
+  const [hookName, setHookName] = useState<string>('');
+  const [hookUrl, setHookUrl] = useState<string>('');
+  const [hookEvents, setHookEvents] = useState<string>('contribution.verified,request.created,member.joined,task.completed');
+  const [revealedHookSecret, setRevealedHookSecret] = useState<string | null>(null);
 
   // Audit Log Search
   const [auditSearch, setAuditSearch] = useState<string>('');
@@ -641,11 +683,165 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     }
   };
 
-  // CSV Export Utility
+  // Pro Studio Handlers
+  const handleCreateScheduledPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionFeedback(null);
+    setIsSubmitting(true);
+    try {
+      await callApiAction('create_scheduled_post', {
+        communityId: community.id,
+        title: schedTitle,
+        message: schedMessage,
+        scheduledFor: new Date(schedTime).toISOString(),
+        channels: schedChannels
+      });
+      setSchedTitle('');
+      setSchedMessage('');
+      setActionFeedback({ type: 'success', text: 'Scheduled bot broadcast created.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to schedule post.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRunDueScheduledPosts = async () => {
+    setActionFeedback(null);
+    setIsSubmitting(true);
+    try {
+      const res = await callApiAction('run_scheduled_posts', { communityId: community.id });
+      const count = res?.result?.processedCount ?? 0;
+      setActionFeedback({ type: 'success', text: `Processed ${count} due scheduled post(s).` });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to process scheduled posts.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCancelScheduledPost = async (postId: string) => {
+    setActionFeedback(null);
+    try {
+      await callApiAction('cancel_scheduled_post', { postId });
+      setActionFeedback({ type: 'success', text: 'Scheduled post canceled.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to cancel scheduled post.' });
+    }
+  };
+
+  const handleCreateApiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionFeedback(null);
+    setRevealedApiKey(null);
+    setIsSubmitting(true);
+    try {
+      const res = await callApiAction('create_api_key', {
+        communityId: community.id,
+        name: newApiKeyName,
+        scopes: ['read', 'write', 'webhooks']
+      });
+      setNewApiKeyName('');
+      if (res?.result?.rawKey) {
+        setRevealedApiKey(res.result.rawKey);
+      }
+      setActionFeedback({ type: 'success', text: 'Community API key minted. Copy the secret now — it will not be shown again.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to create API key.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRevokeApiKey = async (keyId: string) => {
+    setActionFeedback(null);
+    try {
+      await callApiAction('revoke_api_key', { keyId });
+      setActionFeedback({ type: 'success', text: 'API key revoked.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to revoke API key.' });
+    }
+  };
+
+  const handleCreateOutboundWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionFeedback(null);
+    setRevealedHookSecret(null);
+    setIsSubmitting(true);
+    try {
+      const parsedEvents = hookEvents
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await callApiAction('create_outbound_webhook', {
+        communityId: community.id,
+        name: hookName,
+        url: hookUrl,
+        events: parsedEvents.length > 0 ? parsedEvents : ['*']
+      });
+      setHookName('');
+      setHookUrl('');
+      if (res?.result?.signingSecret) {
+        setRevealedHookSecret(res.result.signingSecret);
+      }
+      setActionFeedback({ type: 'success', text: 'Signed outbound webhook registered. Save the signing secret securely.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to register outbound webhook.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteOutboundWebhook = async (webhookId: string) => {
+    setActionFeedback(null);
+    try {
+      await callApiAction('delete_outbound_webhook', { webhookId });
+      setActionFeedback({ type: 'success', text: 'Outbound webhook deleted.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to delete outbound webhook.' });
+    }
+  };
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionFeedback(null);
+    setIsSubmitting(true);
+    try {
+      await callApiAction('update_community_branding', {
+        communityId: community.id,
+        branding: {
+          accentColor: brandAccent.trim(),
+          logoUrl: brandLogoUrl.trim(),
+          customHeaderText: brandHeaderText.trim(),
+          hidePoweredByBadge: brandHideBadge
+        }
+      });
+      setActionFeedback({ type: 'success', text: 'Custom Pro branding saved across shared pages.' });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to update branding.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // CSV Export Utility (with spreadsheet formula injection protection)
   const downloadCsv = (filename: string, headers: string[], rows: (string | number)[][]) => {
     const escapeCell = (val: string | number) => {
-      const s = String(val ?? '');
-      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+      let s = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      return s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')
+        ? `"${s.replace(/"/g, '""')}"`
+        : s;
     };
     const csvContent = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -797,26 +993,28 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               <span>{lang === 'ar' ? 'الانتقال لمساحة العضو' : 'Switch to Member Space'}</span>
             </button>
           )}
-          <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs font-mono shrink-0">
-            <button
-              onClick={() => handleToggleDataMode('demo')}
-              disabled={isResettingData || dataMode === 'demo'}
-              className={`px-3 py-1 rounded whitespace-nowrap transition-colors ${
-                dataMode === 'demo' ? 'bg-amber-950/60 text-amber-300 font-bold border border-amber-800/40' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Demo Sandbox
-            </button>
-            <button
-              onClick={() => handleToggleDataMode('production')}
-              disabled={isResettingData || dataMode === 'production'}
-              className={`px-3 py-1 rounded whitespace-nowrap transition-colors ${
-                dataMode === 'production' ? 'bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-800/40' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Clean Production
-            </button>
-          </div>
+          {process.env.NODE_ENV !== 'production' && (
+            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs font-mono shrink-0">
+              <button
+                onClick={() => handleToggleDataMode('demo')}
+                disabled={isResettingData || dataMode === 'demo'}
+                className={`px-3 py-1 rounded whitespace-nowrap transition-colors ${
+                  dataMode === 'demo' ? 'bg-amber-950/60 text-amber-300 font-bold border border-amber-800/40' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Demo Sandbox
+              </button>
+              <button
+                onClick={() => handleToggleDataMode('production')}
+                disabled={isResettingData || dataMode === 'production'}
+                className={`px-3 py-1 rounded whitespace-nowrap transition-colors ${
+                  dataMode === 'production' ? 'bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-800/40' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Clean Production
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -833,6 +1031,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           { id: 'roles', label: `Members & Invites (${communityMembersCount})` },
           { id: 'config', label: 'Rules & Taxonomy' },
           { id: 'audit', label: 'Audit & Export' },
+          { id: 'pro_studio', label: lang === 'ar' ? 'استوديو Pro' : 'Pro Studio', icon: Sparkles, highlight: 'indigo' },
           { id: 'pricing', label: subscription?.tier === 'pro' ? 'Plans (PRO)' : 'Plans ($15/mo)', icon: Sparkles, highlight: 'amber' }
         ].map((tab) => {
           const Icon = tab.icon;
@@ -2330,6 +2529,382 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* SECTION: PRO STUDIO (SCHEDULED PUBLISHING, API KEYS, OUTBOUND WEBHOOKS & CUSTOM BRANDING) */}
+      {activeSection === 'pro_studio' && (
+        <div className="space-y-6">
+          {subscription?.tier !== 'pro' && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                  <Sparkles className="h-4 w-4" />
+                  <span>Community Pro Required ($15/month)</span>
+                </h3>
+                <p className="text-xs text-slate-300">
+                  Scheduled bot publishing, community API keys, signed outbound webhooks, and white-label branding are unlocked on Community Pro.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSection('pricing')}
+                className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+              >
+                Upgrade to Pro ($15/mo)
+              </button>
+            </div>
+          )}
+
+          {/* 1. Scheduled Bot Publishing */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form onSubmit={handleCreateScheduledPost} className="lg:col-span-5 rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-3 h-fit">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-indigo-400" />
+                  <span>Scheduled Bot Publishing</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleRunDueScheduledPosts}
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-900/40"
+                >
+                  <Play className="h-3 w-3" />
+                  <span>Run Due Now</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                required
+                value={schedTitle}
+                onChange={(e) => setSchedTitle(e.target.value)}
+                placeholder="Scheduled broadcast title..."
+                className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+              />
+              <textarea
+                rows={3}
+                required
+                value={schedMessage}
+                onChange={(e) => setSchedMessage(e.target.value)}
+                placeholder="Message to publish to In-App, Discord & Telegram..."
+                className="w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-xs text-white"
+              />
+              <div>
+                <label className="text-[11px] text-slate-300 block mb-1">Scheduled Timestamp (Local)</label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={schedTime}
+                  onChange={(e) => setSchedTime(e.target.value)}
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={schedChannels.inApp}
+                    onChange={(e) => setSchedChannels((p) => ({ ...p, inApp: e.target.checked }))}
+                  />
+                  <span>In-App</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={schedChannels.discord}
+                    onChange={(e) => setSchedChannels((p) => ({ ...p, discord: e.target.checked }))}
+                  />
+                  <span>Discord</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={schedChannels.telegram}
+                    onChange={(e) => setSchedChannels((p) => ({ ...p, telegram: e.target.checked }))}
+                  />
+                  <span>Telegram</span>
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {isSubmitting ? 'Scheduling...' : 'Schedule Multi-Channel Post'}
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                Scheduled Queue ({scheduledPosts.length})
+              </h4>
+              {scheduledPosts.length === 0 ? (
+                <p className="text-xs text-slate-400">No scheduled bot posts yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {scheduledPosts.map((sp) => (
+                    <div key={sp.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex items-start justify-between gap-3 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white">{sp.title}</span>
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-300 uppercase">
+                            {sp.status}
+                          </span>
+                        </div>
+                        <p className="text-slate-400">{sp.message}</p>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          Run at: {new Date(sp.scheduledFor).toLocaleString()}
+                        </div>
+                      </div>
+                      {sp.status === 'scheduled' && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelScheduledPost(sp.id)}
+                          className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Community-Scoped API Keys */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-amber-400" />
+                  <span>Community Scoped API Keys (/api/v1/community)</span>
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Authenticate external dashboards or scripts via Bearer cos_live_... token scoped strictly to {community.name}.
+                </p>
+              </div>
+            </div>
+
+            {revealedApiKey && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-bold text-emerald-300">Copy your new API Key (shown once):</div>
+                  <code className="font-mono text-white break-all">{revealedApiKey}</code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(revealedApiKey)}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-900/40 px-2.5 py-1 text-emerald-200 hover:bg-emerald-800/40"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy</span>
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleCreateApiKey} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                required
+                value={newApiKeyName}
+                onChange={(e) => setNewApiKeyName(e.target.value)}
+                placeholder="Key name (e.g., Analytics Warehouse Sync)"
+                className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+              />
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
+              >
+                + Mint Scoped API Key
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              {communityApiKeys.length === 0 ? (
+                <p className="text-xs text-slate-400">No API keys created for this community yet.</p>
+              ) : (
+                communityApiKeys.map((k) => (
+                  <div key={k.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-white">{k.name}</div>
+                      <div className="font-mono text-[11px] text-slate-400">
+                        Prefix: {k.keyPrefix}*** · Scopes: {k.scopes.join(', ')} · {k.revokedAt ? 'REVOKED' : 'ACTIVE'}
+                      </div>
+                    </div>
+                    {!k.revokedAt && (
+                      <button
+                        type="button"
+                        onClick={() => handleRevokeApiKey(k.id)}
+                        className="rounded border border-rose-500/40 bg-rose-950/30 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-900/40"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 3. Outbound Signed Webhooks + Delivery Logs */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Webhook className="h-4 w-4 text-sky-400" />
+                <span>Outbound Signed Webhooks (HMAC-SHA256)</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Receive signed event notifications (X-CommunityOS-Signature) when outcomes, requests, tasks, or memberships update. Private/loopback IPs are blocked.
+              </p>
+            </div>
+
+            {revealedHookSecret && (
+              <div className="rounded-lg border border-sky-500/40 bg-sky-950/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-bold text-sky-300">Webhook Signing Secret (shown once):</div>
+                  <code className="font-mono text-white break-all">{revealedHookSecret}</code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(revealedHookSecret)}
+                  className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-900/40 px-2.5 py-1 text-sky-200 hover:bg-sky-800/40"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy</span>
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleCreateOutboundWebhook} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="text"
+                required
+                value={hookName}
+                onChange={(e) => setHookName(e.target.value)}
+                placeholder="Endpoint name..."
+                className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+              />
+              <input
+                type="url"
+                required
+                value={hookUrl}
+                onChange={(e) => setHookUrl(e.target.value)}
+                placeholder="https://example.com/webhooks/community-os"
+                className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={hookEvents}
+                  onChange={(e) => setHookEvents(e.target.value)}
+                  placeholder="Comma-separated events or *"
+                  className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 whitespace-nowrap"
+                >
+                  Add
+                </button>
+              </div>
+            </form>
+
+            {outboundWebhooks.length > 0 && (
+              <div className="space-y-2">
+                {outboundWebhooks.map((w) => (
+                  <div key={w.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-bold text-white">{w.name}</div>
+                      <div className="font-mono text-[11px] text-sky-400 truncate">{w.url}</div>
+                      <div className="text-[11px] text-slate-400">Events: {w.events.join(', ')}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteOutboundWebhook(w.id)}
+                      className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 shrink-0"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {webhookDeliveries.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                <div className="text-[11px] font-bold uppercase text-slate-400">Recent Webhook Deliveries</div>
+                {webhookDeliveries.slice(0, 8).map((del) => (
+                  <div key={del.id} className="flex items-center justify-between text-[11px] font-mono text-slate-300 bg-slate-950/40 px-2.5 py-1 rounded border border-slate-800/70">
+                    <span>
+                      {del.eventType} · {del.success ? `HTTP ${del.statusCode}` : `FAILED (${del.error || del.statusCode})`}
+                    </span>
+                    <span className="text-slate-500">{new Date(del.deliveredAt).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Custom Community Branding */}
+          <form onSubmit={handleSaveBranding} className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Palette className="h-4 w-4 text-emerald-400" />
+              <span>Custom Branding &amp; White-Label Controls</span>
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-[11px] text-slate-300 block mb-1">Accent Color (Hex)</label>
+                <input
+                  type="text"
+                  value={brandAccent}
+                  onChange={(e) => setBrandAccent(e.target.value)}
+                  placeholder="#6366f1"
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-300 block mb-1">Custom Logo URL (HTTPS)</label>
+                <input
+                  type="url"
+                  value={brandLogoUrl}
+                  onChange={(e) => setBrandLogoUrl(e.target.value)}
+                  placeholder="https://example.org/logo.png"
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-300 block mb-1">Custom Public Hub Banner Text</label>
+                <input
+                  type="text"
+                  value={brandHeaderText}
+                  onChange={(e) => setBrandHeaderText(e.target.value)}
+                  placeholder="Official Partner Network"
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={brandHideBadge}
+                onChange={(e) => setBrandHideBadge(e.target.checked)}
+              />
+              <span>Hide &ldquo;Powered by Community OS&rdquo; badge on public Action Links, Passports &amp; Outcome certificates</span>
+            </label>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                Save White-Label Branding
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

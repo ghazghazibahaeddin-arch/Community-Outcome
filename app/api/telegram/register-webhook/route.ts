@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureDatabaseHydrated, getDatabase } from '@/lib/db/store';
+import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getVerifiedAppUrl, isAllowedOrigin } from '@/lib/services/securityConfig';
 import { getRuntimeEnv } from '@/lib/env';
@@ -8,7 +8,7 @@ import { syncTelegramBotCommands } from '@/lib/services/telegramBotProcessor';
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    const token = env.TELEGRAM_BOT_TOKEN;
+    const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
     if (!token) {
       return NextResponse.json({
         configured: false,
@@ -16,8 +16,7 @@ export async function GET(req: NextRequest, _context?: any) {
       }, { status: 400 });
     }
 
-    // Check current webhook status from Telegram Bot API
-    const res = await fetch(`https://api.telegram.org/bot${token.trim()}/getWebhookInfo`);
+    const res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
     const data = (await res.json()) as any;
 
     return NextResponse.json({
@@ -52,7 +51,7 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    const token = env.TELEGRAM_BOT_TOKEN;
+    const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
     if (!token) {
       return NextResponse.json({
         success: false,
@@ -60,23 +59,42 @@ export async function POST(req: NextRequest, _context?: any) {
       }, { status: 400 });
     }
 
-    const body = ((await req.json().catch(() => ({}))) || {}) as { appUrl?: string; dropPending?: boolean };
+    const body = ((await req.json().catch(() => ({}))) || {}) as {
+      appUrl?: string;
+      dropPending?: boolean;
+      communityId?: string;
+    };
     const candidateUrl = body.appUrl ? body.appUrl.trim().replace(/\/$/, '') : '';
     const rawAppUrl = candidateUrl && isAllowedOrigin(candidateUrl) ? candidateUrl : getVerifiedAppUrl(env);
     const appUrl = rawAppUrl.trim().replace(/\/$/, '');
     const webhookUrl = `${appUrl}/api/telegram/webhook`;
 
-    const rawSecret = env.TELEGRAM_WEBHOOK_SECRET || 'comm_tg_sec_prod_9918';
-    const sanitizedSecret = rawSecret.trim().replace(/[^A-Za-z0-9_-]/g, '');
+    const rawSecret = (env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+    const sanitizedSecret = rawSecret.replace(/[^A-Za-z0-9_-]/g, '');
+    if (!sanitizedSecret || sanitizedSecret.length < 8) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'TELEGRAM_WEBHOOK_SECRET must be configured (>= 8 valid characters) in server environment'
+        },
+        { status: 503 }
+      );
+    }
 
     const params = new URLSearchParams({
       url: webhookUrl,
       secret_token: sanitizedSecret,
-      allowed_updates: JSON.stringify(['message', 'edited_message', 'channel_post', 'callback_query']),
+      allowed_updates: JSON.stringify([
+        'message',
+        'edited_message',
+        'channel_post',
+        'callback_query',
+        'my_chat_member'
+      ]),
       drop_pending_updates: body.dropPending ? 'true' : 'false'
     });
 
-    const setRes = await fetch(`https://api.telegram.org/bot${token.trim()}/setWebhook?${params.toString()}`);
+    const setRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook?${params.toString()}`);
     const setResult = (await setRes.json()) as any;
 
     if (!setResult.ok) {
@@ -88,14 +106,31 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const commandsSync = await syncTelegramBotCommands(token);
-    const infoRes = await fetch(`https://api.telegram.org/bot${token.trim()}/getWebhookInfo`).catch(() => null);
+    const infoRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`).catch(() => null);
     const infoData = infoRes ? ((await infoRes.json()) as any) : null;
+    const isWebhookActive = Boolean(infoData?.result?.url);
+
+    // Update persisted webhook readiness state on relevant communities
+    const targetComms = body.communityId
+      ? db.communities.filter((c) => c.id === body.communityId)
+      : db.communities.filter((c) => c.telegramConfig?.connected);
+    for (const comm of targetComms) {
+      comm.telegramConfig.webhookActive = isWebhookActive;
+      comm.telegramConfig.commandsRegistered = commandsSync.count || 0;
+      comm.telegramConfig.lastChecked = new Date().toISOString();
+      if (comm.telegramConfig.readiness) {
+        comm.telegramConfig.readiness.webhookActive = isWebhookActive;
+        comm.telegramConfig.readiness.credentialsValid = true;
+      }
+    }
+    await persistDatabaseNow(env);
 
     return NextResponse.json({
       success: true,
-      message: 'Telegram Webhook & command menu registered successfully',
+      message: 'Telegram Webhook & scoped command menus registered successfully',
       webhookUrl,
       commandsSynced: commandsSync.ok,
+      commandsCount: commandsSync.count || 0,
       webhookInfo: infoData?.result || null,
       telegramResponse: setResult
     });

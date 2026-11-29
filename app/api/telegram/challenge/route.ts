@@ -3,12 +3,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    const body = (await req.json()) as { communityId?: string };
-    const { communityId } = body;
+    const parsedBody = await safeParseJsonBody<{ communityId?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { communityId } = parsedBody.data;
 
     if (!communityId) {
       return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });

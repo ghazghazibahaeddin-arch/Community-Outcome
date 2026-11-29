@@ -36,20 +36,24 @@ export interface CloudflareEnv {
   WHOP_PURCHASE_URL?: string;
   WHOP_PRODUCT_URL?: string;
 
+  // Email & Cron
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  CRON_SECRET?: string;
+
   [key: string]: any;
 }
 
 export const DEFAULT_VARS: Partial<CloudflareEnv> = Object.freeze({
   APP_URL: 'https://community-outcome.ghazghazibahaeddin.workers.dev',
   DISCORD_APPLICATION_ID: '1565501338597462099',
-  DISCORD_PUBLIC_KEY: 'b8eac088933e82f4025ac3063b4a35c1a5c53533225117b27e4910870f226482',
   DISCORD_REDIRECT_URI: 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/discord/callback',
   TELEGRAM_BOT_USERNAME: 'CommunityOutcomeBot',
   TELEGRAM_OIDC_CLIENT_ID: '9018720052',
   TELEGRAM_REDIRECT_URI: 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/auth/telegram/callback',
-  WHOP_PRO_PLAN_ID: 'prod_community_pro_15',
-  WHOP_PURCHASE_URL: 'https://whop.com/baha-1a44/community-os-pro',
-  WHOP_PRODUCT_URL: 'https://whop.com/baha-1a44'
+  WHOP_PRO_PLAN_ID: 'plan_EnLTk9EEABS5m',
+  WHOP_PURCHASE_URL: 'https://whop.com/checkout/plan_EnLTk9EEABS5m',
+  WHOP_PRODUCT_URL: 'https://whop.com/baha-1a44/community-os-pro'
 });
 
 let activeRuntimeEnv: CloudflareEnv | null = null;

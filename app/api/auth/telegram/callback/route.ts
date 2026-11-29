@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
 import {
   createSession,
   getAuthenticatedUserFromRequest,
@@ -93,7 +93,8 @@ export async function GET(req: NextRequest, _context?: any) {
   const tokenVerification = await verifyTelegramIdToken(
     exchangeResult.idToken,
     sessionState.nonce,
-    sessionState.clientId
+    sessionState.clientId,
+    env
   );
 
   if (!tokenVerification.valid || !tokenVerification.payload) {
@@ -117,20 +118,34 @@ export async function GET(req: NextRequest, _context?: any) {
   // Check if an existing logged-in user is linking their Telegram account
   const existingSessionUser = await getAuthenticatedUserFromRequest(req);
   if (existingSessionUser) {
-    const userToUpdate = db.users.find((u) => u.id === existingSessionUser.id);
-    if (userToUpdate) {
-      if (!userToUpdate.identities) userToUpdate.identities = {};
-      userToUpdate.identities.telegramId = telegramSub;
-      if (username) userToUpdate.identities.telegramUsername = username;
-      userToUpdate.identities.linkedAt = new Date().toISOString();
-      saveDatabase(db);
+    const linkRes = dbOperations.linkPlatformIdentity(
+      existingSessionUser.id,
+      'telegram',
+      telegramSub,
+      username || displayName
+    );
+    if (linkRes && 'error' in linkRes) {
+      const conflictRes = NextResponse.redirect(
+        `${appUrl}/?auth_error=${encodeURIComponent(linkRes.error)}`
+      );
+      conflictRes.cookies.set({
+        name: TELEGRAM_OIDC_COOKIE_NAME,
+        value: '',
+        path: '/',
+        maxAge: 0
+      });
+      return conflictRes;
+    }
+    if (linkRes) {
       await persistDatabaseNow(env);
 
+      const safeReturnTo = sessionState.returnTo ? sanitizeReturnTo(sessionState.returnTo, '') : '';
       const targetQuery =
         intent === 'owner'
           ? 'tab=owner&section=connect&connected=telegram'
           : 'tab=member&subtab=identity&connected=telegram';
-      const redirectRes = NextResponse.redirect(`${appUrl}/?${targetQuery}`);
+      const destinationUrl = safeReturnTo ? `${appUrl}${safeReturnTo}` : `${appUrl}/?${targetQuery}`;
+      const redirectRes = NextResponse.redirect(destinationUrl);
       // Clear OIDC state cookie
       redirectRes.cookies.set({
         name: TELEGRAM_OIDC_COOKIE_NAME,

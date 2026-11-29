@@ -20,7 +20,9 @@ import {
   CreditCard,
   MonitorSmartphone,
   Lock,
-  ArrowRight
+  ArrowRight,
+  CalendarClock,
+  Vote
 } from 'lucide-react';
 
 interface CommandItem {
@@ -99,6 +101,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: isRtl ? 'الإشعارات، المهام، الجواز الموثق وربط الحساب' : 'Inbox, tasks, passport & personal links',
         icon: UserCheck,
         onSelect: () => onNavigate('member', { memberSubTab: 'inbox' })
+      },
+      {
+        id: 'nav_polls_promises',
+        group: isRtl ? 'تنقل سريع' : 'Quick Jump',
+        title: isRtl ? 'التصويت إلى خطط التنفيذ (Poll2Plan) وسجل الالتزامات' : 'Polls to Plans (Poll2Plan) & Commitments',
+        subtitle: isRtl ? 'صوّت وحول النتائج إلى خطط والتزامات موثقة' : 'Vote on decisions, convert to plans & track promises',
+        icon: Vote,
+        onSelect: () => onNavigate('modules', { tab: 'polls' })
+      },
+      {
+        id: 'nav_experts_hours',
+        group: isRtl ? 'تنقل سريع' : 'Quick Jump',
+        title: isRtl ? 'الخبراء وحجز الساعات المكتبية (1:1)' : 'Community Experts & Office Hours Booking',
+        subtitle: isRtl ? 'احجز جلسة استشارة 1:1 أو انشر ساعاتك المكتبية' : 'Book 1:1 mentorship slots or publish expert availability',
+        icon: CalendarClock,
+        onSelect: () => onNavigate('modules', { tab: 'experts' })
       },
       {
         id: 'nav_billing',

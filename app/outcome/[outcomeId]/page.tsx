@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { OutcomeRecord, Community, User, Language } from '@/lib/types';
+import { OutcomeRecord, Community, User, Language, PlanEntitlements } from '@/lib/types';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import {
   ShieldCheck,
@@ -27,6 +27,9 @@ export default function PublicOutcomePage() {
   const [outcome, setOutcome] = useState<OutcomeRecord | null>(null);
   const [community, setCommunity] = useState<Community | null>(null);
   const [contributors, setContributors] = useState<User[]>([]);
+  const [isPrivateOutcome, setIsPrivateOutcome] = useState(false);
+  const [entitlements, setEntitlements] = useState<PlanEntitlements | null>(null);
+  const [branding, setBranding] = useState<Community['branding'] | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
@@ -37,23 +40,25 @@ export default function PublicOutcomePage() {
 
     const fetchOutcome = async () => {
       try {
-        const res = await fetch('/api/data?communityId=all', { credentials: 'include', cache: 'no-store' });
+        const res = await fetch(`/api/data?publicOutcomeId=${encodeURIComponent(outcomeId)}`, {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        if (res.status === 403) {
+          setIsPrivateOutcome(true);
+          return;
+        }
         const json = (await res.json()) as any;
         if (json.success && json.data) {
           setViewer(json.data.authUser || null);
-          const found = (json.data.outcomes || []).find((o: OutcomeRecord) => o.id === outcomeId);
-          if (found) {
-            setOutcome(found);
-            const comm = (json.data.communities || []).find((c: Community) => c.id === found.communityId);
-            setCommunity(comm || null);
-            const contribUsers = (json.data.users || []).filter(
-              (u: User) =>
-                (found.participatingMemberIds || []).includes(u.id) &&
-                u.passport?.isPublic !== false &&
-                u.privacy?.allowDiscovery !== false
-            );
-            setContributors(contribUsers);
-          }
+          setOutcome(json.data.outcome || null);
+          setCommunity(json.data.community || null);
+          setEntitlements(json.data.entitlements || null);
+          setBranding(json.data.branding || null);
+          const contribUsers = (json.data.participants || []).filter(
+            (u: User) => u.passport?.isPublic !== false && u.privacy?.allowDiscovery !== false
+          );
+          setContributors(contribUsers);
         }
       } catch (err) {
         console.error('Failed to load outcome:', err);
@@ -96,16 +101,17 @@ export default function PublicOutcomePage() {
         outcome.participatingMemberIds.includes(viewer.id))
   );
 
-  if (!outcome || (outcome.shareable === false && !isAuthorizedForPrivate)) {
+  if (!outcome || isPrivateOutcome || (outcome.shareable === false && !isAuthorizedForPrivate)) {
+    const privateState = isPrivateOutcome || Boolean(outcome);
     return (
       <div dir={isRtl ? 'rtl' : 'ltr'} className="min-h-screen bg-[#070b14] text-white flex flex-col items-center justify-center p-4">
         <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center space-y-4">
           <Lock className="mx-auto h-9 w-9 text-amber-400" />
           <h2 className="text-lg font-bold">
-            {outcome ? (isRtl ? 'شهادة نتيجة خاصة' : 'Private Outcome Record') : (isRtl ? 'سجل النتيجة غير موجود' : 'Outcome Record Not Found')}
+            {privateState ? (isRtl ? 'شهادة نتيجة خاصة' : 'Private Outcome Record') : (isRtl ? 'سجل النتيجة غير موجود' : 'Outcome Record Not Found')}
           </h2>
           <p className="text-xs text-slate-400">
-            {outcome
+            {privateState
               ? isRtl
                 ? 'تم تقييد المشاركة العامة لهذا السجل.'
                 : 'Public sharing for this outcome record has been disabled.'
@@ -266,14 +272,16 @@ export default function PublicOutcomePage() {
         </div>
       </main>
 
-      <footer className="border-t border-slate-800/80 bg-slate-950 py-6 text-center space-y-2">
-        <Link href="/" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-indigo-400 transition-colors font-mono">
-          <ShieldCheck className="h-4 w-4 text-indigo-400" />
-          <span>
-            Powered by <span className="font-bold text-white">Community OS</span>
-          </span>
-        </Link>
-      </footer>
+      {!(entitlements?.showPoweredByBadge === false && branding?.hidePoweredByBadge) && (
+        <footer className="border-t border-slate-800/80 bg-slate-950 py-6 text-center space-y-2">
+          <Link href="/" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-indigo-400 transition-colors font-mono">
+            <ShieldCheck className="h-4 w-4 text-indigo-400" />
+            <span>
+              Powered by <span className="font-bold text-white">Community OS</span>
+            </span>
+          </Link>
+        </footer>
+      )}
     </div>
   );
 }

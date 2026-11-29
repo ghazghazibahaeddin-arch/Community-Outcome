@@ -1,5 +1,6 @@
-// Community OS — Official Discord Interactions Endpoint with Cryptographic Verification
+// Community OS — Official Discord Interactions Endpoint (Ed25519 Verified, Modals, Select Menus, Strict Tenant Isolation)
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyKey, InteractionType, InteractionResponseType } from 'discord-interactions';
 import {
   dbOperations,
   ensureDatabaseHydrated,
@@ -8,10 +9,24 @@ import {
   persistDatabaseNow
 } from '@/lib/db/store';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
-import { validateEvidenceUrl } from '@/lib/services/validation';
 import { getRuntimeEnv } from '@/lib/env';
-
-import { verifyKey, InteractionType, InteractionResponseType } from 'discord-interactions';
+import {
+  claimBotTask,
+  decideBotOffer,
+  findCommunityForExternalChat,
+  getUserCommunitiesForBot,
+  isBotServiceEnabled,
+  resolveCommunityAccessForBot,
+  resolveLinkedBotUser,
+  reviewBotContribution,
+  submitBotContribution,
+  submitBotHelpRequest,
+  submitBotOfferForRequest,
+  submitBotTaskEvidence,
+  toggleBotEventRsvp,
+  volunteerBotTask
+} from '@/lib/services/botDomainService';
+import { Community, NeedSignalRequest, User } from '@/lib/types';
 
 function hexToUint8Array(hex: string): Uint8Array {
   const clean = hex.trim();
@@ -28,9 +43,54 @@ function shortLabel(val: string, maxLen = 40): string {
   return s.length <= maxLen ? s : `${s.slice(0, maxLen - 1)}…`;
 }
 
-/**
- * Verify Discord Ed25519 request signature and replay timestamp window (<= 300 seconds)
- */
+function buildSafeUrlButton(label: string, url: string, fallbackCustomId = 'menu_hub') {
+  if (typeof url === 'string' && url.startsWith('https://')) {
+    return { type: 2, style: 5, label: shortLabel(label, 40), url };
+  }
+  return { type: 2, style: 2, label: shortLabel(label, 40), custom_id: fallbackCustomId };
+}
+
+function extractModalField(interaction: any, customId: string): string {
+  const rows: any[] = Array.isArray(interaction?.data?.components) ? interaction.data.components : [];
+  for (const row of rows) {
+    // Support standard ActionRow (type 1) and Label wrapper (type 18)
+    if (row?.component && row.component.custom_id === customId) {
+      return String(row.component.value ?? '').trim();
+    }
+    const inner: any[] = Array.isArray(row?.components) ? row.components : [];
+    for (const item of inner) {
+      if (item?.custom_id === customId) {
+        return String(item.value ?? '').trim();
+      }
+    }
+  }
+  return '';
+}
+
+async function sendDiscordFollowUp(
+  appId: string,
+  interactionToken: string,
+  payload: Record<string, any>
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(
+      `https://discord.com/api/v10/webhooks/${encodeURIComponent(appId)}/${encodeURIComponent(interactionToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return { ok: false, error: `HTTP ${res.status}: ${txt.slice(0, 120)}` };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Follow-up failed' };
+  }
+}
+
 async function verifyDiscordSignature(
   rawBody: string,
   signature: string | null,
@@ -39,7 +99,6 @@ async function verifyDiscordSignature(
 ): Promise<boolean> {
   if (!signature || !timestamp || !publicKeyHex) return false;
   try {
-    // Timestamp replay window validation (+/- 300s)
     const tsNum = Number(timestamp);
     const nowSec = Math.floor(Date.now() / 1000);
     if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > 300) {
@@ -48,7 +107,6 @@ async function verifyDiscordSignature(
 
     const cleanKeyHex = publicKeyHex.trim();
     const cleanSigHex = signature.trim();
-
     if (cleanKeyHex.length !== 64 || cleanSigHex.length !== 128) {
       return false;
     }
@@ -57,7 +115,7 @@ async function verifyDiscordSignature(
       const ok = await verifyKey(rawBody, cleanSigHex, timestamp, cleanKeyHex);
       if (ok) return true;
     } catch {
-      // Fall through to native Web Crypto
+      // Fallback to native Web Crypto
     }
 
     if (typeof globalThis.crypto?.subtle?.importKey === 'function') {
@@ -65,7 +123,6 @@ async function verifyDiscordSignature(
         const keyBytes = hexToUint8Array(cleanKeyHex);
         const sigBytes = hexToUint8Array(cleanSigHex);
         const msgBytes = new TextEncoder().encode(timestamp + rawBody);
-
         const key = await globalThis.crypto.subtle.importKey(
           'raw',
           keyBytes as any,
@@ -85,25 +142,323 @@ async function verifyDiscordSignature(
   }
 }
 
-const KNOWN_DISCORD_PUBLIC_KEY = 'b8eac088933e82f4025ac3063b4a35c1a5c53533225117b27e4910870f226482';
+function buildUnlinkedProfileResponse(appUrl: string, featureLabel?: string) {
+  const oauthConnectUrl = `${appUrl}/api/discord/connect?mode=user&redirect=true`;
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🔒 Link Your Community OS Profile${featureLabel ? ` (${featureLabel})` : ''}`,
+          description:
+            `Your Discord ID is not linked to a verified Community OS account yet.\n\n` +
+            `**Option 1:** Tap **Sign In & Link Discord** below.\n` +
+            `**Option 2:** Generate an \`OS-XXXX\` code in Member Space and run \`/connect code:OS-XXXX\`.`,
+          color: 0xf59e0b
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [buildSafeUrlButton('⚡ Sign In & Link Discord', oauthConnectUrl)]
+        }
+      ],
+      flags: 64
+    }
+  };
+}
+
+function buildHubPayload(community: Community, linkedUser: User | null, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const openRequests = db.requests.filter(
+    (r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status)
+  ).length;
+  const activeTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').length;
+  const upcomingEvents = db.events.filter((e) => e.communityId === community.id).length;
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🌐 ${community.name} — Community Action Hub`,
+          description:
+            `• **Open Requests**: ${openRequests}\n` +
+            `• **Active Tasks**: ${activeTasks}\n` +
+            `• **Events**: ${upcomingEvents}\n` +
+            `• **Your Profile**: ${linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)'}`,
+          color: 0x3b82f6,
+          footer: { text: `Community ID: ${community.id}` }
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            buildSafeUrlButton('🚀 Open Web Hub', hubLink),
+            { type: 2, style: 1, label: '🆘 Requests', custom_id: 'menu_requests' },
+            { type: 2, style: 1, label: '📋 Tasks', custom_id: 'menu_tasks' },
+            { type: 2, style: 2, label: '📅 Events', custom_id: 'menu_events' },
+            { type: 2, style: 2, label: 'ℹ️ Info', custom_id: 'menu_info' }
+          ]
+        }
+      ]
+    }
+  };
+}
+
+function buildRequestsPayload(community: Community, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const openRequests = db.requests
+    .filter((r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status))
+    .slice(0, 6);
+
+  const fields = openRequests.map((r) => ({
+    name: `🆘 ${r.title} (${r.priority.toUpperCase()})`,
+    value: `Status: \`${r.status}\` • Offers: ${db.offers.filter((o) => o.requestId === r.id).length}`,
+    inline: false
+  }));
+
+  const components: any[] = [];
+  if (openRequests.length > 0) {
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 3,
+          custom_id: 'select_request_help',
+          placeholder: 'Select a request to offer help...',
+          options: openRequests.map((r) => ({
+            label: shortLabel(r.title, 80),
+            value: r.id,
+            description: `Priority: ${r.priority.toUpperCase()} • ${r.status}`
+          }))
+        }
+      ]
+    });
+  }
+  components.push({
+    type: 1,
+    components: [
+      { type: 2, style: 1, label: '➕ New Help Request', custom_id: 'menu_open_help_modal' },
+      buildSafeUrlButton('🌐 Web Requests', hubLink)
+    ]
+  });
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🆘 ${community.name} — NeedSignal Requests`,
+          description:
+            openRequests.length > 0
+              ? 'Select any request below to submit a helper proposal, or create a new request:'
+              : 'No active open help requests right now. Click **New Help Request** to create one.',
+          color: 0x3b82f6,
+          fields
+        }
+      ],
+      components
+    }
+  };
+}
+
+function buildTasksPayload(community: Community, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const tasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').slice(0, 6);
+
+  const fields = tasks.map((t) => {
+    const assignee = t.assigneeId ? db.users.find((u) => u.id === t.assigneeId)?.name || 'Assigned' : 'Unclaimed';
+    return {
+      name: `📌 ${t.title}`,
+      value: `Status: \`${t.status}\` • Owner: ${assignee}`,
+      inline: false
+    };
+  });
+
+  const components: any[] = [];
+  if (tasks.length > 0) {
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 3,
+          custom_id: 'select_task_detail',
+          placeholder: 'Inspect a task (Volunteer, Submit Evidence, View Status)...',
+          options: tasks.map((t) => ({
+            label: shortLabel(t.title, 80),
+            value: t.id,
+            description: `Status: ${t.status}`
+          }))
+        }
+      ]
+    });
+  }
+  components.push({
+    type: 1,
+    components: [
+      { type: 2, style: 3, label: '📤 Log Standalone Contribution', custom_id: 'menu_open_contrib_modal' },
+      buildSafeUrlButton('🌐 Web Tasks', hubLink)
+    ]
+  });
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `📋 ${community.name} — QuestLoop Tasks`,
+          description:
+            tasks.length > 0
+              ? 'Choose a task from the dropdown to view full details, volunteer, submit evidence, or inspect status:'
+              : 'No active tasks in this community right now.',
+          color: 0x10b981,
+          fields
+        }
+      ],
+      components
+    }
+  };
+}
+
+function buildTaskDetailPayload(community: Community, taskId: string, appUrl: string) {
+  const db = getDatabase();
+  const task = db.tasks.find((t) => t.id === taskId && t.communityId === community.id);
+  if (!task) {
+    return {
+      type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      data: { content: '❌ Task not found in this community.', flags: 64 }
+    };
+  }
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const assignee = task.assigneeId ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId : 'Unassigned';
+  const contribCount = db.contributions.filter((c) => c.relatedTaskId === task.id).length;
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `📌 ${task.title}`,
+          description: task.description || 'No additional description.',
+          color: 0x10b981,
+          fields: [
+            { name: 'Status', value: `\`${task.status}\``, inline: true },
+            { name: 'Assignee', value: assignee, inline: true },
+            { name: 'Submissions', value: String(contribCount), inline: true },
+            { name: 'Expected Output', value: task.expectedOutput || 'Verifiable deliverable link', inline: false }
+          ]
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 1, label: '🙋 Volunteer / Claim', custom_id: `task_volunteer:${task.id}` },
+            { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${task.id}` },
+            { type: 2, style: 2, label: '📊 View Status', custom_id: `task_status:${task.id}` },
+            buildSafeUrlButton('🌐 Web Hub', hubLink)
+          ]
+        }
+      ]
+    }
+  };
+}
+
+function buildEventsPayload(community: Community, linkedUser: User | null, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const events = db.events.filter((e) => e.communityId === community.id).slice(0, 4);
+
+  const fields = events.map((e) => {
+    const attending = linkedUser ? e.rsvps.some((r) => r.userId === linkedUser.id) : false;
+    return {
+      name: `📅 ${e.title}`,
+      value: `${e.date.slice(0, 16).replace('T', ' ')} • ${e.location}\nRSVPs: **${e.rsvps.length}** ${attending ? '• ✅ Going' : ''}`,
+      inline: false
+    };
+  });
+
+  const buttons = events.map((e) => {
+    const attending = linkedUser ? e.rsvps.some((r) => r.userId === linkedUser.id) : false;
+    return {
+      type: 2,
+      style: attending ? 4 : 3,
+      label: shortLabel(`${attending ? 'Cancel RSVP' : 'RSVP'}: ${e.title}`, 38),
+      custom_id: `rsvp_event:${e.id}`
+    };
+  });
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `📅 ${community.name} — Community Events`,
+          description: events.length > 0 ? 'Click below to RSVP or withdraw:' : 'No scheduled events right now.',
+          color: 0x8b5cf6,
+          fields
+        }
+      ],
+      components: [
+        ...(buttons.length > 0 ? [{ type: 1, components: buttons }] : []),
+        { type: 1, components: [buildSafeUrlButton('🌐 Open Web Events', hubLink)] }
+      ]
+    }
+  };
+}
+
+function buildCommunityInfoPayload(community: Community, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const membersCount = db.memberships.filter((m) => m.communityId === community.id).length;
+  const verifiedOutcomes = db.contributions.filter(
+    (c) => c.communityId === community.id && c.reviewStatus === 'verified'
+  ).length;
+  const rules = (community.rules || []).slice(0, 5).map((r, i) => `${i + 1}. ${r}`).join('\n');
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `ℹ️ ${community.name}`,
+          description: community.description || 'Community OS Workspace',
+          color: 0x3b82f6,
+          fields: [
+            { name: 'Category', value: community.category, inline: true },
+            { name: 'Members', value: String(membersCount), inline: true },
+            { name: 'Verified Outcomes', value: String(verifiedOutcomes), inline: true },
+            ...(rules ? [{ name: 'Community Rules', value: rules, inline: false }] : [])
+          ]
+        }
+      ],
+      components: [{ type: 1, components: [buildSafeUrlButton('🌐 Open Web Hub', hubLink)] }]
+    }
+  };
+}
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
+  const startedAt = Date.now();
+  let dedupeKey: string | null = null;
+
   try {
     const rawBody = await req.text();
     const signature = req.headers.get('x-signature-ed25519');
     const timestamp = req.headers.get('x-signature-timestamp');
-    const publicKey = (env.DISCORD_PUBLIC_KEY || process.env.DISCORD_PUBLIC_KEY || KNOWN_DISCORD_PUBLIC_KEY)?.trim();
+    const publicKey = (env.DISCORD_PUBLIC_KEY || process.env.DISCORD_PUBLIC_KEY || '').trim();
 
     if (!publicKey) {
-      console.error('[Discord Interactions] DISCORD_PUBLIC_KEY is not configured in runtime environment.');
       return new NextResponse('DISCORD_PUBLIC_KEY not configured', { status: 401 });
     }
-
     if (!signature || !timestamp) {
       return new NextResponse('Invalid request signature', { status: 401 });
     }
-
     const isValid = await verifyDiscordSignature(rawBody, signature, timestamp, publicKey);
     if (!isValid) {
       return new NextResponse('Invalid request signature', { status: 401 });
@@ -116,7 +471,7 @@ export async function POST(req: NextRequest, _context?: any) {
       return NextResponse.json({ error: 'Malformed JSON payload' }, { status: 400 });
     }
 
-    // 1. PING verification
+    // 1. Discord Endpoint Verification PING
     if (interaction.type === InteractionType.PING) {
       return NextResponse.json({ type: InteractionResponseType.PONG });
     }
@@ -124,202 +479,938 @@ export async function POST(req: NextRequest, _context?: any) {
     await ensureDatabaseHydrated(env);
     const db = getDatabase();
 
-    // Replay / retry deduplication
-    if (interaction.id && !dbOperations.recordWebhookInteractionId(`dc_${interaction.id}`)) {
-      return NextResponse.json({
-        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-        data: { content: 'Duplicate interaction ignored.', flags: 64 }
-      });
+    if (interaction.id) {
+      dedupeKey = `dc_${interaction.id}`;
+      const accepted = await dbOperations.recordWebhookInteractionIdAsync(dedupeKey, 'discord', env);
+      if (!accepted) {
+        return NextResponse.json({
+          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { content: 'Duplicate interaction ignored.', flags: 64 }
+        });
+      }
     }
 
-    const guildId = interaction.guild_id || interaction.guild?.id || '';
+    const finalizeAndRespond = async (responsePayload: any, logMeta?: {
+      communityId?: string;
+      userId?: string;
+      discordUserId?: string;
+      type: 'command' | 'callback' | 'modal' | 'select';
+      actionName: string;
+      status?: 'ok' | 'rejected' | 'error';
+      errorMessage?: string;
+    }) => {
+      if (logMeta) {
+        dbOperations.addBotInteractionLog({
+          platform: 'discord',
+          communityId: logMeta.communityId,
+          externalUserId: logMeta.discordUserId,
+          userId: logMeta.userId,
+          chatId: interaction.channel_id ? String(interaction.channel_id) : undefined,
+          interactionType: logMeta.type,
+          actionName: logMeta.actionName,
+          status: logMeta.status || 'ok',
+          errorMessage: logMeta.errorMessage,
+          latencyMs: Date.now() - startedAt
+        });
+      }
+      const persistRes = await persistDatabaseNow(env);
+      if (!persistRes.ok) {
+        if (dedupeKey) {
+          await dbOperations.releaseWebhookInteractionIdAsync(dedupeKey, env);
+        }
+        return NextResponse.json({
+          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: {
+            content: '❌ Temporary database sync error prevented saving your action. Please try again.',
+            flags: 64
+          }
+        });
+      }
+      return NextResponse.json(responsePayload);
+    };
+
+    const guildId = String(interaction.guild_id || interaction.guild?.id || '').trim();
     const discordUser = interaction.member?.user || interaction.user || {};
-    const discordUserId = discordUser.id || '';
+    const discordUserId = String(discordUser.id || '').trim();
     const discordUsername =
       discordUser.username && discordUser.discriminator && discordUser.discriminator !== '0'
         ? `${discordUser.username}#${discordUser.discriminator}`
-        : discordUser.username || 'discord_user';
-
+        : String(discordUser.username || 'discord_user');
     const appUrl = getVerifiedAppUrl(env);
 
-    // Resolve community by guild ID
-    const matchedByGuild = guildId
-      ? db.communities.find(
-          (c) =>
-            c.discordConfig?.serverId === guildId ||
-            c.connectedDiscordServers?.some((s) => s.serverId === guildId)
-        )
-      : undefined;
-
-    if (guildId && !matchedByGuild && env.NODE_ENV === 'production') {
-      return NextResponse.json({
-        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-        data: {
-          content:
-            `⚠️ **Discord Server Not Linked**\n` +
-            `Guild ID \`${guildId}\` is not connected to a Community OS workspace yet.\n` +
-            `An administrator can connect it in **Owner Workspace → Discord Server Hub** (${appUrl}).`,
-          flags: 64
-        }
-      });
-    }
-
-    const community =
-      matchedByGuild || db.communities.find((c) => c.id === 'comm_devforge') || db.communities[0];
-
-    const linkedUser = db.users.find((u) => u.identities?.discordId === discordUserId);
-    const isSuspended = Boolean(
-      linkedUser &&
-        db.memberships?.some(
-          (m) => m.communityId === community.id && m.userId === linkedUser.id && m.moderationStatus === 'suspended'
-        )
-    );
-
-    const hubSlug = getCommunityHubSlug(community, db.links);
-    const hubUrl = `${appUrl}/l/${hubSlug}`;
-    const reqHelpSlug =
-      db.links.find((l) => l.communityId === community.id && l.linkType === 'link_9_help_request' && !l.isRevoked)
-        ?.slug || hubSlug;
-    const contribPortalSlug =
-      db.links.find(
-        (l) =>
-          l.communityId === community.id &&
-          (l.linkType === 'link_14_evidence' || l.linkType === 'link_1_ranking') &&
-          !l.isRevoked
-      )?.slug || hubSlug;
-
-    const buildMenuComponents = () => [
-      {
-        type: 1,
-        components: [
-          { type: 2, style: 5, label: '🚀 Open Hub', url: hubUrl },
-          { type: 2, style: 1, label: '🆘 Requests', custom_id: 'btn_requests' },
-          { type: 2, style: 2, label: '📋 Tasks', custom_id: 'btn_tasks' },
-          { type: 2, style: 2, label: '🎯 My Tasks', custom_id: 'btn_mytasks' },
-          { type: 2, style: 2, label: '🎖️ Passport', custom_id: 'btn_passport' }
-        ]
-      }
-    ];
-
-    // 2. Application Slash Commands
-    if (interaction.type === InteractionType.APPLICATION_COMMAND) {
-      const commandName = (interaction.data?.name || '').toLowerCase();
-
-      if (commandName === 'help') {
-        return NextResponse.json({
+    // Multi-Tenant Guild Isolation (ZERO fallback to comm_devforge)
+    const matchedByGuild = guildId ? findCommunityForExternalChat(db, 'discord', guildId) : null;
+    if (guildId && !matchedByGuild) {
+      return finalizeAndRespond(
+        {
           type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
           data: {
             content:
-              `**Community OS — Discord Command Center**\n` +
-              `Operating on **${community.name}**\n\n` +
-              `• \`/hub\` — Open Community Action Hub\n` +
-              `• \`/requests\` — Browse open NeedSignal requests\n` +
-              `• \`/help-request [title] [priority]\` — Post a structured request\n` +
-              `• \`/tasks\` — List & claim active QuestLoop tasks\n` +
-              `• \`/mytasks\` — Manage & deliver your assigned tasks\n` +
-              `• \`/passport\` — View your portable verified skills\n` +
-              `• \`/contribution [task_id] [evidence_url] [notes]\` — Submit completion proof\n` +
-              `• \`/connect [code]\` — Link your Discord profile\n` +
-              `• \`/status\` — Gateway & DB status`,
-            components: buildMenuComponents()
+              `⛔ **Discord Server Not Linked**\n` +
+              `Guild ID \`${guildId}\` is not connected to a Community OS workspace.\n` +
+              `An administrator must link this server in **Owner Workspace → Connections** (${appUrl}).`,
+            flags: 64
           }
-        });
+        },
+        {
+          discordUserId,
+          type: 'command',
+          actionName: interaction.data?.name || interaction.data?.custom_id || 'guild_blocked',
+          status: 'rejected',
+          errorMessage: 'Unlinked Discord guild'
+        }
+      );
+    }
+
+    const linkedUser = resolveLinkedBotUser(db, 'discord', discordUserId);
+    const community: Community | null = matchedByGuild
+      ? matchedByGuild
+      : linkedUser
+        ? getUserCommunitiesForBot(db, linkedUser.id)[0] || null
+        : null;
+
+    // 2. APPLICATION_COMMAND (Slash Commands)
+    if (interaction.type === InteractionType.APPLICATION_COMMAND) {
+      const cmdName = String(interaction.data?.name || '').toLowerCase();
+      const options: Record<string, any> = {};
+      if (Array.isArray(interaction.data?.options)) {
+        for (const opt of interaction.data.options) {
+          options[opt.name] = opt.value;
+        }
       }
 
-      if (commandName === 'hub') {
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**${community.name} Action Hub**: ${hubUrl}\nAccess structured requests, tasks, and verified outcomes directly.`,
-            components: buildMenuComponents()
-          }
-        });
-      }
-
-      if (commandName === 'requests') {
-        const openReqs = db.requests.filter(
-          (r) => r.communityId === community.id && (r.status === 'open' || r.status === 'receiving_offers')
-        );
-        if (openReqs.length === 0) {
-          return NextResponse.json({
+      if (cmdName === 'help') {
+        return finalizeAndRespond(
+          {
             type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
             data: {
-              content: `**${community.name} NeedSignal**: Zero open help requests currently pending.\nSubmit one using \`/help-request\` or via the Action Hub: ${hubUrl}`,
-              components: buildMenuComponents()
+              embeds: [
+                {
+                  title: `🤖 Community OS Bot Commands${community ? ` (${community.name})` : ''}`,
+                  description:
+                    '• `/hub` — Community dashboard summary & buttons\n' +
+                    '• `/requests` — Browse open requests & offer help\n' +
+                    '• `/help-request` — Create a help request (modal or inline)\n' +
+                    '• `/tasks` — Inspect open tasks, volunteer & submit evidence\n' +
+                    '• `/mytasks` — Private ephemeral list of your tasks\n' +
+                    '• `/passport` — Private ephemeral Member Passport card\n' +
+                    '• `/contribution` — Submit deliverable evidence\n' +
+                    '• `/events` — View upcoming events & RSVP\n' +
+                    '• `/info` — Community overview & rules\n' +
+                    '• `/connect` — Link your Discord profile to Community OS\n' +
+                    '• `/status` — Bot & sync diagnostics',
+                  color: 0x3b82f6
+                }
+              ],
+              flags: 64
             }
-          });
+          },
+          { communityId: community?.id, userId: linkedUser?.id, discordUserId, type: 'command', actionName: '/help' }
+        );
+      }
+
+      if (cmdName === 'connect') {
+        const codeArg = String(options.code || '').trim();
+        if (codeArg) {
+          const verifyRes = dbOperations.verifyIdentityChallenge(codeArg, discordUserId, discordUsername);
+          if (!verifyRes.success || !verifyRes.user) {
+            return finalizeAndRespond(
+              {
+                type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+                data: { content: `❌ **Verification Failed:** ${verifyRes.message}`, flags: 64 }
+              },
+              {
+                communityId: community?.id,
+                discordUserId,
+                type: 'command',
+                actionName: '/connect',
+                status: 'rejected',
+                errorMessage: verifyRes.message
+              }
+            );
+          }
+          return finalizeAndRespond(
+            {
+              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: {
+                content: `✅ **Discord Account Linked!** Profile **${verifyRes.user.name}** is now synced with Discord ID \`${discordUserId}\`.`,
+                flags: 64
+              }
+            },
+            { communityId: community?.id, userId: verifyRes.user.id, discordUserId, type: 'command', actionName: '/connect' }
+          );
         }
 
-        const topReqs = openReqs.slice(0, 3);
-        const list = topReqs
-          .map((r) => `• **${r.title}** [${r.priority.toUpperCase()}] — *Skills: ${r.skillsRequired.join(', ')}*`)
-          .join('\n');
+        if (linkedUser) {
+          return finalizeAndRespond(
+            {
+              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: {
+                content: `✅ Your Discord (<@${discordUserId}>) is already linked to **${linkedUser.name}**.`,
+                flags: 64
+              }
+            },
+            { communityId: community?.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/connect' }
+          );
+        }
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, 'Connect'), {
+          communityId: community?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/connect'
+        });
+      }
 
-        return NextResponse.json({
+      if (cmdName === 'status') {
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [
+                {
+                  title: '🟢 Community OS Discord Gateway Status',
+                  fields: [
+                    { name: 'Active Community', value: community ? `${community.name} (\`${community.id}\`)` : 'Not linked', inline: true },
+                    { name: 'Profile', value: linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)', inline: true },
+                    { name: 'Hub URL', value: community ? `${appUrl}/l/${getCommunityHubSlug(community, db.links)}` : appUrl, inline: false }
+                  ],
+                  color: 0x10b981
+                }
+              ],
+              flags: 64
+            }
+          },
+          { communityId: community?.id, userId: linkedUser?.id, discordUserId, type: 'command', actionName: '/status' }
+        );
+      }
+
+      // Require community & linked profile checks cleanly
+      if (!linkedUser && !['hub', 'requests', 'tasks', 'events', 'info'].includes(cmdName)) {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, `/${cmdName}`), {
+          communityId: community?.id,
+          discordUserId,
+          type: 'command',
+          actionName: `/${cmdName}`,
+          status: 'rejected',
+          errorMessage: 'Unlinked Discord user'
+        });
+      }
+
+      if (!community) {
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              content: linkedUser
+                ? `⚠️ You are not a member of any Community OS community yet. Open ${appUrl} to join or create one.`
+                : `🔒 Link your Community OS profile first via \`/connect\`.`,
+              flags: 64
+            }
+          },
+          { userId: linkedUser?.id, discordUserId, type: 'command', actionName: `/${cmdName}`, status: 'rejected' }
+        );
+      }
+
+      if (linkedUser) {
+        const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: Boolean(guildId) });
+        if (!access.ok) {
+          return finalizeAndRespond(
+            {
+              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: { content: `⛔ ${access.error}`, flags: 64 }
+            },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: `/${cmdName}`, status: 'rejected', errorMessage: access.error }
+          );
+        }
+      }
+
+      if (cmdName === 'hub') {
+        return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/hub'
+        });
+      }
+
+      if (cmdName === 'requests') {
+        if (!isBotServiceEnabled(community, 'discord', 'helpRequests')) {
+          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Help Requests are disabled in Discord bot settings.', flags: 64 } });
+        }
+        return finalizeAndRespond(buildRequestsPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/requests'
+        });
+      }
+
+      if (cmdName === 'tasks') {
+        if (!isBotServiceEnabled(community, 'discord', 'tasks')) {
+          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Tasks are disabled in Discord bot settings.', flags: 64 } });
+        }
+        return finalizeAndRespond(buildTasksPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/tasks'
+        });
+      }
+
+      if (cmdName === 'events') {
+        if (!isBotServiceEnabled(community, 'discord', 'events')) {
+          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Events are disabled in Discord bot settings.', flags: 64 } });
+        }
+        return finalizeAndRespond(buildEventsPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/events'
+        });
+      }
+
+      if (cmdName === 'info') {
+        return finalizeAndRespond(buildCommunityInfoPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/info'
+        });
+      }
+
+      if (cmdName === 'mytasks' && linkedUser) {
+        const myTasks = db.tasks.filter(
+          (t) => t.assigneeId === linkedUser.id && t.communityId === community.id && t.status !== 'completed'
+        );
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [
+                {
+                  title: `🎯 My Active Tasks — ${community.name}`,
+                  description:
+                    myTasks.length > 0
+                      ? myTasks.slice(0, 6).map((t, i) => `${i + 1}. **${t.title}** (\`${t.status}\`)`).join('\n')
+                      : 'You have no active assigned tasks in this community. Browse `/tasks` to claim one.',
+                  color: 0x10b981
+                }
+              ],
+              components:
+                myTasks.length > 0
+                  ? [
+                      {
+                        type: 1,
+                        components: myTasks.slice(0, 3).map((t) => ({
+                          type: 2,
+                          style: 3,
+                          label: shortLabel(`Evidence: ${t.title}`, 34),
+                          custom_id: `open_evidence_modal:${t.id}`
+                        }))
+                      }
+                    ]
+                  : [],
+              flags: 64
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/mytasks' }
+        );
+      }
+
+      if (cmdName === 'passport' && linkedUser) {
+        const verifiedCount = db.contributions.filter(
+          (c) => c.memberId === linkedUser.id && c.reviewStatus === 'verified'
+        ).length;
+        const skillsList = (linkedUser.passport?.skills || [])
+          .slice(0, 6)
+          .map((s) => `${s.verified ? '✅' : '▫️'} ${s.name}`)
+          .join('\n');
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [
+                {
+                  title: `🎖️ Member Passport — ${linkedUser.name}`,
+                  description: linkedUser.passport?.biography || linkedUser.bio || 'Verified Community OS Member',
+                  color: 0x6366f1,
+                  fields: [
+                    { name: 'Verified Outcomes', value: String(verifiedCount), inline: true },
+                    { name: 'Community', value: community.name, inline: true },
+                    { name: 'Skills', value: skillsList || 'None listed', inline: false }
+                  ]
+                }
+              ],
+              components: [
+                {
+                  type: 1,
+                  components: [buildSafeUrlButton('🌐 Open Full Passport', `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`)]
+                }
+              ],
+              flags: 64
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/passport' }
+        );
+      }
+
+      if (cmdName === 'help-request' && linkedUser) {
+        if (!isBotServiceEnabled(community, 'discord', 'helpRequests')) {
+          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Help Requests are disabled in Discord bot settings.', flags: 64 } });
+        }
+        const title = String(options.title || '').trim();
+        if (!title) {
+          // Open Interactive Discord Modal
+          return finalizeAndRespond(
+            {
+              type: 9,
+              data: {
+                custom_id: 'modal_help_request',
+                title: 'New NeedSignal Help Request',
+                components: [
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'title',
+                        label: 'Request Title',
+                        style: 1,
+                        min_length: 4,
+                        max_length: 120,
+                        required: true,
+                        placeholder: 'e.g., Audit webhook retry queue'
+                      }
+                    ]
+                  },
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'description',
+                        label: 'Detailed Description',
+                        style: 2,
+                        min_length: 8,
+                        max_length: 1200,
+                        required: true,
+                        placeholder: 'Describe context, scope, and expected deliverables...'
+                      }
+                    ]
+                  },
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'skills',
+                        label: 'Skills Needed (comma-separated)',
+                        style: 1,
+                        required: false,
+                        placeholder: 'TypeScript, PostgreSQL'
+                      }
+                    ]
+                  },
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'priority',
+                        label: 'Priority (low / medium / high / urgent)',
+                        style: 1,
+                        required: false,
+                        value: 'medium'
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/help-request:modal' }
+          );
+        }
+
+        const priRaw = String(options.priority || 'medium').toLowerCase();
+        const priority = (['low', 'medium', 'high', 'urgent'].includes(priRaw) ? priRaw : 'medium') as NeedSignalRequest['priority'];
+        const res = await submitBotHelpRequest({
+          community,
+          actor: linkedUser,
+          title,
+          description: String(options.description || `${title} — requested via Discord`),
+          skills: [],
+          priority,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } });
+        }
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [
+                {
+                  title: `✅ Help Request Published: ${res.request.title}`,
+                  description: `Priority: \`${res.request.priority.toUpperCase()}\` • Synced to ${community.name} Web Hub.`,
+                  color: 0x10b981
+                }
+              ],
+              components: [
+                {
+                  type: 1,
+                  components: [{ type: 2, style: 1, label: '🤝 Offer Help', custom_id: `offer_req:${res.request.id}` }]
+                }
+              ]
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/help-request' }
+        );
+      }
+
+      if (cmdName === 'contribution' && linkedUser) {
+        if (!isBotServiceEnabled(community, 'discord', 'contributions')) {
+          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Contributions are disabled in Discord bot settings.', flags: 64 } });
+        }
+        const evidenceUrl = String(options.evidence_url || '').trim();
+        const taskId = String(options.task_id || '').trim();
+        const notes = String(options.notes || '').trim();
+        if (!evidenceUrl) {
+          return finalizeAndRespond(
+            {
+              type: 9,
+              data: {
+                custom_id: taskId ? `modal_evidence:${taskId}` : 'modal_contribution_custom',
+                title: taskId ? 'Submit Task Evidence' : 'Submit Community Contribution',
+                components: [
+                  ...(!taskId
+                    ? [
+                        {
+                          type: 1,
+                          components: [
+                            {
+                              type: 4,
+                              custom_id: 'title',
+                              label: 'Contribution Title',
+                              style: 1,
+                              min_length: 4,
+                              max_length: 120,
+                              required: true,
+                              placeholder: 'e.g., Deployed Discord Bot Health Check'
+                            }
+                          ]
+                        }
+                      ]
+                    : []),
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'evidence_url',
+                        label: 'Public HTTPS Evidence URL',
+                        style: 1,
+                        required: true,
+                        placeholder: 'https://github.com/org/repo/pull/42'
+                      }
+                    ]
+                  },
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'notes',
+                        label: 'Deliverable Summary',
+                        style: 2,
+                        required: false,
+                        placeholder: 'Summary of work completed...'
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/contribution:modal' }
+          );
+        }
+
+        const res = await submitBotContribution({
+          community,
+          actor: linkedUser,
+          title: notes || 'Deliverable submitted via Discord',
+          description: notes || 'Deliverable submitted via Discord',
+          evidenceUrl,
+          relatedTaskId: taskId || undefined,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } });
+        }
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [
+                {
+                  title: `✅ Contribution Logged: ${res.contribution.title}`,
+                  description: `Status: \`pending\` • Evidence: ${evidenceUrl}`,
+                  color: 0x10b981
+                }
+              ],
+              components: [
+                {
+                  type: 1,
+                  components: [
+                    { type: 2, style: 3, label: '✅ Approve', custom_id: `review_contrib:verify:${res.contribution.id}` },
+                    { type: 2, style: 1, label: '📝 Request Info', custom_id: `review_contrib:info:${res.contribution.id}` },
+                    { type: 2, style: 4, label: '❌ Reject', custom_id: `review_contrib:reject:${res.contribution.id}` }
+                  ]
+                }
+              ]
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/contribution' }
+        );
+      }
+
+      // Explicit Unknown Command Error (Never claim success for unsupported commands)
+      return finalizeAndRespond(
+        {
           type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
           data: {
-            content: `**Active NeedSignal Requests (${openReqs.length})**:\n${list}\n\nOffer help directly or open: ${appUrl}/l/${reqHelpSlug}`,
+            content: `❌ Unknown command \`/${cmdName}\`. Run \`/help\` to see supported Community OS commands.`,
+            flags: 64
+          }
+        },
+        {
+          communityId: community?.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: `/${cmdName}`,
+          status: 'rejected',
+          errorMessage: 'Unknown command'
+        }
+      );
+    }
+
+    // 3. MESSAGE_COMPONENT (Buttons & String Select Menus)
+    if (interaction.type === InteractionType.MESSAGE_COMPONENT) {
+      const customId = String(interaction.data?.custom_id || '');
+      const selectedValue = Array.isArray(interaction.data?.values) ? String(interaction.data.values[0] || '') : '';
+      const componentType = Number(interaction.data?.component_type || 2);
+      const interactionLogType = componentType === 3 ? 'select' : 'callback';
+
+      if (!community) {
+        return finalizeAndRespond(
+          linkedUser ? { type: 4, data: { content: `Join a community at ${appUrl} first.`, flags: 64 } } : buildUnlinkedProfileResponse(appUrl),
+          { userId: linkedUser?.id, discordUserId, type: interactionLogType, actionName: customId, status: 'rejected' }
+        );
+      }
+
+      if (customId === 'menu_hub') {
+        return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_hub'
+        });
+      }
+      if (customId === 'menu_requests') {
+        return finalizeAndRespond(buildRequestsPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_requests'
+        });
+      }
+      if (customId === 'menu_tasks') {
+        return finalizeAndRespond(buildTasksPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_tasks'
+        });
+      }
+      if (customId === 'menu_events') {
+        return finalizeAndRespond(buildEventsPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_events'
+        });
+      }
+      if (customId === 'menu_info') {
+        return finalizeAndRespond(buildCommunityInfoPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_info'
+        });
+      }
+
+      // Select Menu: Task Detail
+      if (customId === 'select_task_detail' && selectedValue) {
+        return finalizeAndRespond(buildTaskDetailPayload(community, selectedValue, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'select',
+          actionName: `select_task_detail:${selectedValue}`
+        });
+      }
+      if (customId.startsWith('task_detail:')) {
+        const tid = customId.slice('task_detail:'.length);
+        return finalizeAndRespond(buildTaskDetailPayload(community, tid, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'callback',
+          actionName: customId
+        });
+      }
+
+      if (customId.startsWith('task_status:')) {
+        const tid = customId.slice('task_status:'.length);
+        const task = db.tasks.find((t) => t.id === tid && t.communityId === community.id);
+        if (!task) {
+          return finalizeAndRespond({ type: 4, data: { content: '❌ Task not found in this community.', flags: 64 } });
+        }
+        const contrib = db.contributions.find((c) => c.relatedTaskId === task.id);
+        const assignee = task.assigneeId ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId : 'Unassigned';
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              content:
+                `📊 **Status — ${task.title}**\n` +
+                `• **Task Status**: \`${task.status}\`\n` +
+                `• **Assignee**: ${assignee}\n` +
+                `• **Deliverable**: ${contrib ? `\`${contrib.reviewStatus}\` (${contrib.evidence[0]?.url || ''})` : 'None submitted yet'}`,
+              flags: 64
+            }
+          },
+          { communityId: community.id, userId: linkedUser?.id, discordUserId, type: 'callback', actionName: 'task_status' }
+        );
+      }
+
+      // Authenticated Component Actions Below
+      if (!linkedUser) {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl), {
+          communityId: community.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: customId,
+          status: 'rejected',
+          errorMessage: 'Unlinked Discord user'
+        });
+      }
+
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: Boolean(guildId) });
+      if (!access.ok) {
+        return finalizeAndRespond({ type: 4, data: { content: `⛔ ${access.error}`, flags: 64 } });
+      }
+
+      // Modal Launch Buttons
+      if (customId === 'menu_open_help_modal') {
+        return finalizeAndRespond({
+          type: 9,
+          data: {
+            custom_id: 'modal_help_request',
+            title: 'New NeedSignal Help Request',
             components: [
-              {
-                type: 1,
-                components: topReqs.map((r) => ({
-                  type: 2,
-                  style: 1,
-                  label: shortLabel(`🤝 Offer: ${r.title}`, 40),
-                  custom_id: `offer_req:${r.id}`
-                }))
-              },
-              ...buildMenuComponents()
+              { type: 1, components: [{ type: 4, custom_id: 'title', label: 'Request Title', style: 1, min_length: 4, max_length: 120, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'description', label: 'Description', style: 2, min_length: 8, max_length: 1200, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'skills', label: 'Skills Needed (comma-separated)', style: 1, required: false }] },
+              { type: 1, components: [{ type: 4, custom_id: 'priority', label: 'Priority (low/medium/high/urgent)', style: 1, required: false, value: 'medium' }] }
             ]
           }
         });
       }
 
-      if (commandName === 'help-request') {
-        if (isSuspended) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content: `⛔ Your membership in **${community.name}** is currently suspended.`,
-              flags: 64
-            }
+      if (customId === 'menu_open_contrib_modal') {
+        return finalizeAndRespond({
+          type: 9,
+          data: {
+            custom_id: 'modal_contribution_custom',
+            title: 'Log Community Contribution',
+            components: [
+              { type: 1, components: [{ type: 4, custom_id: 'title', label: 'Contribution Title', style: 1, min_length: 4, max_length: 120, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'evidence_url', label: 'Public HTTPS Evidence URL', style: 1, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'notes', label: 'Summary', style: 2, required: false }] }
+            ]
+          }
+        });
+      }
+
+      if (customId.startsWith('open_evidence_modal:')) {
+        const taskId = customId.slice('open_evidence_modal:'.length);
+        const task = db.tasks.find((t) => t.id === taskId && t.communityId === community.id);
+        if (!task) return finalizeAndRespond({ type: 4, data: { content: '❌ Task not found.', flags: 64 } });
+        return finalizeAndRespond({
+          type: 9,
+          data: {
+            custom_id: `modal_evidence:${task.id}`,
+            title: shortLabel(`Evidence: ${task.title}`, 42),
+            components: [
+              { type: 1, components: [{ type: 4, custom_id: 'evidence_url', label: 'Public HTTPS Deliverable URL', style: 1, required: true, placeholder: 'https://github.com/...' }] },
+              { type: 1, components: [{ type: 4, custom_id: 'notes', label: 'Deliverable Summary', style: 2, required: false }] }
+            ]
+          }
+        });
+      }
+
+      if (customId === 'select_request_help' && selectedValue) {
+        const targetReq = db.requests.find((r) => r.id === selectedValue && r.communityId === community.id);
+        if (!targetReq) return finalizeAndRespond({ type: 4, data: { content: '❌ Request not found.', flags: 64 } });
+        return finalizeAndRespond({
+          type: 9,
+          data: {
+            custom_id: `modal_offer:${targetReq.id}`,
+            title: shortLabel(`Offer Help: ${targetReq.title}`, 42),
+            components: [
+              { type: 1, components: [{ type: 4, custom_id: 'proposal', label: 'How can you help?', style: 2, min_length: 6, max_length: 1000, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'skills', label: 'Relevant Skills (comma-separated)', style: 1, required: false }] }
+            ]
+          }
+        });
+      }
+
+      if (customId.startsWith('offer_req:') || customId.startsWith('open_offer_modal:')) {
+        const reqId = customId.split(':')[1];
+        const res = submitBotOfferForRequest({
+          community,
+          actor: linkedUser,
+          requestId: reqId,
+          proposal: `${linkedUser.name} offered to assist via Discord.`
+        });
+        if (!res.ok) {
+          return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } }, {
+            communityId: community.id,
+            userId: linkedUser.id,
+            discordUserId,
+            type: 'callback',
+            actionName: 'offer_req',
+            status: 'rejected',
+            errorMessage: res.error
           });
         }
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              content: `✅ **Offer Submitted** by **${linkedUser.name}** on **${res.request.title}**.`,
+              components: [
+                {
+                  type: 1,
+                  components: [
+                    { type: 2, style: 3, label: '✅ Accept Offer (Owner)', custom_id: `offer_acc:${res.offer.id}` },
+                    { type: 2, style: 4, label: '❌ Decline', custom_id: `offer_dec:${res.offer.id}` }
+                  ]
+                }
+              ]
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'offer_req' }
+        );
+      }
 
-        const titleOption = interaction.data?.options?.find((o: any) => o.name === 'title')?.value || 'Assistance Needed';
-        const priorityOption = interaction.data?.options?.find((o: any) => o.name === 'priority')?.value || 'medium';
-        const creatorId = linkedUser ? linkedUser.id : `discord_${discordUserId || 'anon'}`;
+      if (customId.startsWith('offer_acc:') || customId.startsWith('offer_dec:')) {
+        const offerId = customId.split(':')[1];
+        const decision = customId.startsWith('offer_acc:') ? 'accept' : 'decline';
+        const res = decideBotOffer({ community, actor: linkedUser, offerId, decision });
+        if (!res.ok) {
+          return finalizeAndRespond({ type: 4, data: { content: `⛔ ${res.error}`, flags: 64 } });
+        }
+        return finalizeAndRespond(
+          { type: 4, data: { content: `✅ **${res.message}**` } },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: customId.split(':')[0] }
+        );
+      }
 
-        const newReq = dbOperations.createRequest({
-          communityId: community.id,
-          creatorId,
-          title: titleOption,
-          description: `Created via Discord Slash Command by @${discordUsername}`,
-          category: community.contributionCategories[0]?.id || 'cat_core',
-          skillsRequired: ['Engineering & Community Help'],
-          priority: priorityOption as any,
-          deadline: new Date(Date.now() + 7 * 86400000).toISOString(),
-          status: 'open',
-          visibility: 'community'
-        });
-        await persistDatabaseNow(env);
+      if (customId.startsWith('task_volunteer:') || customId.startsWith('claim_task:')) {
+        const tid = customId.split(':')[1];
+        const res = customId.startsWith('claim_task:')
+          ? await claimBotTask({ community, actor: linkedUser, taskId: tid, explicitEnv: env })
+          : volunteerBotTask({ community, actor: linkedUser, taskId: tid });
+        if (!res.ok) {
+          return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } });
+        }
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              content: `🙋 **${linkedUser.name}** is now active on task **${res.task.title}** (\`${res.task.status}\`).`,
+              components: [
+                {
+                  type: 1,
+                  components: [
+                    { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${res.task.id}` },
+                    { type: 2, style: 2, label: '📊 View Status', custom_id: `task_status:${res.task.id}` }
+                  ]
+                }
+              ]
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'task_volunteer' }
+        );
+      }
 
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      if (customId.startsWith('review_contrib:')) {
+        const [, actionType, contribId] = customId.split(':');
+        if (actionType === 'verify') {
+          const res = await reviewBotContribution({
+            community,
+            actor: linkedUser,
+            contributionId: contribId,
+            decision: 'verified',
+            reason: `Verified by ${linkedUser.name} via Discord`,
+            explicitEnv: env
+          });
+          if (!res.ok) return finalizeAndRespond({ type: 4, data: { content: `⛔ ${res.error}`, flags: 64 } });
+          return finalizeAndRespond(
+            {
+              type: 4,
+              data: { content: `✅ Contribution **${res.contribution.title}** verified by **${linkedUser.name}**!` }
+            },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'review_verify' }
+          );
+        }
+
+        if (!access.isReviewer) {
+          return finalizeAndRespond({ type: 4, data: { content: '⛔ Reviewer or owner permission required.', flags: 64 } });
+        }
+
+        const decision = actionType === 'reject' ? 'rejected' : 'revision_requested';
+        return finalizeAndRespond({
+          type: 9,
           data: {
-            content:
-              `**NeedSignal Request Created**:\n` +
-              `• **Title**: "${newReq.title}"\n` +
-              `• **Priority**: \`${newReq.priority.toUpperCase()}\`\n` +
-              `• **Community**: ${community.name}\n` +
-              `• **Status**: Open for member offers\n\n` +
-              `View and match specialists: ${appUrl}/l/${reqHelpSlug}`,
+            custom_id: `modal_review:${decision}:${contribId}`,
+            title: decision === 'rejected' ? 'Reject Contribution' : 'Request Revision / Info',
             components: [
               {
                 type: 1,
                 components: [
-                  { type: 2, style: 1, label: '🤝 Offer Help', custom_id: `offer_req:${newReq.id}` },
-                  { type: 2, style: 5, label: '🌐 Open Request Portal', url: `${appUrl}/l/${reqHelpSlug}` }
+                  {
+                    type: 4,
+                    custom_id: 'reason',
+                    label: decision === 'rejected' ? 'Rejection Reason' : 'What updates are needed?',
+                    style: 2,
+                    min_length: 4,
+                    max_length: 600,
+                    required: true
+                  }
                 ]
               }
             ]
@@ -327,565 +1418,260 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
-      if (commandName === 'tasks') {
-        const commTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed');
-        if (commTasks.length === 0) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      if (customId.startsWith('rsvp_event:')) {
+        const eventId = customId.slice('rsvp_event:'.length);
+        const res = toggleBotEventRsvp({ community, actor: linkedUser, eventId });
+        if (!res.ok) return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } });
+        return finalizeAndRespond(
+          {
+            type: 4,
             data: {
-              content: `**QuestLoop**: No open tasks currently pending review in ${community.name}.`,
-              components: buildMenuComponents()
-            }
-          });
-        }
-
-        const topTasks = commTasks.slice(0, 3);
-        const taskList = topTasks
-          .map((t) => `• **${t.title}** [\`${t.id}\` · ${t.status.toUpperCase()}] — Assignee: \`${t.assigneeId || 'Unassigned'}\``)
-          .join('\n');
-
-        const actionBtns = topTasks
-          .map((t) =>
-            !t.assigneeId
-              ? { type: 2, style: 3, label: shortLabel(`✋ Claim: ${t.title}`, 40), custom_id: `claim_task:${t.id}` }
-              : linkedUser && t.assigneeId === linkedUser.id
-              ? { type: 2, style: 1, label: shortLabel(`✅ Deliver: ${t.title}`, 40), custom_id: `complete_task:${t.id}` }
-              : null
-          )
-          .filter(Boolean);
-
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**Active QuestLoop Tasks (${commTasks.length})**:\n${taskList}\n\nTrack progress: ${hubUrl}`,
-            components: [
-              ...(actionBtns.length > 0 ? [{ type: 1, components: actionBtns }] : []),
-              ...buildMenuComponents()
-            ]
-          }
-        });
-      }
-
-      if (commandName === 'mytasks') {
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content: `Your Discord account (@${discordUsername}) is not yet linked to a Community OS profile.\nRun \`/connect\` to generate a verification code and link your account.`,
-              components: [{ type: 1, components: [{ type: 2, style: 1, label: '⚡ Link Profile', custom_id: 'btn_connect' }] }],
+              content: res.attending
+                ? `✅ RSVP confirmed for **${res.event.title}** (${res.event.rsvps.length} going).`
+                : `ℹ️ RSVP removed for **${res.event.title}**.`,
               flags: 64
             }
-          });
-        }
-
-        const myTasks = db.tasks.filter((t) => t.assigneeId === linkedUser.id && t.status !== 'completed');
-        if (myTasks.length === 0) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content: `**My Tasks (${linkedUser.name})**: You have no active pending tasks.\nBrowse open opportunities with \`/tasks\`.`,
-              components: buildMenuComponents()
-            }
-          });
-        }
-
-        const topMine = myTasks.slice(0, 3);
-        const list = topMine
-          .map((t) => `• **${t.title}** [\`${t.id}\` · ${t.status}] — Deadline: ${new Date(t.deadline).toLocaleDateString()}`)
-          .join('\n');
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**Your Assigned Tasks (${myTasks.length})**:\n${list}\n\nUse \`/contribution task_id:<id> evidence_url:<url>\` or tap a deliverable button below:`,
-            components: [
-              {
-                type: 1,
-                components: topMine.map((t) => ({
-                  type: 2,
-                  style: 3,
-                  label: shortLabel(`✅ Deliver: ${t.title}`, 40),
-                  custom_id: `complete_task:${t.id}`
-                }))
-              }
-            ]
-          }
-        });
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'rsvp_event' }
+        );
       }
 
-      if (commandName === 'passport') {
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content:
-                `Your Discord account (@${discordUsername}) is not yet linked to a Community OS Passport.\n` +
-                `Run \`/connect\` or sign in via Discord OAuth at ${appUrl}/api/discord/connect?mode=user&redirect=true.`,
-              flags: 64
-            }
-          });
-        }
-
-        const verifiedSkills = linkedUser.passport.skills
-          .filter((s) => s.verified)
-          .map((s) => s.name)
-          .join(', ');
-
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content:
-              `**Member Passport — ${linkedUser.passport.displayName}**\n` +
-              `• **Verified Competencies**: ${verifiedSkills || 'Self-declared only'}\n` +
-              `• **Collaboration Bio**: ${linkedUser.passport.biography}\n` +
-              `• **Portfolio**: ${linkedUser.passport.portfolioLinks.join(', ') || 'None attached'}\n\n` +
-              `*Decentralized verified outcomes managed by Community OS.*`,
-            components: [
-              {
-                type: 1,
-                components: [{ type: 2, style: 5, label: '🪪 View Public Passport', url: `${appUrl}/p/${linkedUser.id}` }]
-              }
-            ]
-          }
-        });
-      }
-
-      if (commandName === 'contribution') {
-        const taskIdOpt = interaction.data?.options?.find((o: any) => o.name === 'task_id')?.value?.trim();
-        const evidenceUrlOpt = interaction.data?.options?.find((o: any) => o.name === 'evidence_url')?.value?.trim();
-        const notesOpt = interaction.data?.options?.find((o: any) => o.name === 'notes')?.value?.trim();
-
-        if (taskIdOpt && evidenceUrlOpt) {
-          if (!linkedUser) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: {
-                content: `🔐 Please link your Discord account first using \`/connect\` before submitting evidence.`,
-                flags: 64
-              }
-            });
-          }
-          if (isSuspended) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: { content: `⛔ Suspended members cannot submit contributions.`, flags: 64 }
-            });
-          }
-          const urlCheck = validateEvidenceUrl(evidenceUrlOpt);
-          if (!urlCheck.valid || !urlCheck.normalized) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: { content: `❌ ${urlCheck.error}`, flags: 64 }
-            });
-          }
-          const task = db.tasks.find((t) => t.id === taskIdOpt);
-          if (!task) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: { content: `❌ Task \`${taskIdOpt}\` was not found.`, flags: 64 }
-            });
-          }
-          if (task.assigneeId && task.assigneeId !== linkedUser.id) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: { content: `⛔ Task \`${task.id}\` is assigned to another contributor.`, flags: 64 }
-            });
-          }
-          const comp = dbOperations.completeTaskWithEvidence(
-            task.id,
-            urlCheck.normalized,
-            notesOpt || `Submitted via Discord by @${discordUsername}`,
-            linkedUser.id
-          );
-          if (!comp || (comp as any).error) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: { content: `❌ ${(comp as any)?.error || 'Task already completed or unavailable.'}`, flags: 64 }
-            });
-          }
-          await persistDatabaseNow(env);
-          const cnt = (comp as any).contribution;
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content:
-                `✅ **Contribution Submitted & Synced**\n` +
-                `• **Task**: ${task.title}\n` +
-                `• **Contribution ID**: \`${cnt?.id}\`\n` +
-                `• **Status**: Pending Peer Review\n` +
-                `• **Evidence**: ${urlCheck.normalized}`
-            }
-          });
-        }
-
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content:
-              `**Submit Deliverable Evidence (SourceTrail)**:\n` +
-              `Pass \`task_id\` and \`evidence_url\` options directly to \`/contribution\`, or open the contribution portal: ${appUrl}/l/${contribPortalSlug}`,
-            components: [
-              {
-                type: 1,
-                components: [{ type: 2, style: 5, label: '📦 Open Evidence Portal', url: `${appUrl}/l/${contribPortalSlug}` }]
-              }
-            ]
-          }
-        });
-      }
-
-      if (commandName === 'connect') {
-        const codeOption = interaction.data?.options?.find((o: any) => o.name === 'code')?.value?.trim();
-
-        if (codeOption) {
-          const verifyRes = dbOperations.verifyIdentityChallenge(codeOption, discordUserId, discordUsername);
-          if (!verifyRes.success || !verifyRes.user) {
-            return NextResponse.json({
-              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: {
-                content:
-                  `❌ **Account Linking Failed**: ${verifyRes.message || 'Invalid or expired code.'}\n` +
-                  `Open **Member Space > Connected Accounts > Discord** at ${appUrl} to generate a fresh \`OS-XXXX\` code.`,
-                flags: 64
-              }
-            });
-          }
-          await persistDatabaseNow(env);
-
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content:
-                `✅ **Discord Account Linked Successfully!**\n` +
-                `• **Profile**: ${verifyRes.user.name}\n` +
-                `• **Discord Handle**: @${discordUsername}\n` +
-                `• **Discord ID**: \`${discordUserId}\`\n` +
-                `You can now use \`/mytasks\`, \`/passport\`, and \`/contribution\` in Discord.`,
-              flags: 64
-            }
-          });
-        }
-
-        if (linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content:
-                `✅ Your Discord account (@${discordUsername}) is already linked to **${linkedUser.name}**.\n` +
-                `Manage or switch accounts at ${appUrl}`,
-              flags: 64
-            }
-          });
-        }
-
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content:
-              `**Link Your Discord Account to Community OS**\n\n` +
-              `1. **Instant Discord OAuth Sign-In / Link**:\n${appUrl}/api/discord/connect?mode=user&redirect=true\n\n` +
-              `2. **Or Link to an Existing Account via Code**:\n` +
-              `Open **Member Space > Connected Accounts > Discord** at ${appUrl}, generate a 15-minute \`OS-XXXX\` code, then run \`/connect code:OS-XXXX\`.`,
-            flags: 64
-          }
-        });
-      }
-
-      if (commandName === 'status') {
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content:
-              `**Community OS Gateway Status**: \`ONLINE\`\n` +
-              `• **Discord API**: Authenticated (@Community Outcome)\n` +
-              `• **Database Persistence**: Synchronized (Multi-tenant)\n` +
-              `• **Active Community**: ${community.name} (${community.id})\n` +
-              `• **Ed25519 Cryptography & Replay Window**: Enforced`,
-            components: buildMenuComponents()
-          }
-        });
-      }
-
-      return NextResponse.json({
-        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-        data: {
-          content: `Command \`/${commandName}\` acknowledged by Community OS.`
-        }
-      });
+      return finalizeAndRespond({ type: 4, data: { content: `❌ Unrecognized action: \`${customId}\``, flags: 64 } });
     }
 
-    // 3. Message Component Interactions (Interactive Discord Buttons)
-    if (interaction.type === InteractionType.MESSAGE_COMPONENT) {
-      const customId = String(interaction.data?.custom_id || '');
-
-      if (customId === 'btn_hub') {
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**${community.name} Action Hub**: ${hubUrl}\nBrowse structured requests, track deliverables, and verify community outcomes.`,
-            flags: 64
-          }
+    // 4. MODAL_SUBMIT (type === 5)
+    if (interaction.type === InteractionType.MODAL_SUBMIT) {
+      const modalId = String(interaction.data?.custom_id || '');
+      if (!linkedUser || !community) {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl), {
+          communityId: community?.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'modal',
+          actionName: modalId,
+          status: 'rejected'
         });
       }
 
-      if (customId === 'btn_requests') {
-        const openReqs = db.requests.filter(
-          (r) => r.communityId === community.id && (r.status === 'open' || r.status === 'receiving_offers')
+      if (modalId === 'modal_help_request') {
+        const title = extractModalField(interaction, 'title');
+        const description = extractModalField(interaction, 'description');
+        const skillsRaw = extractModalField(interaction, 'skills');
+        const priRaw = extractModalField(interaction, 'priority').toLowerCase();
+        const priority = (['low', 'medium', 'high', 'urgent'].includes(priRaw) ? priRaw : 'medium') as NeedSignalRequest['priority'];
+        const skills = skillsRaw ? skillsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        const res = await submitBotHelpRequest({
+          community,
+          actor: linkedUser,
+          title,
+          description,
+          skills,
+          priority,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_help_request', status: 'rejected', errorMessage: res.error }
+          );
+        }
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              embeds: [
+                {
+                  title: `✅ Help Request Published: ${res.request.title}`,
+                  description: `${res.request.description}\nPriority: \`${res.request.priority.toUpperCase()}\``,
+                  color: 0x10b981
+                }
+              ],
+              components: [{ type: 1, components: [{ type: 2, style: 1, label: '🤝 Offer Help', custom_id: `offer_req:${res.request.id}` }] }]
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_help_request' }
         );
-        const topReqs = openReqs.slice(0, 3);
-        const list =
-          openReqs.length === 0
-            ? 'Zero open help requests currently pending.'
-            : topReqs.map((r) => `• **${r.title}** [${r.priority.toUpperCase()}]`).join('\n');
+      }
 
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**Active NeedSignal Requests (${openReqs.length})**:\n${list}\n\nSubmit assistance offers at: ${hubUrl}`,
-            ...(topReqs.length > 0
-              ? {
+      if (modalId.startsWith('modal_evidence:')) {
+        const taskId = modalId.slice('modal_evidence:'.length);
+        const evidenceUrl = extractModalField(interaction, 'evidence_url');
+        const notes = extractModalField(interaction, 'notes');
+        const res = submitBotTaskEvidence({
+          community,
+          actor: linkedUser,
+          taskId,
+          evidenceUrl,
+          summary: notes
+        });
+        if (!res.ok) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_evidence', status: 'rejected', errorMessage: res.error }
+          );
+        }
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              embeds: [
+                {
+                  title: `✅ Evidence Submitted for ${res.task.title}`,
+                  description: `Proof URL: ${evidenceUrl}\nStatus: \`${res.contribution.reviewStatus}\``,
+                  color: 0x10b981
+                }
+              ],
+              components: [
+                {
+                  type: 1,
                   components: [
-                    {
-                      type: 1,
-                      components: topReqs.map((r) => ({
-                        type: 2,
-                        style: 1,
-                        label: shortLabel(`🤝 Offer: ${r.title}`, 40),
-                        custom_id: `offer_req:${r.id}`
-                      }))
-                    }
+                    { type: 2, style: 3, label: '✅ Approve', custom_id: `review_contrib:verify:${res.contribution.id}` },
+                    { type: 2, style: 1, label: '📝 Request Info', custom_id: `review_contrib:info:${res.contribution.id}` },
+                    { type: 2, style: 4, label: '❌ Reject', custom_id: `review_contrib:reject:${res.contribution.id}` }
                   ]
                 }
-              : {}),
-            flags: 64
-          }
-        });
-      }
-
-      if (customId.startsWith('offer_req:')) {
-        const reqId = customId.slice('offer_req:'.length).trim();
-        const targetReq = db.requests.find((r) => r.id === reqId);
-        if (!targetReq) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: '⚠️ Request is no longer open.', flags: 64 }
-          });
-        }
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              content: `🔐 Link your Discord account via \`/connect\` or ${appUrl}/api/discord/connect?mode=user&redirect=true before submitting an offer.`,
-              flags: 64
+              ]
             }
-          });
-        }
-        if (isSuspended) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: '⛔ Suspended members cannot submit offers.', flags: 64 }
-          });
-        }
-        const existingOffer = db.offers.find(
-          (o) => o.requestId === targetReq.id && o.memberId === linkedUser.id && o.status !== 'declined'
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_evidence' }
         );
-        if (existingOffer) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: `✅ You already submitted an offer (${existingOffer.status}) for **${targetReq.title}**.`, flags: 64 }
-          });
-        }
-        dbOperations.createOffer({
-          requestId: targetReq.id,
-          communityId: targetReq.communityId,
-          memberId: linkedUser.id,
-          proposedHelp: `Offered assistance directly via Discord (@${discordUsername}).`,
-          skills: linkedUser.passport.skills.map((s) => s.name).slice(0, 3),
-          experienceDescription: linkedUser.passport.biography || 'Discord contributor',
-          availability: 'Available via Discord & Web',
-          estimatedHours: 4,
-          portfolioLinks: []
-        });
-        await persistDatabaseNow(env);
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `✅ **Offer Submitted & Synced** for "${targetReq.title}" under **${linkedUser.name}**.`,
-            flags: 64
-          }
-        });
       }
 
-      if (customId === 'btn_tasks') {
-        const commTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed');
-        const topTasks = commTasks.slice(0, 3);
-        const taskList =
-          commTasks.length === 0
-            ? 'Zero active tasks currently in progress.'
-            : topTasks.map((t) => `• **${t.title}** [\`${t.id}\` · ${t.status.toUpperCase()}]`).join('\n');
-
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**Active QuestLoop Tasks (${commTasks.length})**:\n${taskList}\n\nTrack progress: ${hubUrl}`,
-            flags: 64
-          }
+      if (modalId === 'modal_contribution_custom') {
+        const title = extractModalField(interaction, 'title');
+        const evidenceUrl = extractModalField(interaction, 'evidence_url');
+        const notes = extractModalField(interaction, 'notes');
+        const res = await submitBotContribution({
+          community,
+          actor: linkedUser,
+          title,
+          description: notes || title,
+          evidenceUrl,
+          explicitEnv: env
         });
-      }
-
-      if (customId === 'btn_mytasks') {
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: 'Run `/connect` to link your Discord account first.', flags: 64 }
-          });
+        if (!res.ok) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_contribution_custom', status: 'rejected', errorMessage: res.error }
+          );
         }
-        const myTasks = db.tasks.filter((t) => t.assigneeId === linkedUser.id && t.status !== 'completed');
-        const list =
-          myTasks.length === 0
-            ? 'You have no assigned active tasks.'
-            : myTasks.slice(0, 3).map((t) => `• **${t.title}** [\`${t.id}\`]`).join('\n');
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: { content: `**Your Assigned Tasks (${myTasks.length})**:\n${list}`, flags: 64 }
-        });
-      }
-
-      if (customId.startsWith('claim_task:')) {
-        const taskId = customId.slice('claim_task:'.length).trim();
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: '🔐 Link your Discord profile first via `/connect`.', flags: 64 }
-          });
-        }
-        if (isSuspended) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: '⛔ Suspended members cannot claim tasks.', flags: 64 }
-          });
-        }
-        const claimed = dbOperations.claimTask(taskId, linkedUser.id);
-        if (!claimed || (claimed as any).error) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: `⚠️ ${(claimed as any)?.error || 'Task unavailable or already claimed.'}`, flags: 64 }
-          });
-        }
-        await persistDatabaseNow(env);
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: { content: `✋ **Task Claimed & Synced**: "${(claimed as any).title}"`, flags: 64 }
-        });
-      }
-
-      if (customId.startsWith('complete_task:')) {
-        const taskId = customId.slice('complete_task:'.length).trim();
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: '🔐 Link your Discord profile first via `/connect`.', flags: 64 }
-          });
-        }
-        const task = db.tasks.find((t) => t.id === taskId);
-        if (!task || (task.assigneeId && task.assigneeId !== linkedUser.id)) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: '⛔ Task not found or assigned to another member.', flags: 64 }
-          });
-        }
-        const comp = dbOperations.completeTaskWithEvidence(
-          taskId,
-          hubUrl,
-          `Delivered via Discord button by ${linkedUser.name}`,
-          linkedUser.id
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              content: `✅ Contribution **${res.contribution.title}** logged for review (${evidenceUrl}).`,
+              components: [
+                {
+                  type: 1,
+                  components: [
+                    { type: 2, style: 3, label: '✅ Approve', custom_id: `review_contrib:verify:${res.contribution.id}` },
+                    { type: 2, style: 1, label: '📝 Request Info', custom_id: `review_contrib:info:${res.contribution.id}` },
+                    { type: 2, style: 4, label: '❌ Reject', custom_id: `review_contrib:reject:${res.contribution.id}` }
+                  ]
+                }
+              ]
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_contribution_custom' }
         );
-        if (!comp || (comp as any).error) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content: `⚠️ ${(comp as any)?.error || 'Task already completed.'}`, flags: 64 }
-          });
-        }
-        await persistDatabaseNow(env);
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `🎉 **Deliverable Submitted & Synced** (${(comp as any).contribution?.id}). Pending peer review in Web Workspace.`,
-            flags: 64
-          }
-        });
       }
 
-      if (customId === 'btn_passport') {
-        if (!linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      if (modalId.startsWith('modal_offer:')) {
+        const reqId = modalId.slice('modal_offer:'.length);
+        const proposal = extractModalField(interaction, 'proposal');
+        const skillsRaw = extractModalField(interaction, 'skills');
+        const skills = skillsRaw ? skillsRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+        const res = submitBotOfferForRequest({
+          community,
+          actor: linkedUser,
+          requestId: reqId,
+          proposal,
+          skills
+        });
+        if (!res.ok) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_offer', status: 'rejected', errorMessage: res.error }
+          );
+        }
+        return finalizeAndRespond(
+          {
+            type: 4,
             data: {
-              content: `Your Discord account (@${discordUsername}) is not yet linked.\nUse \`/connect\` or link via OAuth at ${appUrl}/api/discord/connect?mode=user&redirect=true`,
-              flags: 64
+              content: `✅ Offer sent on **${res.request.title}** by **${linkedUser.name}**: "${proposal}"`,
+              components: [
+                {
+                  type: 1,
+                  components: [
+                    { type: 2, style: 3, label: '✅ Accept Offer', custom_id: `offer_acc:${res.offer.id}` },
+                    { type: 2, style: 4, label: '❌ Decline', custom_id: `offer_dec:${res.offer.id}` }
+                  ]
+                }
+              ]
             }
-          });
-        }
-
-        const verified = linkedUser.passport.skills.filter((s) => s.verified).map((s) => s.name).join(', ');
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content: `**Verified Passport — ${linkedUser.passport.displayName}**\n• Verified Skills: ${verified || 'Self-declared only'}\n• Bio: ${linkedUser.passport.biography}`,
-            flags: 64
-          }
-        });
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_offer' }
+        );
       }
 
-      if (customId === 'btn_connect') {
-        if (linkedUser) {
-          return NextResponse.json({
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      if (modalId.startsWith('modal_review:')) {
+        const [, decisionRaw, contribId] = modalId.split(':');
+        const decision = decisionRaw === 'rejected' ? 'rejected' : 'revision_requested';
+        const reason = extractModalField(interaction, 'reason');
+        const res = await reviewBotContribution({
+          community,
+          actor: linkedUser,
+          contributionId: contribId,
+          decision,
+          reason,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⛔ ${res.error}`, flags: 64 } },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_review', status: 'rejected', errorMessage: res.error }
+          );
+        }
+        return finalizeAndRespond(
+          {
+            type: 4,
             data: {
-              content: `✅ Your Discord account (@${discordUsername}) is already linked to **${linkedUser.name}**.\nManage at ${appUrl}`,
-              flags: 64
+              content: `✅ Contribution **${res.contribution.title}** updated to \`${res.contribution.reviewStatus}\` — Note: "${reason}"`
             }
-          });
-        }
-        return NextResponse.json({
-          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            content:
-              `**Link Your Community OS Profile**\n` +
-              `• Instant OAuth: ${appUrl}/api/discord/connect?mode=user&redirect=true\n` +
-              `• Or generate an \`OS-XXXX\` code in Member Space > Connected Accounts and run \`/connect code:OS-XXXX\`.`,
-            flags: 64
-          }
-        });
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_review' }
+        );
       }
 
-      return NextResponse.json({
-        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-        data: { content: 'Action acknowledged', flags: 64 }
-      });
+      return finalizeAndRespond({ type: 4, data: { content: '❌ Unsupported modal submission.', flags: 64 } });
     }
 
     return NextResponse.json({
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-      data: { content: 'Interaction acknowledged' }
+      data: { content: 'Unsupported interaction type.', flags: 64 }
     });
   } catch (err: unknown) {
+    if (dedupeKey) {
+      await dbOperations.releaseWebhookInteractionIdAsync(dedupeKey, env).catch(() => {});
+    }
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[Discord Interactions Error]:', message);
+    return NextResponse.json(
+      {
+        type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+        data: { content: `❌ Error processing interaction: ${message}`, flags: 64 }
+      },
+      { status: 200 }
+    );
   }
 }
 
-export async function GET(req: NextRequest, _context?: any) {
+export async function GET(_req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
-  const publicKey = env.DISCORD_PUBLIC_KEY;
-  const appUrl = getVerifiedAppUrl(env);
   return NextResponse.json({
     status: 'online',
-    endpoint: 'Discord Interactions Endpoint',
-    url: `${appUrl}/api/discord/interactions`,
-    productionUrl: 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/discord/interactions',
-    publicKeyConfigured: Boolean(publicKey),
-    message: publicKey
-      ? 'DISCORD_PUBLIC_KEY is configured. Ready for Discord verification.'
-      : 'DISCORD_PUBLIC_KEY is missing. Copy your 64-char PUBLIC KEY from Discord Developer Portal (General Information) and set DISCORD_PUBLIC_KEY in Cloudflare Dashboard (Settings > Variables and Secrets).'
+    endpoint: 'Discord Official HTTP Interactions Endpoint (Ed25519 Verified)',
+    appId: env.DISCORD_APPLICATION_ID || '1565501338597462099',
+    publicKeyConfigured: Boolean(env.DISCORD_PUBLIC_KEY || process.env.DISCORD_PUBLIC_KEY)
   });
 }

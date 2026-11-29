@@ -1,9 +1,24 @@
 // Community OS — Robust Server-Side Database & Store
 import fs from 'fs';
 import path from 'path';
-import { isSupabaseConfigured, syncDatabaseToSupabase, hydrateDatabaseFromSupabase } from './supabase';
+import crypto from 'crypto';
+import {
+  isSupabaseConfigured,
+  syncDatabaseToSupabase,
+  hydrateDatabaseFromSupabase,
+  deleteMembershipFromSupabase,
+  deleteWebhookFromSupabase,
+  recordBotWebhookDedupeInSupabase,
+  releaseBotWebhookDedupeInSupabase,
+  deleteBotConversationStateFromSupabase
+} from './supabase';
 import { getCloudflareExecutionContext, getRuntimeEnv, CloudflareEnv } from '../env';
 import { isValidHttpUrl, sanitizeSlug, sanitizeUrlList, validateEvidenceUrl } from '../services/validation';
+import {
+  encryptWebhookSecret,
+  deliverSignedWebhook,
+  validateOutboundWebhookUrl
+} from '../services/outboundWebhooks';
 import {
   User,
   Community,
@@ -46,7 +61,16 @@ import {
   CommunityAnnouncement,
   CommunityInviteCode,
   ModerationAction,
-  AnnouncementDeliveryState
+  AnnouncementDeliveryState,
+  PendingCheckout,
+  ScheduledPost,
+  CommunityApiKey,
+  OutboundWebhook,
+  WebhookDelivery,
+  BotConversationState,
+  BotInteractionLog,
+  BotServiceSettings,
+  BotReadinessChecklist
 } from '../types';
 
 export interface DatabaseSchema {
@@ -88,6 +112,13 @@ export interface DatabaseSchema {
   subscriptions?: CommunitySubscription[];
   webhookEvents?: PaymentWebhookEvent[];
   referrals?: ReferralRecord[];
+  pendingCheckouts?: PendingCheckout[];
+  scheduledPosts?: ScheduledPost[];
+  communityApiKeys?: CommunityApiKey[];
+  outboundWebhooks?: OutboundWebhook[];
+  webhookDeliveries?: WebhookDelivery[];
+  botConversationStates?: BotConversationState[];
+  botInteractionLogs?: BotInteractionLog[];
   processedInteractionIds?: string[];
   dataMode?: DataMode;
 }
@@ -1402,6 +1433,70 @@ function getInitialSeedData(): DatabaseSchema {
   };
 }
 
+function isProductionRuntime(explicitEnv?: CloudflareEnv): boolean {
+  const env = getRuntimeEnv(explicitEnv);
+  return env.NODE_ENV === 'production';
+}
+
+export function getEmptyProductionSchema(): DatabaseSchema {
+  return {
+    users: [],
+    authAccounts: [],
+    sessions: [],
+    devEmails: [],
+    communities: [],
+    memberships: [],
+    requests: [],
+    offers: [],
+    expertProfiles: [],
+    appointments: [],
+    polls: [],
+    plans: [],
+    tasks: [],
+    commitments: [],
+    handoffs: [],
+    intents: [],
+    contributions: [],
+    attestations: [],
+    disputes: [],
+    outcomes: [],
+    portfolioItems: [],
+    knowledge: [],
+    sourceCards: [],
+    links: [],
+    events: [],
+    agentKits: [],
+    miniAppTests: [],
+    discordTests: [],
+    notifications: [],
+    auditLogs: [],
+    announcements: [],
+    inviteCodes: [],
+    moderationActions: [],
+    identityChallenges: [],
+    groupConnectionChallenges: [],
+    subscriptions: [],
+    webhookEvents: [],
+    referrals: [],
+    pendingCheckouts: [],
+    scheduledPosts: [],
+    communityApiKeys: [],
+    outboundWebhooks: [],
+    webhookDeliveries: [],
+    botConversationStates: [],
+    botInteractionLogs: [],
+    processedInteractionIds: [],
+    dataMode: 'production'
+  };
+}
+
+function isCommunityProActive(db: DatabaseSchema, communityId: string): boolean {
+  const sub = (db.subscriptions || []).find((s) => s.communityId === communityId);
+  if (!sub || sub.tier !== 'pro' || sub.status !== 'active') return false;
+  if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) return false;
+  return true;
+}
+
 // In-memory cache + file sync + Supabase hydration state
 let cachedDb: DatabaseSchema | null = null;
 let lastHydratedAt = 0;
@@ -1469,9 +1564,79 @@ function mergeById<T>(existing: T[] = [], incoming: T[] = [], idKey: string = 'i
   return Array.from(map.values());
 }
 
+function triggerEventAutomationsAndWebhooks(
+  communityId: string,
+  trigger: AgentKitWorkflow['trigger'],
+  eventName: string,
+  summary: string,
+  data: Record<string, any>,
+  explicitEnv?: CloudflareEnv
+): void {
+  const db = getDatabase();
+  if (!isCommunityProActive(db, communityId)) return;
+
+  const nowIso = new Date().toISOString();
+  const kits = (db.agentKits || []).filter(
+    (k) => k.communityId === communityId && k.status === 'active' && k.trigger === trigger
+  );
+  for (const kit of kits) {
+    kit.executionCount = (kit.executionCount || 0) + 1;
+    kit.lastExecutedAt = nowIso;
+    if (!kit.actionLog) kit.actionLog = [];
+    kit.actionLog.unshift({
+      timestamp: nowIso,
+      action: `Auto-triggered (${trigger})`,
+      outcome: summary
+    });
+    if (kit.actionLog.length > 50) kit.actionLog = kit.actionLog.slice(0, 50);
+  }
+
+  const hooks = (db.outboundWebhooks || []).filter(
+    (w) =>
+      w.communityId === communityId &&
+      w.active &&
+      (w.events.length === 0 || w.events.includes('*') || w.events.includes(eventName))
+  );
+  if (hooks.length > 0) {
+    if (!db.webhookDeliveries) db.webhookDeliveries = [];
+    const dispatchAll = Promise.all(
+      hooks.map(async (hook) => {
+        const res = await deliverSignedWebhook({
+          webhookId: hook.id,
+          url: hook.url,
+          encryptedOrPlainSecret: (hook as any).secretEncrypted || hook.secretHash,
+          eventType: eventName,
+          data: { communityId, ...data },
+          explicitEnv
+        });
+        hook.lastTriggeredAt = new Date().toISOString();
+        db.webhookDeliveries!.unshift({
+          id: `whd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          webhookId: hook.id,
+          communityId,
+          eventType: eventName,
+          statusCode: res.statusCode,
+          success: res.success,
+          error: res.error,
+          deliveredAt: new Date().toISOString()
+        });
+        if (db.webhookDeliveries!.length > 200) {
+          db.webhookDeliveries = db.webhookDeliveries!.slice(0, 200);
+        }
+      })
+    )
+      .then(() => saveDatabase(db))
+      .catch(() => {});
+    const cfCtx = getCloudflareExecutionContext();
+    if (cfCtx?.waitUntil) {
+      cfCtx.waitUntil(dispatchAll);
+    }
+  }
+}
+
 /**
  * Hydrate in-memory database from Supabase on Cloudflare Workers cold start (or TTL refresh).
- * Merges persisted Supabase state with baseline seed data without failing if Supabase is not configured.
+ * In production, Supabase is authoritative for state without leaking demo fixtures.
  */
 export async function ensureDatabaseHydrated(explicitEnv?: CloudflareEnv, force = false): Promise<DatabaseSchema> {
   const db = getDatabase();
@@ -1508,6 +1673,47 @@ export async function ensureDatabaseHydrated(explicitEnv?: CloudflareEnv, force 
           db.groupConnectionChallenges = mergeById(db.groupConnectionChallenges || [], remote.groupConnectionChallenges, 'id');
         }
         if (remote.auditLogs?.length) db.auditLogs = mergeById(db.auditLogs || [], remote.auditLogs, 'id');
+        if (remote.polls?.length) db.polls = mergeById(db.polls, remote.polls, 'id');
+        if (remote.plans?.length) db.plans = mergeById(db.plans, remote.plans, 'id');
+        if (remote.expertProfiles?.length) db.expertProfiles = mergeById(db.expertProfiles, remote.expertProfiles, 'id');
+        if (remote.appointments?.length) db.appointments = mergeById(db.appointments, remote.appointments, 'id');
+        if (remote.handoffs?.length) db.handoffs = mergeById(db.handoffs, remote.handoffs, 'id');
+        if (remote.intents?.length) db.intents = mergeById(db.intents, remote.intents, 'id');
+        if (remote.attestations?.length) db.attestations = mergeById(db.attestations, remote.attestations, 'id');
+        if (remote.disputes?.length) db.disputes = mergeById(db.disputes, remote.disputes, 'id');
+        if (remote.outcomes?.length) db.outcomes = mergeById(db.outcomes, remote.outcomes, 'id');
+        if (remote.portfolioItems?.length) db.portfolioItems = mergeById(db.portfolioItems, remote.portfolioItems, 'id');
+        if (remote.knowledge?.length) db.knowledge = mergeById(db.knowledge, remote.knowledge, 'id');
+        if (remote.sourceCards?.length) db.sourceCards = mergeById(db.sourceCards, remote.sourceCards, 'id');
+        if (remote.links?.length) db.links = mergeById(db.links, remote.links, 'id');
+        if (remote.events?.length) db.events = mergeById(db.events, remote.events, 'id');
+        if (remote.agentKits?.length) db.agentKits = mergeById(db.agentKits, remote.agentKits, 'id');
+        if (remote.notifications?.length) db.notifications = mergeById(db.notifications, remote.notifications, 'id');
+        if (remote.announcements?.length) db.announcements = mergeById(db.announcements || [], remote.announcements, 'id');
+        if (remote.inviteCodes?.length) db.inviteCodes = mergeById(db.inviteCodes || [], remote.inviteCodes, 'id');
+        if (remote.moderationActions?.length) db.moderationActions = mergeById(db.moderationActions || [], remote.moderationActions, 'id');
+        if (remote.pendingCheckouts?.length) db.pendingCheckouts = mergeById(db.pendingCheckouts || [], remote.pendingCheckouts, 'id');
+        if (remote.scheduledPosts?.length) db.scheduledPosts = mergeById(db.scheduledPosts || [], remote.scheduledPosts, 'id');
+        if (remote.communityApiKeys?.length) db.communityApiKeys = mergeById(db.communityApiKeys || [], remote.communityApiKeys, 'id');
+        if (remote.outboundWebhooks?.length) db.outboundWebhooks = mergeById(db.outboundWebhooks || [], remote.outboundWebhooks, 'id');
+        if (remote.webhookDeliveries?.length) db.webhookDeliveries = mergeById(db.webhookDeliveries || [], remote.webhookDeliveries, 'id');
+        if (remote.webhookEvents?.length) db.webhookEvents = mergeById(db.webhookEvents || [], remote.webhookEvents, 'id');
+        if (remote.botConversationStates?.length) {
+          db.botConversationStates = mergeById(db.botConversationStates || [], remote.botConversationStates, 'id');
+        }
+        if (remote.botInteractionLogs?.length) {
+          db.botInteractionLogs = mergeById(db.botInteractionLogs || [], remote.botInteractionLogs, 'id');
+        }
+        if (Array.isArray(remote.processedInteractionIds) && remote.processedInteractionIds.length > 0) {
+          db.processedInteractionIds = Array.from(
+            new Set([...(remote.processedInteractionIds || []), ...(db.processedInteractionIds || [])])
+          ).slice(0, 500);
+        }
+        if (isProductionRuntime(explicitEnv)) {
+          db.dataMode = 'production';
+        } else if (remote.dataMode) {
+          db.dataMode = remote.dataMode;
+        }
         lastHydratedAt = Date.now();
       }
     } catch (err: any) {
@@ -1527,7 +1733,7 @@ function ensureDataFile(): void {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     if (!fs.existsSync(DB_FILE)) {
-      const seed = getInitialSeedData();
+      const seed = isProductionRuntime() ? getEmptyProductionSchema() : getInitialSeedData();
       fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf-8');
       cachedDb = seed;
     }
@@ -1537,6 +1743,7 @@ function ensureDataFile(): void {
 }
 
 export function getDatabase(): DatabaseSchema {
+  const isProd = isProductionRuntime();
   const normalizeDb = (db: DatabaseSchema): DatabaseSchema => {
     if (!db.authAccounts) db.authAccounts = [];
     if (!db.sessions) db.sessions = [];
@@ -1547,6 +1754,17 @@ export function getDatabase(): DatabaseSchema {
     if (!db.notifications) db.notifications = [];
     if (!db.events) db.events = [];
     if (!db.auditLogs) db.auditLogs = [];
+    if (!db.pendingCheckouts) db.pendingCheckouts = [];
+    if (!db.scheduledPosts) db.scheduledPosts = [];
+    if (!db.communityApiKeys) db.communityApiKeys = [];
+    if (!db.outboundWebhooks) db.outboundWebhooks = [];
+    if (!db.webhookDeliveries) db.webhookDeliveries = [];
+    if (!db.botConversationStates) db.botConversationStates = [];
+    if (!db.botInteractionLogs) db.botInteractionLogs = [];
+    if (isProd) {
+      db.dataMode = 'production';
+      return db;
+    }
     if ((db.dataMode || 'demo') === 'demo') {
       if (db.announcements.length === 0 || db.inviteCodes.length === 0 || db.events.length === 0) {
         const seed = getInitialSeedData();
@@ -1566,27 +1784,28 @@ export function getDatabase(): DatabaseSchema {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
       cachedDb = normalizeDb(JSON.parse(raw));
-      // If authAccounts is empty in existing file, seed it
-      if (cachedDb.authAccounts!.length === 0) {
-        const seed = getInitialSeedData();
-        cachedDb.authAccounts = seed.authAccounts;
-        saveDatabase(cachedDb);
-      }
-      if (cachedDb.links && cachedDb.links.length < 18) {
-        const seed = getInitialSeedData();
-        for (const seedLink of seed.links) {
-          if (!cachedDb.links.some(l => l.slug === seedLink.slug)) {
-            cachedDb.links.push(seedLink);
-          }
+      if (!isProd) {
+        if (cachedDb.authAccounts!.length === 0) {
+          const seed = getInitialSeedData();
+          cachedDb.authAccounts = seed.authAccounts;
+          saveDatabase(cachedDb);
         }
-        saveDatabase(cachedDb);
+        if (cachedDb.links && cachedDb.links.length < 18) {
+          const seed = getInitialSeedData();
+          for (const seedLink of seed.links) {
+            if (!cachedDb.links.some(l => l.slug === seedLink.slug)) {
+              cachedDb.links.push(seedLink);
+            }
+          }
+          saveDatabase(cachedDb);
+        }
       }
       return cachedDb;
     }
   } catch {
-    // Ephemeral Workers runtime: initialize seed state in memory
+    // Ephemeral Workers runtime: initialize clean state in memory
   }
-  cachedDb = normalizeDb(getInitialSeedData());
+  cachedDb = normalizeDb(isProd ? getEmptyProductionSchema() : getInitialSeedData());
   return cachedDb;
 }
 
@@ -1603,16 +1822,25 @@ export function getCommunityHubSlug(
   return `${community.slug || community.id}-hub`;
 }
 
-export async function persistDatabaseNow(explicitEnv?: CloudflareEnv): Promise<void> {
-  if (!cachedDb) return;
+export async function persistDatabaseNow(
+  explicitEnv?: CloudflareEnv
+): Promise<{ ok: boolean; error?: string }> {
+  if (!cachedDb) return { ok: true };
   if (isSupabaseConfigured(explicitEnv)) {
     try {
-      await syncDatabaseToSupabase(cachedDb, explicitEnv);
-      lastHydratedAt = Date.now();
+      const res = await syncDatabaseToSupabase(cachedDb, explicitEnv);
+      if (res.success) {
+        lastHydratedAt = Date.now();
+        return { ok: true };
+      }
+      return { ok: false, error: res.error || 'Supabase sync failed' };
     } catch (err: any) {
-      console.warn('[Supabase Immediate Sync Warning]:', err?.message || err);
+      const msg = err?.message || String(err);
+      console.warn('[Supabase Immediate Sync Warning]:', msg);
+      return { ok: false, error: msg };
     }
   }
+  return { ok: true };
 }
 
 export function saveDatabase(db: DatabaseSchema): void {
@@ -1715,6 +1943,13 @@ export const dbOperations = {
         details: `User ${userId} joined community ${communityId} as member`,
         timestamp: new Date().toISOString()
       });
+      triggerEventAutomationsAndWebhooks(
+        communityId,
+        'new_member',
+        'member.joined',
+        `Member ${userId} joined community`,
+        { userId, role: mem.role }
+      );
       saveDatabase(db);
     }
     return mem;
@@ -1736,6 +1971,11 @@ export const dbOperations = {
     db.memberships = db.memberships.filter(m => !(m.communityId === communityId && m.userId === userId));
     if (db.memberships.length === existingLen) {
       return { success: false, error: 'Membership record not found' };
+    }
+    if (isSupabaseConfigured()) {
+      const p = deleteMembershipFromSupabase(communityId, userId).catch(() => {});
+      const cfCtx = getCloudflareExecutionContext();
+      if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
     }
     db.auditLogs.unshift({
       id: `aud_${Date.now()}`,
@@ -1804,11 +2044,40 @@ export const dbOperations = {
     const user = db.users.find(u => u.id === userId);
     if (!user) return null;
     if (!user.identities) user.identities = {};
+
+    const cleanId = String(id).trim();
+    const conflictUser = db.users.find(
+      u =>
+        u.id !== userId &&
+        (platform === 'discord' ? u.identities?.discordId === cleanId : u.identities?.telegramId === cleanId)
+    );
+    if (conflictUser) {
+      const hasActivity =
+        db.communities.some(c => c.ownerId === conflictUser.id) ||
+        db.contributions.some(c => c.memberId === conflictUser.id) ||
+        db.offers.some(o => o.memberId === conflictUser.id) ||
+        db.requests.some(r => r.creatorId === conflictUser.id) ||
+        db.tasks.some(t => t.assigneeId === conflictUser.id);
+      if (hasActivity) {
+        return {
+          error: `This ${platform} account is already linked to another active member profile (${conflictUser.name}). Unlink it there first.`
+        };
+      }
+      if (!conflictUser.identities) conflictUser.identities = {};
+      if (platform === 'discord') {
+        delete conflictUser.identities.discordId;
+        delete conflictUser.identities.discordUsername;
+      } else {
+        delete conflictUser.identities.telegramId;
+        delete conflictUser.identities.telegramUsername;
+      }
+    }
+
     if (platform === 'discord') {
-      user.identities.discordId = id;
+      user.identities.discordId = cleanId;
       user.identities.discordUsername = username;
     } else {
-      user.identities.telegramId = id;
+      user.identities.telegramId = cleanId;
       user.identities.telegramUsername = username;
     }
     user.identities.linkedAt = new Date().toISOString();
@@ -1862,6 +2131,13 @@ export const dbOperations = {
       details: `Created NeedSignal request: "${newReq.title}"`,
       timestamp: new Date().toISOString()
     });
+    triggerEventAutomationsAndWebhooks(
+      req.communityId,
+      'new_request',
+      'request.created',
+      `NeedSignal request "${newReq.title}" created`,
+      { requestId: newReq.id, title: newReq.title, creatorId: req.creatorId }
+    );
     saveDatabase(db);
     return newReq;
   },
@@ -2009,8 +2285,115 @@ export const dbOperations = {
       createdAt: new Date().toISOString()
     };
     db.appointments.unshift(newApt);
+    const expert = db.expertProfiles.find(e => e.id === apt.expertProfileId);
+    if (expert && expert.memberId && expert.memberId !== apt.memberId) {
+      db.notifications.unshift({
+        id: `ntf_apt_${Date.now()}`,
+        userId: expert.memberId,
+        communityId: apt.communityId,
+        title: 'New Office Hours Booking',
+        message: `A member booked "${apt.topic}" for slot ${apt.requestedSlot}.`,
+        linkUrl: '/?tab=experts',
+        type: 'event',
+        read: false,
+        channelAttempts: { inApp: true, discord: false, telegram: false },
+        createdAt: new Date().toISOString()
+      });
+    }
     saveDatabase(db);
     return newApt;
+  },
+  upsertExpertProfile: (input: {
+    communityId: string;
+    memberId: string;
+    declaredSkills: string[];
+    verifiedSpecialties?: string[];
+    experienceBio: string;
+    availableHoursPerWeek: number;
+    assistanceCategories?: string[];
+    availableSlots?: string[];
+  }) => {
+    const db = getDatabase();
+    let existing = db.expertProfiles.find(
+      e => e.communityId === input.communityId && e.memberId === input.memberId
+    );
+    const cleanSkills = (input.declaredSkills || []).map(s => String(s).trim()).filter(Boolean).slice(0, 12);
+    const cleanSlots = (input.availableSlots || []).map(s => String(s).trim()).filter(Boolean).slice(0, 10);
+    const cleanCats = (input.assistanceCategories || []).map(s => String(s).trim()).filter(Boolean).slice(0, 8);
+    if (existing) {
+      existing.declaredSkills = cleanSkills.length > 0 ? cleanSkills : existing.declaredSkills;
+      if (input.verifiedSpecialties) {
+        existing.verifiedSpecialties = input.verifiedSpecialties.map(s => String(s).trim()).filter(Boolean);
+      }
+      existing.experienceBio = String(input.experienceBio || existing.experienceBio).trim();
+      existing.availableHoursPerWeek = Math.max(1, Math.min(80, Number(input.availableHoursPerWeek || existing.availableHoursPerWeek || 4)));
+      existing.assistanceCategories = cleanCats.length > 0 ? cleanCats : existing.assistanceCategories;
+      existing.availableSlots = cleanSlots.length > 0 ? cleanSlots : existing.availableSlots;
+    } else {
+      existing = {
+        id: `exp_${Date.now()}`,
+        communityId: input.communityId,
+        memberId: input.memberId,
+        declaredSkills: cleanSkills.length > 0 ? cleanSkills : ['Architecture & Delivery'],
+        verifiedSpecialties: input.verifiedSpecialties || [],
+        experienceBio: String(input.experienceBio || '').trim() || 'Verified community contributor available for office hours.',
+        availableHoursPerWeek: Math.max(1, Math.min(80, Number(input.availableHoursPerWeek || 4))),
+        assistanceCategories: cleanCats.length > 0 ? cleanCats : ['Technical', 'Architecture'],
+        availableSlots: cleanSlots.length > 0 ? cleanSlots : ['Wed 15:00 UTC', 'Fri 17:00 UTC'],
+        totalConsultations: 0
+      };
+      db.expertProfiles.unshift(existing);
+    }
+    db.auditLogs.unshift({
+      id: `aud_exp_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.memberId,
+      action: 'expert_profile_upserted',
+      details: `Updated Office Hours expert profile (${existing.id})`,
+      timestamp: new Date().toISOString()
+    });
+    saveDatabase(db);
+    return existing;
+  },
+  updateAppointmentStatus: (
+    appointmentId: string,
+    actorId: string,
+    status: Appointment['status']
+  ) => {
+    const db = getDatabase();
+    const apt = db.appointments.find(a => a.id === appointmentId);
+    if (!apt) return null;
+    const prevStatus = apt.status;
+    apt.status = status;
+    const expert = db.expertProfiles.find(e => e.id === apt.expertProfileId);
+    if (status === 'completed' && prevStatus !== 'completed' && expert) {
+      expert.totalConsultations = (expert.totalConsultations || 0) + 1;
+    }
+    const targetNotifUser = actorId === apt.memberId ? expert?.memberId : apt.memberId;
+    if (targetNotifUser && targetNotifUser !== actorId) {
+      db.notifications.unshift({
+        id: `ntf_apts_${Date.now()}`,
+        userId: targetNotifUser,
+        communityId: apt.communityId,
+        title: `Office Hours Session ${status.toUpperCase()}`,
+        message: `Session "${apt.topic}" (${apt.requestedSlot}) status updated to ${status}.`,
+        linkUrl: '/?tab=experts',
+        type: 'event',
+        read: false,
+        channelAttempts: { inApp: true, discord: false, telegram: false },
+        createdAt: new Date().toISOString()
+      });
+    }
+    db.auditLogs.unshift({
+      id: `aud_apt_${Date.now()}`,
+      communityId: apt.communityId,
+      actorId,
+      action: 'appointment_status_updated',
+      details: `Appointment ${apt.id} updated from ${prevStatus} to ${status}`,
+      timestamp: new Date().toISOString()
+    });
+    saveDatabase(db);
+    return apt;
   },
 
   // Poll2Plan
@@ -2212,6 +2595,14 @@ export const dbOperations = {
       });
     }
 
+    triggerEventAutomationsAndWebhooks(
+      task.communityId,
+      'evidence_submitted',
+      'contribution.submitted',
+      `Deliverable submitted for "${task.title}"`,
+      { taskId: task.id, contributionId: newContribution.id, memberId }
+    );
+
     saveDatabase(db);
     return { task, contribution: newContribution };
   },
@@ -2315,6 +2706,13 @@ export const dbOperations = {
       sharingValidity: true
     };
     db.contributions.unshift(newContribution);
+    triggerEventAutomationsAndWebhooks(
+      cnt.communityId,
+      'evidence_submitted',
+      'contribution.submitted',
+      `Evidence submitted for "${newContribution.title}"`,
+      { contributionId: newContribution.id, memberId: cnt.memberId, title: newContribution.title }
+    );
     saveDatabase(db);
     return newContribution;
   },
@@ -2993,6 +3391,299 @@ export const dbOperations = {
     saveDatabase(db);
     return true;
   },
+  recordWebhookInteractionIdAsync: async (
+    interactionId: string,
+    platform: 'discord' | 'telegram',
+    explicitEnv?: CloudflareEnv
+  ): Promise<boolean> => {
+    if (!interactionId) return true;
+    const db = getDatabase();
+    if (!db.processedInteractionIds) db.processedInteractionIds = [];
+    if (db.processedInteractionIds.includes(interactionId)) {
+      return false;
+    }
+    if (isSupabaseConfigured(explicitEnv)) {
+      const remoteInserted = await recordBotWebhookDedupeInSupabase(interactionId, platform, explicitEnv);
+      if (remoteInserted === false) {
+        return false;
+      }
+    }
+    db.processedInteractionIds.unshift(interactionId);
+    if (db.processedInteractionIds.length > 500) {
+      db.processedInteractionIds = db.processedInteractionIds.slice(0, 500);
+    }
+    saveDatabase(db);
+    return true;
+  },
+  releaseWebhookInteractionIdAsync: async (
+    interactionId: string,
+    explicitEnv?: CloudflareEnv
+  ): Promise<void> => {
+    if (!interactionId) return;
+    const db = getDatabase();
+    if (Array.isArray(db.processedInteractionIds)) {
+      db.processedInteractionIds = db.processedInteractionIds.filter(id => id !== interactionId);
+    }
+    if (isSupabaseConfigured(explicitEnv)) {
+      await releaseBotWebhookDedupeInSupabase(interactionId, explicitEnv);
+    }
+    saveDatabase(db);
+  },
+
+  // Bot Conversation State (TTL-backed multi-step wizards) & Bot Interaction Logs
+  getBotConversationState: (
+    platform: 'discord' | 'telegram',
+    externalUserId: string,
+    chatId: string
+  ): BotConversationState | null => {
+    const db = getDatabase();
+    const nowMs = Date.now();
+    const list = db.botConversationStates || [];
+    // Prune expired states opportunistically
+    const active = list.filter(s => s.expiresAt && new Date(s.expiresAt).getTime() > nowMs);
+    if (active.length !== list.length) {
+      db.botConversationStates = active;
+      saveDatabase(db);
+    }
+    const cleanUid = String(externalUserId || '').trim();
+    const cleanChat = String(chatId || '').trim();
+    return (
+      active.find(
+        s => s.platform === platform && s.externalUserId === cleanUid && s.chatId === cleanChat
+      ) || null
+    );
+  },
+  setBotConversationState: (input: {
+    platform: 'discord' | 'telegram';
+    externalUserId: string;
+    chatId: string;
+    communityId?: string;
+    flow: string;
+    step: string;
+    payload: Record<string, any>;
+    ttlMinutes?: number;
+  }): BotConversationState => {
+    const db = getDatabase();
+    if (!db.botConversationStates) db.botConversationStates = [];
+    const nowMs = Date.now();
+    const cleanUid = String(input.externalUserId || '').trim();
+    const cleanChat = String(input.chatId || '').trim();
+    const id = `botst_${input.platform}_${cleanUid}_${cleanChat}`;
+    const existingIdx = db.botConversationStates.findIndex(
+      s => s.id === id || (s.platform === input.platform && s.externalUserId === cleanUid && s.chatId === cleanChat)
+    );
+    const createdAt = existingIdx >= 0 ? db.botConversationStates[existingIdx].createdAt : new Date(nowMs).toISOString();
+    const state: BotConversationState = {
+      id,
+      platform: input.platform,
+      externalUserId: cleanUid,
+      chatId: cleanChat,
+      communityId: input.communityId,
+      flow: input.flow,
+      step: input.step,
+      payload: input.payload || {},
+      createdAt,
+      updatedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + (input.ttlMinutes || 30) * 60 * 1000).toISOString()
+    };
+    if (existingIdx >= 0) {
+      db.botConversationStates[existingIdx] = state;
+    } else {
+      db.botConversationStates.unshift(state);
+      if (db.botConversationStates.length > 300) {
+        db.botConversationStates = db.botConversationStates.slice(0, 300);
+      }
+    }
+    saveDatabase(db);
+    return state;
+  },
+  clearBotConversationState: (
+    platform: 'discord' | 'telegram',
+    externalUserId: string,
+    chatId: string,
+    explicitEnv?: CloudflareEnv
+  ): void => {
+    const db = getDatabase();
+    const cleanUid = String(externalUserId || '').trim();
+    const cleanChat = String(chatId || '').trim();
+    const list = db.botConversationStates || [];
+    const removed = list.filter(
+      s => s.platform === platform && s.externalUserId === cleanUid && s.chatId === cleanChat
+    );
+    if (removed.length > 0) {
+      db.botConversationStates = list.filter(
+        s => !(s.platform === platform && s.externalUserId === cleanUid && s.chatId === cleanChat)
+      );
+      if (isSupabaseConfigured(explicitEnv)) {
+        for (const r of removed) {
+          const p = deleteBotConversationStateFromSupabase(r.id, explicitEnv).catch(() => {});
+          const cfCtx = getCloudflareExecutionContext();
+          if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+        }
+      }
+      saveDatabase(db);
+    }
+  },
+  addBotInteractionLog: (entry: Omit<BotInteractionLog, 'id' | 'createdAt'>): BotInteractionLog => {
+    const db = getDatabase();
+    if (!db.botInteractionLogs) db.botInteractionLogs = [];
+    const record: BotInteractionLog = {
+      ...entry,
+      id: `blog_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      createdAt: new Date().toISOString()
+    };
+    db.botInteractionLogs.unshift(record);
+    if (db.botInteractionLogs.length > 300) {
+      db.botInteractionLogs = db.botInteractionLogs.slice(0, 300);
+    }
+    saveDatabase(db);
+    return record;
+  },
+  getBotInteractionLogs: (communityId?: string, platform?: 'discord' | 'telegram', limit = 40): BotInteractionLog[] => {
+    const db = getDatabase();
+    return (db.botInteractionLogs || [])
+      .filter(l => (!communityId || communityId === 'all' || l.communityId === communityId))
+      .filter(l => (!platform || l.platform === platform))
+      .slice(0, limit);
+  },
+  updateBotMembershipState: (input: {
+    platform: 'discord' | 'telegram';
+    chatOrServerId: string;
+    title?: string;
+    inGroup: boolean;
+    isAdmin: boolean;
+    permissions?: string[];
+    missingPermissions?: string[];
+    errorMessage?: string;
+  }): number => {
+    const db = getDatabase();
+    const target = String(input.chatOrServerId || '').trim();
+    if (!target) return 0;
+    const nowIso = new Date().toISOString();
+    let updatedCount = 0;
+
+    for (const comm of db.communities) {
+      if (input.platform === 'telegram') {
+        const matchesMain = comm.telegramConfig?.groupId === target;
+        const matchesList = (comm.connectedTelegramGroups || []).some(g => g.groupId === target);
+        if (matchesMain || matchesList) {
+          comm.telegramConfig.botMembership = input.inGroup;
+          comm.telegramConfig.botIsAdmin = input.isAdmin;
+          comm.telegramConfig.permissions = input.permissions || [];
+          comm.telegramConfig.missingPermissions = input.missingPermissions || [];
+          comm.telegramConfig.connected = input.inGroup;
+          comm.telegramConfig.lastChecked = nowIso;
+          comm.telegramConfig.lastError = input.errorMessage;
+          if (input.title) comm.telegramConfig.groupTitle = input.title;
+          comm.telegramConfig.status = !input.inGroup
+            ? 'bot_not_installed'
+            : input.isAdmin
+              ? 'connected_and_verified'
+              : 'connected_with_restricted_permissions';
+          if (comm.telegramConfig.readiness) {
+            comm.telegramConfig.readiness.botInGroup = input.inGroup;
+            comm.telegramConfig.readiness.permissionsValid = input.inGroup && input.isAdmin;
+            comm.telegramConfig.readiness.mappingValid = Boolean(comm.telegramConfig.groupId);
+          }
+          updatedCount += 1;
+        }
+      } else {
+        const matchesMain = comm.discordConfig?.serverId === target;
+        const matchesList = (comm.connectedDiscordServers || []).some(s => s.serverId === target);
+        if (matchesMain || matchesList) {
+          comm.discordConfig.botPresence = input.inGroup;
+          comm.discordConfig.connected = input.inGroup;
+          comm.discordConfig.permissions = input.permissions || [];
+          comm.discordConfig.missingPermissions = input.missingPermissions || [];
+          comm.discordConfig.lastChecked = nowIso;
+          comm.discordConfig.lastError = input.errorMessage;
+          if (input.title) comm.discordConfig.serverName = input.title;
+          comm.discordConfig.status = !input.inGroup
+            ? 'bot_not_installed'
+            : (input.missingPermissions || []).length === 0
+              ? 'connected_and_verified'
+              : 'connected_with_restricted_permissions';
+          if (comm.discordConfig.readiness) {
+            comm.discordConfig.readiness.botInGroup = input.inGroup;
+            comm.discordConfig.readiness.permissionsValid = input.inGroup && (input.missingPermissions || []).length === 0;
+            comm.discordConfig.readiness.mappingValid = Boolean(comm.discordConfig.serverId && comm.discordConfig.channelId);
+          }
+          updatedCount += 1;
+        }
+      }
+    }
+    if (updatedCount > 0) saveDatabase(db);
+    return updatedCount;
+  },
+  updateCommunityBotSettings: (
+    communityId: string,
+    platform: 'discord' | 'telegram',
+    patch: {
+      channelId?: string;
+      channelName?: string;
+      serviceSettings?: BotServiceSettings;
+      readiness?: Partial<BotReadinessChecklist>;
+      lastE2eTestedAt?: string;
+    }
+  ): Community | null => {
+    const db = getDatabase();
+    const comm = db.communities.find(c => c.id === communityId);
+    if (!comm) return null;
+    if (platform === 'discord') {
+      if (patch.channelId !== undefined) comm.discordConfig.channelId = patch.channelId || undefined;
+      if (patch.channelName !== undefined) comm.discordConfig.channelName = patch.channelName || undefined;
+      if (patch.serviceSettings) {
+        comm.discordConfig.serviceSettings = {
+          ...(comm.discordConfig.serviceSettings || {}),
+          ...patch.serviceSettings
+        };
+      }
+      if (patch.lastE2eTestedAt) {
+        comm.discordConfig.lastE2eTestedAt = patch.lastE2eTestedAt;
+      }
+      if (patch.readiness) {
+        comm.discordConfig.readiness = {
+          credentialsValid: comm.discordConfig.readiness?.credentialsValid ?? false,
+          botInGroup: comm.discordConfig.readiness?.botInGroup ?? Boolean(comm.discordConfig.botPresence),
+          permissionsValid: comm.discordConfig.readiness?.permissionsValid ?? (comm.discordConfig.missingPermissions || []).length === 0,
+          webhookActive: comm.discordConfig.readiness?.webhookActive ?? false,
+          mappingValid: Boolean(comm.discordConfig.serverId && comm.discordConfig.channelId),
+          e2eTested: comm.discordConfig.readiness?.e2eTested ?? false,
+          ...patch.readiness
+        };
+      }
+      if (comm.discordConfig.serverId && comm.connectedDiscordServers) {
+        const srv = comm.connectedDiscordServers.find(s => s.serverId === comm.discordConfig.serverId);
+        if (srv && patch.channelId !== undefined) {
+          srv.channelId = patch.channelId || undefined;
+          if (patch.channelName !== undefined) srv.channelName = patch.channelName || undefined;
+        }
+      }
+    } else {
+      if (patch.serviceSettings) {
+        comm.telegramConfig.serviceSettings = {
+          ...(comm.telegramConfig.serviceSettings || {}),
+          ...patch.serviceSettings
+        };
+      }
+      if (patch.lastE2eTestedAt) {
+        comm.telegramConfig.lastE2eTestedAt = patch.lastE2eTestedAt;
+      }
+      if (patch.readiness) {
+        comm.telegramConfig.readiness = {
+          credentialsValid: comm.telegramConfig.readiness?.credentialsValid ?? false,
+          botInGroup: comm.telegramConfig.readiness?.botInGroup ?? Boolean(comm.telegramConfig.botMembership),
+          permissionsValid: comm.telegramConfig.readiness?.permissionsValid ?? Boolean(comm.telegramConfig.botIsAdmin),
+          webhookActive: comm.telegramConfig.readiness?.webhookActive ?? Boolean(comm.telegramConfig.webhookActive),
+          mappingValid: Boolean(comm.telegramConfig.groupId),
+          e2eTested: comm.telegramConfig.readiness?.e2eTested ?? false,
+          ...patch.readiness
+        };
+      }
+    }
+    saveDatabase(db);
+    return comm;
+  },
 
   // Agent Kits
   getAgentKits: (communityId?: string) => {
@@ -3094,9 +3785,13 @@ export const dbOperations = {
 
   // Zero-Fabrication Mode Controls
   getDataMode: () => {
+    if (isProductionRuntime()) return 'production';
     return getDatabase().dataMode || 'demo';
   },
   setDataMode: (mode: DataMode) => {
+    if (isProductionRuntime() && mode === 'demo') {
+      throw new Error('Demo sandbox mode is disabled in production.');
+    }
     const db = getDatabase();
     db.dataMode = mode;
     saveDatabase(db);
@@ -3138,6 +3833,9 @@ export const dbOperations = {
     return db;
   },
   restoreDemoSeed: () => {
+    if (isProductionRuntime()) {
+      throw new Error('Restoring demo seed is strictly forbidden in production.');
+    }
     const seed = getInitialSeedData();
     seed.dataMode = 'demo';
     saveDatabase(seed);
@@ -3178,11 +3876,44 @@ export const dbOperations = {
     if (!user) {
       return { success: false, message: 'User not found' };
     }
+    const cleanPlatId = String(platformUserId).trim();
+    const conflictUser = db.users.find(
+      u =>
+        u.id !== user.id &&
+        (challenge.platform === 'discord'
+          ? u.identities?.discordId === cleanPlatId
+          : u.identities?.telegramId === cleanPlatId)
+    );
+    if (conflictUser) {
+      const hasActivity =
+        db.communities.some(c => c.ownerId === conflictUser.id) ||
+        db.contributions.some(c => c.memberId === conflictUser.id) ||
+        db.offers.some(o => o.memberId === conflictUser.id) ||
+        db.requests.some(r => r.creatorId === conflictUser.id) ||
+        db.tasks.some(t => t.assigneeId === conflictUser.id);
+      if (hasActivity) {
+        challenge.isUsed = false; // Allow retry once unlinked
+        return {
+          success: false,
+          message: `This ${challenge.platform} account is already linked to another active profile (${conflictUser.name}).`
+        };
+      }
+      if (!conflictUser.identities) conflictUser.identities = {};
+      if (challenge.platform === 'discord') {
+        delete conflictUser.identities.discordId;
+        delete conflictUser.identities.discordUsername;
+      } else {
+        delete conflictUser.identities.telegramId;
+        delete conflictUser.identities.telegramUsername;
+      }
+    }
+
+    if (!user.identities) user.identities = {};
     if (challenge.platform === 'discord') {
-      user.identities.discordId = platformUserId;
+      user.identities.discordId = cleanPlatId;
       user.identities.discordUsername = platformUsername;
     } else {
-      user.identities.telegramId = platformUserId;
+      user.identities.telegramId = cleanPlatId;
       user.identities.telegramUsername = platformUsername;
     }
     user.identities.linkedAt = new Date().toISOString();
@@ -3836,6 +4567,11 @@ export const dbOperations = {
       db.memberships = db.memberships.filter(
         m => !(m.communityId === input.communityId && m.userId === input.targetUserId)
       );
+      if (isSupabaseConfigured()) {
+        const p = deleteMembershipFromSupabase(input.communityId, input.targetUserId).catch(() => {});
+        const cfCtx = getCloudflareExecutionContext();
+        if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+      }
     } else {
       if (!mem) {
         mem = {
@@ -4256,7 +4992,630 @@ export const dbOperations = {
 
     saveDatabase(db);
     return notif;
+  },
+
+  // --- Pro Features: Custom Branding, Pending Checkouts, Scheduled Publishing, API Keys & Outbound Webhooks ---
+  updateCommunityBranding: (
+    communityId: string,
+    branding: {
+      accentColor?: string;
+      logoUrl?: string;
+      hidePoweredByBadge?: boolean;
+      customHeaderText?: string;
+    }
+  ) => {
+    const db = getDatabase();
+    const comm = db.communities.find(c => c.id === communityId);
+    if (!comm) return null;
+    const safeAccent =
+      branding.accentColor && /^#[0-9a-fA-F]{6}$/.test(branding.accentColor.trim())
+        ? branding.accentColor.trim()
+        : comm.branding?.accentColor;
+    const safeLogo =
+      branding.logoUrl && isValidHttpUrl(branding.logoUrl.trim())
+        ? branding.logoUrl.trim()
+        : branding.logoUrl === ''
+        ? undefined
+        : comm.branding?.logoUrl;
+    comm.branding = {
+      ...comm.branding,
+      accentColor: safeAccent,
+      logoUrl: safeLogo,
+      hidePoweredByBadge:
+        branding.hidePoweredByBadge !== undefined
+          ? Boolean(branding.hidePoweredByBadge)
+          : comm.branding?.hidePoweredByBadge,
+      customHeaderText:
+        branding.customHeaderText !== undefined
+          ? String(branding.customHeaderText).slice(0, 80)
+          : comm.branding?.customHeaderText
+    };
+    db.auditLogs.unshift({
+      id: `aud_brand_${Date.now()}`,
+      communityId,
+      actorId: comm.ownerId,
+      action: 'community_branding_updated',
+      details: `Updated custom branding settings for ${comm.name}`,
+      timestamp: new Date().toISOString()
+    });
+    saveDatabase(db);
+    return comm;
+  },
+
+  createPendingCheckout: (input: {
+    communityId: string;
+    userId: string;
+    planId: string;
+    checkoutUrl: string;
+  }): PendingCheckout => {
+    const db = getDatabase();
+    if (!db.pendingCheckouts) db.pendingCheckouts = [];
+    const now = Date.now();
+    const checkout: PendingCheckout = {
+      id: `chk_${now}_${crypto.randomBytes(3).toString('hex')}`,
+      communityId: input.communityId,
+      userId: input.userId,
+      planId: input.planId,
+      provider: 'whop',
+      checkoutUrl: input.checkoutUrl,
+      status: 'pending',
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 24 * 60 * 60 * 1000).toISOString()
+    };
+    db.pendingCheckouts.unshift(checkout);
+    if (db.pendingCheckouts.length > 200) db.pendingCheckouts = db.pendingCheckouts.slice(0, 200);
+    saveDatabase(db);
+    return checkout;
+  },
+
+  findPendingCheckoutForWebhook: (params: {
+    checkoutId?: string;
+    communityId?: string;
+    userId?: string;
+    planId?: string;
+  }): PendingCheckout | null => {
+    const db = getDatabase();
+    const nowIso = new Date().toISOString();
+    const list = db.pendingCheckouts || [];
+    if (params.checkoutId) {
+      const byId = list.find(
+        c => c.id === params.checkoutId && c.status === 'pending' && c.expiresAt > nowIso
+      );
+      if (byId) return byId;
+    }
+    if (params.communityId) {
+      const byComm = list.find(
+        c => c.communityId === params.communityId && c.status === 'pending' && c.expiresAt > nowIso
+      );
+      if (byComm) return byComm;
+    }
+    if (params.userId) {
+      const byUser = list.find(
+        c =>
+          c.userId === params.userId &&
+          c.status === 'pending' &&
+          c.expiresAt > nowIso &&
+          (!params.planId || c.planId === params.planId)
+      );
+      if (byUser) return byUser;
+    }
+    return null;
+  },
+
+  completePendingCheckout: (communityId: string, checkoutId?: string) => {
+    const db = getDatabase();
+    if (!db.pendingCheckouts) return;
+    const nowIso = new Date().toISOString();
+    db.pendingCheckouts.forEach(c => {
+      if ((checkoutId && c.id === checkoutId) || (!checkoutId && c.communityId === communityId && c.status === 'pending')) {
+        c.status = 'completed';
+        c.completedAt = nowIso;
+      }
+    });
+    saveDatabase(db);
+  },
+
+  getScheduledPosts: (communityId?: string): ScheduledPost[] => {
+    const db = getDatabase();
+    const posts = db.scheduledPosts || [];
+    if (!communityId || communityId === 'all') return posts;
+    return posts.filter(p => p.communityId === communityId);
+  },
+
+  createScheduledPost: (input: {
+    communityId: string;
+    authorId: string;
+    title: string;
+    message: string;
+    scheduledFor: string;
+    channels?: { inApp?: boolean; discord?: boolean; telegram?: boolean };
+  }): ScheduledPost => {
+    const db = getDatabase();
+    if (!db.scheduledPosts) db.scheduledPosts = [];
+    const post: ScheduledPost = {
+      id: `sch_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      communityId: input.communityId,
+      authorId: input.authorId,
+      title: input.title.trim(),
+      message: input.message.trim(),
+      channels: {
+        inApp: input.channels?.inApp ?? true,
+        discord: Boolean(input.channels?.discord),
+        telegram: Boolean(input.channels?.telegram)
+      },
+      scheduledFor: new Date(input.scheduledFor).toISOString(),
+      status: 'scheduled',
+      createdAt: new Date().toISOString()
+    };
+    db.scheduledPosts.unshift(post);
+    db.auditLogs.unshift({
+      id: `aud_sch_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.authorId,
+      action: 'scheduled_post_created',
+      details: `Scheduled post "${post.title}" for ${post.scheduledFor}`,
+      timestamp: post.createdAt
+    });
+    saveDatabase(db);
+    return post;
+  },
+
+  cancelScheduledPost: (postId: string) => {
+    const db = getDatabase();
+    const post = (db.scheduledPosts || []).find(p => p.id === postId);
+    if (!post) return null;
+    if (post.status === 'scheduled') {
+      post.status = 'canceled';
+      saveDatabase(db);
+    }
+    return post;
+  },
+
+  processDueScheduledPosts: async (
+    explicitEnv?: CloudflareEnv,
+    onlyCommunityId?: string
+  ): Promise<{ processed: number; published: number; failed: number; results: any[] }> => {
+    const db = getDatabase();
+    const now = Date.now();
+    const duePosts = (db.scheduledPosts || []).filter(
+      p =>
+        p.status === 'scheduled' &&
+        new Date(p.scheduledFor).getTime() <= now &&
+        (!onlyCommunityId || p.communityId === onlyCommunityId)
+    );
+    let published = 0;
+    let failed = 0;
+    const results: any[] = [];
+    for (const post of duePosts) {
+      if (!isCommunityProActive(db, post.communityId)) {
+        post.status = 'failed';
+        post.error = 'Community Pro subscription inactive';
+        failed++;
+        results.push({ id: post.id, status: 'failed', error: post.error });
+        continue;
+      }
+      try {
+        const ann = await dbOperations.createAnnouncement(
+          {
+            communityId: post.communityId,
+            authorId: post.authorId,
+            title: post.title,
+            message: post.message,
+            category: 'update',
+            pinned: false,
+            channels: post.channels
+          },
+          explicitEnv
+        );
+        post.status = 'published';
+        post.publishedAt = new Date().toISOString();
+        published++;
+        results.push({ id: post.id, status: 'published', announcementId: ann.id });
+      } catch (err: any) {
+        post.status = 'failed';
+        post.error = err?.message || 'Publish error';
+        failed++;
+        results.push({ id: post.id, status: 'failed', error: post.error });
+      }
+    }
+    if (duePosts.length > 0) saveDatabase(db);
+    return { processed: duePosts.length, published, failed, results };
+  },
+
+  getCommunityApiKeys: (communityId: string) => {
+    const db = getDatabase();
+    return (db.communityApiKeys || [])
+      .filter(k => k.communityId === communityId)
+      .map(({ keyHash: _hash, ...safe }) => safe);
+  },
+
+  createCommunityApiKey: (input: {
+    communityId: string;
+    name: string;
+    createdBy: string;
+    scopes?: ('read' | 'write' | 'webhooks')[];
+  }): { apiKey: Omit<CommunityApiKey, 'keyHash'>; rawKey: string } => {
+    const db = getDatabase();
+    if (!db.communityApiKeys) db.communityApiKeys = [];
+    const rawKey = `cos_live_${crypto.randomBytes(24).toString('hex')}`;
+    const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+    const keyPrefix = rawKey.slice(0, 14);
+    const record: CommunityApiKey = {
+      id: `key_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      communityId: input.communityId,
+      name: input.name.trim(),
+      keyPrefix,
+      keyHash,
+      scopes: input.scopes && input.scopes.length > 0 ? input.scopes : ['read'],
+      createdBy: input.createdBy,
+      createdAt: new Date().toISOString()
+    };
+    db.communityApiKeys.unshift(record);
+    db.auditLogs.unshift({
+      id: `aud_key_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.createdBy,
+      action: 'api_key_created',
+      details: `Issued API key "${record.name}" (${keyPrefix}...)`,
+      timestamp: record.createdAt
+    });
+    saveDatabase(db);
+    const { keyHash: _hash, ...safe } = record;
+    return { apiKey: safe, rawKey };
+  },
+
+  revokeCommunityApiKey: (keyId: string) => {
+    const db = getDatabase();
+    const record = (db.communityApiKeys || []).find(k => k.id === keyId);
+    if (!record) return null;
+    record.revokedAt = new Date().toISOString();
+    db.auditLogs.unshift({
+      id: `aud_key_rev_${Date.now()}`,
+      communityId: record.communityId,
+      actorId: record.createdBy,
+      action: 'api_key_revoked',
+      details: `Revoked API key "${record.name}" (${record.keyPrefix}...)`,
+      timestamp: record.revokedAt
+    });
+    saveDatabase(db);
+    const { keyHash: _hash, ...safe } = record;
+    return safe;
+  },
+
+  verifyCommunityApiKey: (rawKey: string): CommunityApiKey | null => {
+    const trimmed = String(rawKey || '').trim();
+    if (!trimmed) return null;
+    const keyHash = crypto.createHash('sha256').update(trimmed).digest('hex');
+    const db = getDatabase();
+    const record = (db.communityApiKeys || []).find(k => k.keyHash === keyHash && !k.revokedAt);
+    if (!record) return null;
+    record.lastUsedAt = new Date().toISOString();
+    saveDatabase(db);
+    return record;
+  },
+
+  getOutboundWebhooks: (communityId: string) => {
+    const db = getDatabase();
+    return (db.outboundWebhooks || [])
+      .filter(w => w.communityId === communityId)
+      .map((w: any) => {
+        const { secretHash: _sh, secretEncrypted: _se, ...safe } = w;
+        return safe;
+      });
+  },
+
+  getWebhookDeliveries: (communityId: string) => {
+    const db = getDatabase();
+    return (db.webhookDeliveries || []).filter(d => d.communityId === communityId).slice(0, 50);
+  },
+
+  createOutboundWebhook: (
+    input: {
+      communityId: string;
+      name: string;
+      url: string;
+      events?: string[];
+      createdBy: string;
+    },
+    explicitEnv?: CloudflareEnv
+  ): { success: boolean; webhook?: any; signingSecret?: string; error?: string } => {
+    const urlCheck = validateOutboundWebhookUrl(input.url, explicitEnv);
+    if (!urlCheck.valid || !urlCheck.normalized) {
+      return { success: false, error: urlCheck.error || 'Invalid webhook URL' };
+    }
+    const db = getDatabase();
+    if (!db.outboundWebhooks) db.outboundWebhooks = [];
+    const signingSecret = `whsec_${crypto.randomBytes(24).toString('hex')}`;
+    const secretHash = crypto.createHash('sha256').update(signingSecret).digest('hex');
+    const webhook: OutboundWebhook & { secretEncrypted?: string } = {
+      id: `whk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      communityId: input.communityId,
+      name: input.name.trim(),
+      url: urlCheck.normalized,
+      secretHash,
+      secretEncrypted: encryptWebhookSecret(signingSecret, explicitEnv),
+      events: input.events && input.events.length > 0 ? input.events : ['*'],
+      active: true,
+      createdBy: input.createdBy,
+      createdAt: new Date().toISOString()
+    };
+    db.outboundWebhooks.unshift(webhook);
+    db.auditLogs.unshift({
+      id: `aud_whk_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.createdBy,
+      action: 'outbound_webhook_created',
+      details: `Registered signed webhook "${webhook.name}"`,
+      timestamp: webhook.createdAt
+    });
+    saveDatabase(db);
+    const { secretHash: _sh, secretEncrypted: _se, ...safe } = webhook;
+    return { success: true, webhook: safe, signingSecret };
+  },
+
+  deleteOutboundWebhook: (webhookId: string, explicitEnv?: CloudflareEnv) => {
+    const db = getDatabase();
+    const list = db.outboundWebhooks || [];
+    const idx = list.findIndex(w => w.id === webhookId);
+    if (idx === -1) return null;
+    const [removed] = list.splice(idx, 1);
+    db.outboundWebhooks = list;
+    if (isSupabaseConfigured(explicitEnv)) {
+      const p = deleteWebhookFromSupabase(webhookId, explicitEnv).catch(() => {});
+      const cfCtx = getCloudflareExecutionContext();
+      if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+    }
+    saveDatabase(db);
+    return removed;
+  },
+
+  attachOrUpdateTaskEvidence: (
+    taskId: string,
+    evidenceUrl: string,
+    description: string,
+    memberId: string
+  ): { task: PlanTask; contribution: Contribution; updated: boolean } | { error: string } | null => {
+    const db = getDatabase();
+    const task = db.tasks.find(t => t.id === taskId);
+    if (!task) return null;
+
+    if (task.status !== 'completed') {
+      const created = dbOperations.completeTaskWithEvidence(taskId, evidenceUrl, description, memberId);
+      if (!created) return null;
+      if ('error' in created && typeof created.error === 'string') {
+        return { error: created.error };
+      }
+      if ('task' in created && 'contribution' in created) {
+        return { task: created.task, contribution: created.contribution, updated: false };
+      }
+      return null;
+    }
+
+    const urlCheck = validateEvidenceUrl(evidenceUrl);
+    if (!urlCheck.valid || !urlCheck.normalized) {
+      return { error: urlCheck.error || 'Invalid evidence URL' };
+    }
+
+    const verifiedContrib = db.contributions.find(
+      c => c.relatedTaskId === taskId && c.reviewStatus === 'verified'
+    );
+    if (verifiedContrib) {
+      return { error: 'This task already has a verified contribution and cannot be modified.' };
+    }
+
+    const comm = db.communities.find(c => c.id === task.communityId);
+    const existingContrib = db.contributions.find(
+      c =>
+        c.relatedTaskId === taskId &&
+        (c.reviewStatus === 'pending' || c.reviewStatus === 'revision_requested') &&
+        (c.memberId === memberId || task.assigneeId === memberId || comm?.ownerId === memberId)
+    );
+    if (!existingContrib) {
+      return { error: 'Task is already completed with an existing deliverable.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    if (!existingContrib.evidence) existingContrib.evidence = [];
+    if (existingContrib.evidence.length > 0) {
+      existingContrib.evidence[0].url = urlCheck.normalized;
+      existingContrib.evidence[0].description = 'Updated verifiable deliverable proof URL';
+      existingContrib.evidence[0].submittedAt = nowIso;
+    } else {
+      existingContrib.evidence.push({
+        id: `evi_${Date.now()}`,
+        type: 'link',
+        url: urlCheck.normalized,
+        description: 'Updated verifiable deliverable proof URL',
+        submittedAt: nowIso
+      });
+    }
+    if (description && description.trim()) {
+      existingContrib.description = description.trim();
+    }
+    if (existingContrib.reviewStatus === 'revision_requested') {
+      existingContrib.reviewStatus = 'pending';
+    }
+
+    db.auditLogs.unshift({
+      id: `aud_evi_${Date.now()}`,
+      communityId: task.communityId,
+      actorId: memberId,
+      action: 'task_evidence_updated',
+      details: `Attached updated evidence URL on deliverable "${task.title}" (${existingContrib.id})`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return { task, contribution: existingContrib, updated: true };
+  },
+
+  migrateTelegramGroupChatId: (oldChatId: string, newChatId: string) => {
+    const db = getDatabase();
+    const oldStr = String(oldChatId).trim();
+    const newStr = String(newChatId).trim();
+    if (!oldStr || !newStr || oldStr === newStr) return { migrated: 0, communityIds: [] as string[] };
+    const nowIso = new Date().toISOString();
+    const communityIds: string[] = [];
+
+    db.communities.forEach(comm => {
+      let touched = false;
+      if (comm.telegramConfig?.groupId === oldStr) {
+        comm.telegramConfig.groupId = newStr;
+        comm.telegramConfig.lastChecked = nowIso;
+        touched = true;
+      }
+      if (comm.connectedTelegramGroups) {
+        comm.connectedTelegramGroups.forEach(g => {
+          if (g.groupId === oldStr) {
+            g.groupId = newStr;
+            touched = true;
+          }
+        });
+      }
+      if (touched) {
+        communityIds.push(comm.id);
+        db.auditLogs.unshift({
+          id: `aud_tgmig_${Date.now()}`,
+          communityId: comm.id,
+          actorId: comm.ownerId,
+          action: 'telegram_group_migrated',
+          details: `Auto-migrated Telegram group chat ID from ${oldStr} to supergroup ${newStr}`,
+          timestamp: nowIso
+        });
+      }
+    });
+
+    if (communityIds.length > 0) saveDatabase(db);
+    return { migrated: communityIds.length, communityIds };
+  },
+
+  updateCommitmentStatus: (
+    commitmentId: string,
+    actorId: string,
+    status: Commitment['status'],
+    note?: string
+  ) => {
+    const db = getDatabase();
+    const com = db.commitments.find(c => c.id === commitmentId);
+    if (!com) return null;
+    const nowIso = new Date().toISOString();
+    com.status = status;
+    com.history.push({
+      timestamp: nowIso,
+      note: (note && note.trim()) || `Commitment status updated to ${status}.`,
+      authorId: actorId
+    });
+    const notifyTarget = actorId === com.committedById ? com.expectingDeliveryId : com.committedById;
+    if (notifyTarget && notifyTarget !== actorId) {
+      db.notifications.unshift({
+        id: `ntf_coms_${Date.now()}`,
+        userId: notifyTarget,
+        communityId: com.communityId,
+        title: `Commitment Marked ${status.toUpperCase()}`,
+        message: `"${com.agreedWhat}" was updated to ${status}.`,
+        linkUrl: '/?tab=polls',
+        type: 'task',
+        read: false,
+        channelAttempts: { inApp: true, discord: false, telegram: false },
+        createdAt: nowIso
+      });
+    }
+    db.auditLogs.unshift({
+      id: `aud_com_${Date.now()}`,
+      communityId: com.communityId,
+      actorId,
+      action: 'commitment_status_updated',
+      details: `Updated commitment ${com.id} to ${status}`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return com;
+  },
+
+  createMutualAttestation: (input: {
+    communityId: string;
+    relatedObjective: string;
+    partyOneId: string;
+    partyOneStatement: string;
+    partyTwoId: string;
+    evidenceLinks?: string[];
+  }) => {
+    const db = getDatabase();
+    const nowIso = new Date().toISOString();
+    const newAtt: MutualAttestation = {
+      id: `att_${Date.now()}`,
+      communityId: input.communityId,
+      relatedObjective: input.relatedObjective.trim(),
+      partyOneId: input.partyOneId,
+      partyOneConfirmed: true,
+      partyOneStatement: input.partyOneStatement.trim(),
+      partyTwoId: input.partyTwoId,
+      partyTwoConfirmed: false,
+      partyTwoStatement: '',
+      evidenceLinks: (input.evidenceLinks || []).map(l => l.trim()).filter(Boolean),
+      status: 'pending',
+      createdAt: nowIso
+    };
+    db.attestations.unshift(newAtt);
+    if (input.partyTwoId && input.partyTwoId !== input.partyOneId) {
+      db.notifications.unshift({
+        id: `ntf_att_${Date.now()}`,
+        userId: input.partyTwoId,
+        communityId: input.communityId,
+        title: 'Mutual Attestation Signature Requested',
+        message: `Counter-sign attestation for "${newAtt.relatedObjective}".`,
+        linkUrl: '/?tab=trust',
+        type: 'review',
+        read: false,
+        channelAttempts: { inApp: true, discord: false, telegram: false },
+        createdAt: nowIso
+      });
+    }
+    db.auditLogs.unshift({
+      id: `aud_att_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.partyOneId,
+      action: 'mutual_attestation_created',
+      details: `Initiated mutual attestation "${newAtt.relatedObjective}" with ${input.partyTwoId}`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return newAtt;
+  },
+
+  confirmMutualAttestation: (
+    attestationId: string,
+    actorId: string,
+    statement?: string,
+    action: 'agree' | 'dispute' = 'agree'
+  ) => {
+    const db = getDatabase();
+    const att = db.attestations.find(a => a.id === attestationId);
+    if (!att) return null;
+    const nowIso = new Date().toISOString();
+    if (actorId === att.partyTwoId) {
+      att.partyTwoConfirmed = action === 'agree';
+      if (statement && statement.trim()) att.partyTwoStatement = statement.trim();
+    } else if (actorId === att.partyOneId) {
+      att.partyOneConfirmed = action === 'agree';
+      if (statement && statement.trim()) att.partyOneStatement = statement.trim();
+    } else {
+      // Community admin/owner co-sign
+      att.partyTwoConfirmed = action === 'agree';
+      if (statement && statement.trim()) att.resolutionNotes = statement.trim();
+    }
+    att.status = action === 'dispute' ? 'disputed' : att.partyOneConfirmed && att.partyTwoConfirmed ? 'agreed' : 'pending';
+    db.auditLogs.unshift({
+      id: `aud_attc_${Date.now()}`,
+      communityId: att.communityId,
+      actorId,
+      action: 'mutual_attestation_signed',
+      details: `Signed mutual attestation ${att.id} (${att.status})`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return att;
   }
 };
+
 
 

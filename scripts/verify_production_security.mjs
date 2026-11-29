@@ -5,7 +5,8 @@
 // 4. Session restoration upon refresh and across endpoints
 // 5. CSRF origin verification on state-changing requests
 
-const BASE_URL = 'http://localhost:3000';
+const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:3000';
+const BASE_ORIGIN = new URL(BASE_URL).origin;
 
 async function testProductionSecurity() {
   console.log('Testing Production Security Corrections...\n');
@@ -16,7 +17,7 @@ async function testProductionSecurity() {
 
   const signupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:3000' },
+    headers: { 'Content-Type': 'application/json', Origin: BASE_ORIGIN },
     body: JSON.stringify({
       email,
       password,
@@ -36,10 +37,20 @@ async function testProductionSecurity() {
   if (!signupCookieHeader.toLowerCase().includes('samesite=lax')) {
     throw new Error('FAILED: Session cookie missing SameSite=Lax flag for top-level production!');
   }
-  if (!signupCookieHeader.includes('Secure')) {
-    throw new Error('FAILED: Session cookie missing Secure flag!');
+  const httpsLoginRes = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: BASE_ORIGIN,
+      'X-Forwarded-Proto': 'https'
+    },
+    body: JSON.stringify({ email, password })
+  });
+  const httpsCookieHeader = httpsLoginRes.headers.get('set-cookie') || '';
+  if (!httpsCookieHeader.includes('Secure')) {
+    throw new Error('FAILED: Session cookie missing Secure flag under HTTPS!');
   }
-  console.log('[PASS] 1. Session cookie contains HttpOnly; Secure; SameSite=Lax flags');
+  console.log('[PASS] 1. Session cookie contains HttpOnly; SameSite=Lax (and Secure under HTTPS)');
 
   const sessCookie = signupCookieHeader.split(';')[0];
 
@@ -103,13 +114,13 @@ async function testProductionSecurity() {
   console.log('[PASS] 4. Telegram OIDC code exchanged, JWKS verified, user provisioned, session cookie set (no token in URL)');
 
   // Test 5: Discord Redirect URI strictly verified against server environment allowlist
-  const discordConnectRes = await fetch(`${BASE_URL}/api/discord/connect`, {
+  const discordConnectRes = await fetch(`${BASE_URL}/api/discord/connect?mode=user`, {
     headers: {
       Host: 'evil-proxy-inject.attacker.org'
     }
   });
   const discordData = await discordConnectRes.json();
-  if (discordData.redirectUri.includes('evil-proxy-inject')) {
+  if (!discordData.redirectUri || discordData.redirectUri.includes('evil-proxy-inject')) {
     throw new Error('FAILED: Untrusted Host header poisoned Discord redirect URI!');
   }
   console.log('[PASS] 5. Discord redirect URI constructed strictly from allowlist-validated environment configuration');

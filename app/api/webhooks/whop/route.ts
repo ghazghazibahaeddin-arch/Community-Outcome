@@ -5,36 +5,37 @@ import { getRuntimeEnv } from '@/lib/env';
 
 /**
  * POST /api/webhooks/whop
- * Handles verified webhook events from Whop:
- * - membership.went_valid / payment.succeeded / subscription.created -> Upgrade to Community Pro
- * - membership.went_invalid / subscription.canceled -> Graceful downgrade to Free
- * - payment.failed -> past_due
- * Strictly idempotent, rejects forged payloads, never trusts client frontend assertions.
+ * Handles verified webhook events from Whop (Standard Webhooks HMAC-SHA256):
+ * - Hydrates DB before verifyWhopWebhook so pendingCheckout tenant correlation works reliably.
+ * - Strictly idempotent, enforces plan/action allowlist, never falls back to arbitrary tenants.
  */
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
     const rawBody = await req.text();
-    const verification = verifyWhopWebhook(rawBody, req.headers, env);
+    await ensureDatabaseHydrated(env);
 
+    const verification = verifyWhopWebhook(rawBody, req.headers, env);
     if (!verification.valid) {
-      console.warn('[Whop Webhook] Signature verification failed:', verification.error);
+      console.warn('[Whop Webhook] Verification failed:', verification.error);
       return NextResponse.json(
         { success: false, error: verification.error || 'Invalid Whop webhook signature' },
-        { status: 401 }
+        { status: verification.statusCode || 401 }
       );
     }
 
-    await ensureDatabaseHydrated(env);
     const processResult = processVerifiedPaymentEvent(verification);
     if (!processResult.success) {
-      return NextResponse.json({ success: false, error: processResult.message }, { status: 400 });
+      return NextResponse.json({ success: false, error: processResult.message }, { status: 422 });
     }
     await persistDatabaseNow(env);
 
     return NextResponse.json({
       success: true,
       message: processResult.message,
+      communityId: verification.communityId,
+      tier: verification.tier,
+      status: verification.status,
       duplicate: processResult.duplicate ?? false
     });
   } catch (err: unknown) {

@@ -54,7 +54,9 @@ import {
   Unlink,
   Crown,
   Terminal,
-  Search
+  Search,
+  CalendarClock,
+  Clock
 } from 'lucide-react';
 
 interface MemberWorkspaceProps {
@@ -146,6 +148,17 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const [optimisticRsvps, setOptimisticRsvps] = useState<Record<string, boolean>>({});
   const [optimisticChecklist, setOptimisticChecklist] = useState<Record<string, boolean>>({});
   const [feedSearch, setFeedSearch] = useState<string>('');
+  const [scopeFilter, setScopeFilter] = useState<'current' | 'all'>('all');
+
+  // New Member Commitment state
+  const [isCreatingCommitment, setIsCreatingCommitment] = useState<boolean>(false);
+  const [newCommitmentText, setNewCommitmentText] = useState<string>('');
+  const [newCommitmentCounterparty, setNewCommitmentCounterparty] = useState<string>(
+    users.find((u) => u.id !== currentUser.id)?.id || currentUser.id
+  );
+  const [newCommitmentDeadline, setNewCommitmentDeadline] = useState<string>(() =>
+    new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+  );
 
   // Inbox filter
   const [inboxFilter, setInboxFilter] = useState<'all' | 'unread'>('all');
@@ -216,8 +229,11 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
   // Derived collections
   const activeSearch = feedSearch.trim().toLowerCase();
+  const inScopeComm = (commId?: string) =>
+    scopeFilter === 'all' || !currentCommunityId || !commId || commId === currentCommunityId;
   const userSkillNames = currentUser.passport.skills.map((s) => s.name.toLowerCase());
   const opportunityFeed = requests.filter((r) => {
+    if (!inScopeComm(r.communityId)) return false;
     if (r.creatorId === currentUser.id) return false;
     if (r.status !== 'open' && r.status !== 'receiving_offers') return false;
     const hasSkillMatch = r.skillsRequired.some((sk) =>
@@ -234,6 +250,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   });
 
   const openBounties = tasks.filter((t) => {
+    if (!inScopeComm(t.communityId)) return false;
     if (t.assigneeId || t.status !== 'todo') return false;
     if (!activeSearch) return true;
     return (
@@ -243,11 +260,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   });
   const myOffers = offers.filter((o) => o.memberId === currentUser.id);
   const myTasks = tasks.filter((t) => {
+    if (!inScopeComm(t.communityId)) return false;
     if (t.assigneeId !== currentUser.id) return false;
     if (!activeSearch) return true;
     return t.title.toLowerCase().includes(activeSearch) || t.description.toLowerCase().includes(activeSearch);
   });
-  const myCommitments = commitments.filter((c) => c.committedById === currentUser.id);
+  const myCommitments = commitments.filter(
+    (c) =>
+      inScopeComm(c.communityId) &&
+      (c.committedById === currentUser.id || c.expectingDeliveryId === currentUser.id)
+  );
   const incomingHandoffs = handoffs.filter((h) => h.nextOwnerId === currentUser.id && !h.accepted);
   const myNotifications = notifications
     .filter((n) => n.userId === currentUser.id)
@@ -654,6 +676,57 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     }
   };
 
+  const handleCreateMemberCommitment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCommitmentText.trim() || isSubmitting) return;
+    setActionFeedback(null);
+    setIsSubmitting(true);
+    try {
+      await callApiAction('create_commitment', {
+        communityId: currentCommunityId || communities[0]?.id || 'comm_devforge',
+        agreedWhat: newCommitmentText.trim(),
+        committedById: currentUser.id,
+        expectingDeliveryId: newCommitmentCounterparty || currentUser.id,
+        deadline: new Date(newCommitmentDeadline).toISOString()
+      });
+      setIsCreatingCommitment(false);
+      setNewCommitmentText('');
+      setActionFeedback({
+        type: 'success',
+        text: isRtl ? 'تم توثيق التزامك الجديد في PromiseGraph!' : 'Commitment logged cleanly in PromiseGraph!'
+      });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to record commitment.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleUpdateMemberCommitment = async (commitmentId: string, status: 'fulfilled' | 'disputed') => {
+    setActionFeedback(null);
+    setIsSubmitting(true);
+    try {
+      await callApiAction('update_commitment_status', { commitmentId, status });
+      setActionFeedback({
+        type: 'success',
+        text:
+          status === 'fulfilled'
+            ? isRtl
+              ? 'تم تأكيد الوفاء بالالتزام.'
+              : 'Commitment marked fulfilled.'
+            : isRtl
+            ? 'تم تسجيل الاعتراض على الالتزام.'
+            : 'Commitment marked as disputed.'
+      });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to update commitment.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const myRevisionRequests = contributions.filter(
     (c) => c.memberId === currentUser.id && c.reviewStatus === 'revision_requested'
   );
@@ -728,7 +801,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             </span>
           ) : (
             <a
-              href="/api/discord/connect?mode=user&redirect=true"
+              href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
               target="_top"
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/50 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-2.5 py-1 text-xs font-semibold text-[#9aa8ff] transition-colors whitespace-nowrap"
             >
@@ -744,7 +817,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             </span>
           ) : (
             <a
-              href="/api/auth/telegram/authorize?redirect=true"
+              href={`/api/auth/telegram/authorize?redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
               target="_top"
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2.5 py-1 text-xs font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
             >
@@ -840,6 +913,51 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Quick-Launch Bar for Polls, Experts & Scope Filter */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => onSelectTab('polls')}
+          className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 hover:bg-indigo-950/35 p-3.5 text-start flex items-center justify-between gap-3 transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+              <Vote className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white">
+                {isRtl ? 'استطلاعات Poll2Plan وخطط التنفيذ' : 'Poll2Plan Decisions & Votes'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {isRtl ? `${polls.length} استطلاعات نشطة · صوّت وتابع القرارات` : `${polls.length} community polls · Vote & inspect plans`}
+              </div>
+            </div>
+          </div>
+          <ExternalLink className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectTab('experts')}
+          className="rounded-xl border border-sky-500/30 bg-sky-950/20 hover:bg-sky-950/35 p-3.5 text-start flex items-center justify-between gap-3 transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-sky-600/20 border border-sky-500/30 flex items-center justify-center text-sky-300 shrink-0">
+              <CalendarClock className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white">
+                {isRtl ? 'الخبراء وحجز الساعات المكتبية' : 'Experts Directory & Office Hours'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {isRtl ? 'احجز جلسات إرشاد 1:1 أو اعرض ساعاتك كخبير' : 'Book 1:1 advisory slots or publish mentor hours'}
+              </div>
+            </div>
+          </div>
+          <ExternalLink className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+        </button>
+      </div>
+
       {/* SUBTAB 1: COMMUNITY INBOX & PINNED ANNOUNCEMENTS */}
       {activeSubTab === 'inbox' && (
         <div className="space-y-6">
@@ -848,7 +966,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-300 uppercase tracking-wider">
                 <Megaphone className="h-3.5 w-3.5" />
-                <span>Community Announcements</span>
+                <span>{isRtl ? 'إعلانات المجتمع' : 'Community Announcements'}</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {announcements.slice(0, 4).map((ann) => (
@@ -961,7 +1079,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       {/* SUBTAB 2: OPPORTUNITY FEED, CLAIMABLE BOUNTIES & INLINE QUICK OFFER */}
       {activeSubTab === 'feed' && (
         <div className="space-y-6">
-          {/* Quick Search Filter Bar */}
+          {/* Quick Search + Community Scope Filter Bar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
             <div className="relative flex-1">
               <Search className="h-3.5 w-3.5 text-slate-400 absolute start-3 top-2.5" />
@@ -973,15 +1091,26 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 ps-9 pe-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
               />
             </div>
-            {feedSearch && (
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setFeedSearch('')}
-                className="text-xs text-slate-400 hover:text-white px-2"
+                onClick={() => setScopeFilter((prev) => (prev === 'all' ? 'current' : 'all'))}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:border-indigo-500"
               >
-                {isRtl ? 'مسح البحث' : 'Clear'}
+                {scopeFilter === 'all'
+                  ? isRtl ? 'النطاق: جميع مجتمعاتي' : 'Scope: All My Communities'
+                  : isRtl ? 'النطاق: المجتمع الحالي فقط' : 'Scope: Current Community Only'}
               </button>
-            )}
+              {feedSearch && (
+                <button
+                  type="button"
+                  onClick={() => setFeedSearch('')}
+                  className="text-xs text-slate-400 hover:text-white px-2"
+                >
+                  {isRtl ? 'مسح البحث' : 'Clear'}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Claimable Open Bounties */}
@@ -1668,29 +1797,149 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       {/* SUBTAB 4: MY COMMITMENTS (PromiseGraph) */}
       {activeSubTab === 'commitments' && (
         <div className="space-y-4">
-          <p className="text-xs text-slate-400">
-            PromiseGraph isolates explicit member promises with delivery dates and audit histories from casual conversation.
-          </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-slate-400">
+              {isRtl
+                ? 'يفصل PromiseGraph الوعود والالتزامات الصريحة بمواعيد تسليم وسجل تدقيق عن النقاشات العابرة.'
+                : 'PromiseGraph isolates explicit member promises with delivery dates and audit histories from casual conversation.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setIsCreatingCommitment((v) => !v)}
+              className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shrink-0 self-start sm:self-auto"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'تسجيل التزام جديد' : 'Record New Commitment'}</span>
+            </button>
+          </div>
+
+          {isCreatingCommitment && (
+            <form onSubmit={handleCreateMemberCommitment} className="rounded-xl border border-indigo-500/40 bg-slate-900/70 p-4 space-y-3">
+              <h4 className="text-xs font-bold text-white">
+                {isRtl ? 'توثيق وعد / التزام تسليم رسمي' : 'Log Formal Delivery Commitment'}
+              </h4>
+              <div>
+                <label className="text-[11px] text-slate-300 block mb-1">
+                  {isRtl ? 'تفاصيل المخرج المتفق عليه' : 'Agreed Deliverable / Promise'} <span className="text-rose-400">*</span>
+                </label>
+                <textarea
+                  required
+                  rows={2}
+                  value={newCommitmentText}
+                  onChange={(e) => setNewCommitmentText(e.target.value)}
+                  placeholder={isRtl ? 'اكتب الالتزام المحدد والنتيجة المتوقعة...' : 'State what you commit to deliver...'}
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-xs text-white"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isRtl ? 'الطرف المنتظر للتسليم' : 'Expecting Delivery'}
+                  </label>
+                  <select
+                    value={newCommitmentCounterparty}
+                    onChange={(e) => setNewCommitmentCounterparty(e.target.value)}
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isRtl ? 'الموعد النهائي' : 'Deadline'}
+                  </label>
+                  <input
+                    type="date"
+                    value={newCommitmentDeadline}
+                    onChange={(e) => setNewCommitmentDeadline(e.target.value)}
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingCommitment(false)}
+                  className="px-3 py-1 text-xs text-slate-400 hover:text-white"
+                >
+                  {isRtl ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-md bg-indigo-600 px-3.5 py-1 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {isSubmitting ? '...' : (isRtl ? 'حفظ الالتزام' : 'Save Commitment')}
+                </button>
+              </div>
+            </form>
+          )}
 
           {myCommitments.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/20 p-8 text-center text-xs text-slate-400">
-              No active commitments logged for your account.
+              {isRtl ? 'لا توجد التزامات مسجلة لحسابك حالياً.' : 'No active commitments logged for your account.'}
             </div>
           ) : (
             <div className="space-y-3">
-              {myCommitments.map((com) => (
-                <div key={com.id} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-white">Promised to Deliver:</span>
-                    <span className="font-mono text-emerald-400 capitalize">{com.status}</span>
+              {myCommitments.map((com) => {
+                const counterpartyName = users.find((u) => u.id === com.expectingDeliveryId)?.name || com.expectingDeliveryId;
+                const promisorName = users.find((u) => u.id === com.committedById)?.name || com.committedById;
+                return (
+                  <div key={com.id} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-white">
+                        {com.committedById === currentUser.id
+                          ? isRtl ? `التزامك تجاه ${counterpartyName}` : `You committed to ${counterpartyName}`
+                          : isRtl ? `التزام من ${promisorName} تجاهك` : `${promisorName} committed to you`}
+                      </span>
+                      <span
+                        className={`font-mono capitalize px-2 py-0.5 rounded text-[11px] ${
+                          com.status === 'fulfilled'
+                            ? 'bg-emerald-950 text-emerald-300'
+                            : com.status === 'active'
+                            ? 'bg-indigo-950 text-indigo-300'
+                            : 'bg-rose-950 text-rose-300'
+                        }`}
+                      >
+                        {com.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-300">{com.agreedWhat}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-2 border-t border-slate-800/80">
+                      <span className="flex items-center gap-1">
+                        <Clock className="h-3 w-3" />
+                        <span>
+                          {isRtl ? 'الموعد النهائي:' : 'Deadline:'} {new Date(com.deadline).toLocaleDateString()}
+                        </span>
+                      </span>
+                      {com.status === 'active' && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleUpdateMemberCommitment(com.id, 'fulfilled')}
+                            className="rounded border border-emerald-600/40 bg-emerald-950/40 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-900/50"
+                          >
+                            {isRtl ? 'تم التنفيذ' : 'Mark Fulfilled'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleUpdateMemberCommitment(com.id, 'disputed')}
+                            className="rounded border border-rose-600/40 bg-rose-950/40 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-900/50"
+                          >
+                            {isRtl ? 'نزاع' : 'Dispute'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-300">{com.agreedWhat}</p>
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-800/80">
-                    <span>Deadline: {new Date(com.deadline).toLocaleDateString()}</span>
-                    <span>Expecting: {com.expectingDeliveryId}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2017,7 +2266,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <a
-                      href="/api/discord/connect?mode=user&redirect=true"
+                      href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member&subtab=identity')}`}
                       target="_top"
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-3 py-1.5 text-xs font-semibold text-[#9aa8ff] transition-all"
                     >
@@ -2064,7 +2313,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       : 'Link your Discord account to claim bounties, verify contributions, and run slash commands.'}
                   </p>
                   <a
-                    href="/api/discord/connect?mode=user&redirect=true"
+                    href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member&subtab=identity')}`}
                     target="_top"
                     className="inline-flex items-center gap-2 rounded-lg bg-[#5865F2] hover:bg-[#4956e0] px-4 py-2 text-xs font-bold text-white transition-all shadow"
                   >
@@ -2172,7 +2421,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <a
-                      href="/api/auth/telegram/authorize?redirect=true"
+                      href={`/api/auth/telegram/authorize?redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member&subtab=identity')}`}
                       target="_top"
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/40 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-3 py-1.5 text-xs font-semibold text-[#5dc5f7] transition-all"
                     >
@@ -2220,7 +2469,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <a
-                      href="/api/auth/telegram/authorize?redirect=true"
+                      href={`/api/auth/telegram/authorize?redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member&subtab=identity')}`}
                       target="_top"
                       className="inline-flex items-center gap-2 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] px-4 py-2 text-xs font-bold text-white transition-all shadow"
                     >

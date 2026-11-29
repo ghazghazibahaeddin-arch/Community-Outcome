@@ -17,6 +17,7 @@ export const ALLOWED_APP_ORIGINS: readonly string[] = Object.freeze([
  * Primary canonical application URL.
  */
 export const DEFAULT_PRODUCTION_APP_URL = 'https://community-outcome.ghazghazibahaeddin.workers.dev';
+export const DISCORD_OAUTH_COOKIE_NAME = 'community_os_dc_oauth_state';
 
 /**
  * Validates a given URL string against the ALLOWED_APP_ORIGINS allowlist or valid Cloudflare workers domain.
@@ -117,7 +118,14 @@ export function verifyCsrfProtection(req: NextRequest, explicitEnv?: CloudflareE
   const env = getRuntimeEnv(explicitEnv);
   const originHeader = req.headers.get('origin');
   const refererHeader = req.headers.get('referer');
-  const checkOrigin = originHeader || (refererHeader ? new URL(refererHeader).origin : null);
+  let checkOrigin: string | null = originHeader;
+  if (!checkOrigin && refererHeader) {
+    try {
+      checkOrigin = new URL(refererHeader).origin;
+    } catch {
+      return { valid: false, reason: 'Malformed Referer header on state-changing request' };
+    }
+  }
 
   if (!checkOrigin) {
     // If neither Origin nor Referer provided, allow only if internal or dev, but enforce in production

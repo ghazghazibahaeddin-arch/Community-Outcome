@@ -23,6 +23,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
   onRefresh
 }) => {
   const t = translations[lang];
+  const isAr = lang === 'ar';
 
   const [activeSubTab, setActiveSubTab] = useState<'articles' | 'sourceCards'>('articles');
   const [isPublishing, setIsPublishing] = useState(false);
@@ -118,7 +119,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
       {feedback && (
         <div
           className={`rounded-xl border p-3 text-xs flex items-center justify-between gap-2 ${
@@ -134,7 +135,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-4 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setActiveSubTab('articles')}
@@ -142,7 +143,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
               activeSubTab === 'articles' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Knowledge Articles ({knowledge.length})
+            {isAr ? `مقالات المعرفة (${knowledge.length})` : `Knowledge Articles (${knowledge.length})`}
           </button>
           <button
             type="button"
@@ -151,7 +152,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
               activeSubTab === 'sourceCards' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Trusted Source Cards (Link-16) ({sourceCards.length})
+            {isAr ? `بطاقات المصادر الموثوقة (Link-16) (${sourceCards.length})` : `Trusted Source Cards (Link-16) (${sourceCards.length})`}
           </button>
         </div>
 
@@ -162,7 +163,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
             className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Publish Knowledge Item</span>
+            <span>{isAr ? 'نشر مرجع معرفي' : 'Publish Knowledge Item'}</span>
           </button>
         )}
       </div>
@@ -171,26 +172,34 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
       {activeSubTab === 'articles' && (
         <div className="space-y-4">
           <p className="text-xs text-slate-400">
-            SourceTrail connects important decisions and knowledge directly to verifiable primary documents, with scheduled review intervals (MOD-4).
+            {isAr
+              ? 'يربط نظام SourceTrail القرارات والمعرفة المهمة مباشرة بمصادرها الأولية الموثوقة مع مواعيد مراجعة دورية.'
+              : 'SourceTrail connects important decisions and knowledge directly to verifiable primary documents, with scheduled review intervals (MOD-4).'}
           </p>
 
           {isPublishing && (
             <form onSubmit={handlePublish} className="rounded-xl border border-slate-700 bg-slate-800/60 p-5 space-y-4">
-              <h4 className="text-xs font-bold text-white">Publish Sourced Knowledge</h4>
+              <h4 className="text-xs font-bold text-white">
+                {isAr ? 'نشر مرجع معرفي موثق بالمصادر' : 'Publish Sourced Knowledge'}
+              </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Title</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isAr ? 'العنوان' : 'Title'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="e.g. Tenant Isolation & DB Consistency Standards"
+                    placeholder={isAr ? 'مثال: معايير عزل البيانات واستقرار القواعد' : 'e.g. Tenant Isolation & DB Consistency Standards'}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Category</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {t.common.category}
+                  </label>
                   <input
                     type="text"
                     value={newCategory}
@@ -200,29 +209,35 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
                 </div>
               </div>
               <div>
-                <label className="text-[11px] text-slate-300 block mb-1">Content / Documented Guidance</label>
+                <label className="text-[11px] text-slate-300 block mb-1">
+                  {isAr ? 'المحتوى والإرشادات الموثقة' : 'Content / Documented Guidance'}
+                </label>
                 <textarea
                   required
                   rows={4}
                   value={newContent}
                   onChange={(e) => setNewContent(e.target.value)}
-                  placeholder="Provide precise, verifiable guidelines..."
+                  placeholder={isAr ? 'اكتب إرشادات دقيقة وقابلة للتحقق...' : 'Provide precise, verifiable guidelines...'}
                   className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Primary Source Title</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isAr ? 'عنوان المصدر الأساسي' : 'Primary Source Title'}
+                  </label>
                   <input
                     type="text"
                     value={newSourceTitle}
                     onChange={(e) => setNewSourceTitle(e.target.value)}
-                    placeholder="e.g. OWASP Tenant Isolation Guideline"
+                    placeholder={isAr ? 'مثال: دليل العزل الأمني' : 'e.g. OWASP Tenant Isolation Guideline'}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Source URL</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {isAr ? 'رابط المصدر' : 'Source URL'}
+                  </label>
                   <input
                     type="url"
                     value={newSourceUrl}
@@ -238,14 +253,16 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
                   onClick={() => setIsPublishing(false)}
                   className="px-3 py-1.5 text-xs text-slate-400 hover:text-white"
                 >
-                  Cancel
+                  {t.common.cancel}
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
                   className="rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                 >
-                  {isSubmitting ? 'Publishing...' : 'Publish Article'}
+                  {isSubmitting
+                    ? isAr ? 'جارٍ النشر...' : 'Publishing...'
+                    : isAr ? 'نشر المقال' : 'Publish Article'}
                 </button>
               </div>
             </form>
@@ -256,16 +273,18 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
             <form onSubmit={handleSupersede} className="rounded-xl border border-indigo-600/60 bg-indigo-950/20 p-5 space-y-3">
               <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
                 <History className="h-3.5 w-3.5 text-indigo-400" />
-                <span>Supersede Knowledge with New Version</span>
+                <span>{isAr ? 'تحديث المعرفة بإصدار جديد' : 'Supersede Knowledge with New Version'}</span>
               </h4>
               <div>
-                <label className="text-[11px] text-slate-300 block mb-1">Updated Content / Policies</label>
+                <label className="text-[11px] text-slate-300 block mb-1">
+                  {isAr ? 'المحتوى / السياسات المحدثة' : 'Updated Content / Policies'}
+                </label>
                 <textarea
                   required
                   rows={3}
                   value={supersededContent}
                   onChange={(e) => setSupersededContent(e.target.value)}
-                  placeholder="Explain new rules, marking previous version superseded..."
+                  placeholder={isAr ? 'اشرح التحديثات الجديدة ليصبح الإصدار السابق مؤرشفاً...' : 'Explain new rules, marking previous version superseded...'}
                   className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white"
                 />
               </div>
@@ -275,14 +294,16 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
                   onClick={() => setSupersedingArticleId(null)}
                   className="px-3 py-1.5 text-xs text-slate-400 hover:text-white"
                 >
-                  Cancel
+                  {t.common.cancel}
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
                   className="rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                 >
-                  {isSubmitting ? 'Publishing...' : 'Publish New Version'}
+                  {isSubmitting
+                    ? isAr ? 'جارٍ النشر...' : 'Publishing...'
+                    : isAr ? 'نشر الإصدار الجديد' : 'Publish New Version'}
                 </button>
               </div>
             </form>
@@ -308,17 +329,20 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
                       <span>·</span>
                       <span className="font-mono">v{k.version}</span>
                       <span>·</span>
-                      <span>Last Reviewed: {new Date(k.lastReviewedDate).toLocaleDateString()}</span>
+                      <span>
+                        {isAr ? 'آخر مراجعة:' : 'Last Reviewed:'}{' '}
+                        {new Date(k.lastReviewedDate).toLocaleDateString()}
+                      </span>
                     </div>
                   </div>
                   <span
-                    className={`text-[11px] font-mono capitalize px-2 py-0.5 rounded ${
+                    className={`text-[11px] font-mono px-2 py-0.5 rounded ${
                       k.status === 'current'
                         ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/40'
                         : 'bg-slate-800 text-slate-400'
                     }`}
                   >
-                    {k.status}
+                    {k.status === 'current' ? (isAr ? 'معتمد حالياً' : 'current') : (isAr ? 'مؤرشف (محدّث)' : 'superseded')}
                   </span>
                 </div>
 
@@ -355,7 +379,7 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
                       }}
                       className="text-xs font-semibold text-slate-400 hover:text-white"
                     >
-                      Supersede with Revision
+                      {isAr ? 'تحديث بإصدار جديد' : 'Supersede with Revision'}
                     </button>
                   </div>
                 )}
@@ -369,38 +393,44 @@ export const KnowledgeSection: React.FC<KnowledgeSectionProps> = ({
       {activeSubTab === 'sourceCards' && (
         <div className="space-y-4">
           <p className="text-xs text-slate-400">
-            A Trusted Source Card (Link-16) is independently shareable, attaching factual answers to their exact peer-reviewed primary sources and uncertainty boundaries.
+            {isAr
+              ? 'بطاقة المصدر الموثوق (Link-16) قابلة للمشاركة بشكل مستقل، وتربط المعلومات الدقيقة بمصادرها الأولية وحدود عدم اليقين.'
+              : 'A Trusted Source Card (Link-16) is independently shareable, attaching factual answers to their exact peer-reviewed primary sources and uncertainty boundaries.'}
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {sourceCards.map((card) => (
               <div key={card.id} className="rounded-xl border border-indigo-600/30 bg-slate-900/60 p-5 space-y-3">
                 <div className="flex items-center justify-between text-xs font-mono">
-                  <span className="text-indigo-400 font-semibold">Link-16 Source Card</span>
-                  <span className="text-emerald-400">Verified Citation</span>
+                  <span className="text-indigo-400 font-semibold">
+                    {isAr ? 'بطاقة مصدر Link-16' : 'Link-16 Source Card'}
+                  </span>
+                  <span className="text-emerald-400">
+                    {isAr ? 'استشهاد موثق' : 'Verified Citation'}
+                  </span>
                 </div>
                 <h4 className="text-sm font-bold text-white">
                   &quot;{card.factualClaim}&quot;
                 </h4>
                 <div className="text-xs text-slate-400 space-y-1">
                   <div>
-                    <span className="text-slate-500">Source:</span>{' '}
+                    <span className="text-slate-500">{isAr ? 'المصدر:' : 'Source:'}</span>{' '}
                     <a href={card.primarySource} target="_blank" rel="noopener noreferrer" className="text-indigo-400 underline underline-offset-2">
                       {card.primarySource}
                     </a>
                   </div>
                   <div>
-                    <span className="text-slate-500">Context:</span> {card.sourceContext}
+                    <span className="text-slate-500">{isAr ? 'السياق:' : 'Context:'}</span> {card.sourceContext}
                   </div>
                   {card.uncertaintyNotes && (
                     <div>
-                      <span className="text-slate-500">Known Bounds:</span> {card.uncertaintyNotes}
+                      <span className="text-slate-500">{isAr ? 'حدود الدقة:' : 'Known Bounds:'}</span> {card.uncertaintyNotes}
                     </div>
                   )}
                 </div>
                 <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-500 font-mono">
-                  <span>Auditor: {card.reviewerId}</span>
-                  <span>Reviewed: {card.reviewedDate}</span>
+                  <span>{isAr ? 'المدقق:' : 'Auditor:'} {card.reviewerId}</span>
+                  <span>{isAr ? 'تمت المراجعة:' : 'Reviewed:'} {card.reviewedDate}</span>
                 </div>
               </div>
             ))}

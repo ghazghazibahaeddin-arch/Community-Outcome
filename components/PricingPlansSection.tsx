@@ -109,6 +109,20 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     }
   };
 
+  const handleStartProCheckout = () => {
+    try {
+      fetch('/api/billing/subscription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        keepalive: true,
+        body: JSON.stringify({ communityId: community.id })
+      }).catch(() => {});
+    } catch {
+      // Non-blocking checkout session tracking
+    }
+  };
+
   return (
     <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Header Banner */}
@@ -489,6 +503,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   <div className="space-y-2">
                     <a
                       href={checkoutUrl}
+                      onClick={handleStartProCheckout}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center"
@@ -545,7 +560,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               </p>
               <div className="pt-2">
                 <a
-                  href="/outcome/out_sec_audit"
+                  href="/outcome/out_01"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 font-mono"

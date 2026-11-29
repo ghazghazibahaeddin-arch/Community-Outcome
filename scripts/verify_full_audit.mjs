@@ -445,6 +445,42 @@ async function runAuditSuite() {
     'Phase 3: Ordinary member blocked (403) from audit export, Telegram challenge, and Discord publish-menu'
   );
 
+  const freeAuditExport = await jsonPost(
+    '/api/data',
+    { action: 'export_audit_logs', payload: { communityId: 'comm_devforge', format: 'csv' } },
+    sarahCookie
+  );
+  check(
+    freeAuditExport.res.status === 403 && Boolean(freeAuditExport.data?.upgradeUrl),
+    'Phase 3: Free tier blocks audit export with HTTP 403 and Pro upgradeUrl'
+  );
+
+  // Upgrade to Pro via signed/dev Whop webhook, verify export_audit_logs 200, then restore Free
+  const cryptoMod = await import('crypto');
+  const signWhop = (evtId, rawBody) => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const h = { 'webhook-id': evtId, 'webhook-timestamp': ts };
+    const sec = process.env.WHOP_WEBHOOK_SECRET;
+    if (sec) {
+      const k = sec.startsWith('whsec_') || sec.startsWith('ws_')
+        ? Buffer.from(sec.replace(/^(whsec_|ws_)/, ''), 'base64')
+        : Buffer.from(sec, 'utf8');
+      h['webhook-signature'] = `v1,${cryptoMod.createHmac('sha256', k).update(`${evtId}.${ts}.${rawBody}`, 'utf8').digest('base64')}`;
+    }
+    return h;
+  };
+  const upId = `whop_audit_up_${Date.now()}`;
+  const upBody = JSON.stringify({
+    action: 'membership.went_valid',
+    id: upId,
+    data: { id: upId, plan_id: 'plan_EnLTk9EEABS5m', custom_metadata: { community_id: 'comm_devforge' } }
+  });
+  await fetch(`${BASE_URL}/api/webhooks/whop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...signWhop(upId, upBody) },
+    body: upBody
+  });
+
   const ownerAuditExport = await jsonPost(
     '/api/data',
     { action: 'export_audit_logs', payload: { communityId: 'comm_devforge', format: 'csv' } },
@@ -454,8 +490,20 @@ async function runAuditSuite() {
     ownerAuditExport.res.status === 200 &&
       typeof ownerAuditExport.data?.result?.csv === 'string' &&
       ownerAuditExport.data.result.csv.includes('id,communityId,actorId,action'),
-    'Phase 3: Owner audit export returns valid CSV and logs'
+    'Phase 3: Pro owner audit export returns valid CSV and logs'
   );
+
+  const downId = `whop_audit_down_${Date.now()}`;
+  const downBody = JSON.stringify({
+    action: 'membership.went_invalid',
+    id: downId,
+    data: { id: downId, plan_id: 'plan_EnLTk9EEABS5m', custom_metadata: { community_id: 'comm_devforge' } }
+  });
+  await fetch(`${BASE_URL}/api/webhooks/whop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...signWhop(downId, downBody) },
+    body: downBody
+  });
 
   // Invite code maxUses=1 and revocation enforcement
   const invRes = await jsonPost(

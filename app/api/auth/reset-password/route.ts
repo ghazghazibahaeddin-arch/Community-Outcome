@@ -3,6 +3,7 @@ import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { getRuntimeEnv } from '@/lib/env';
 import { resetPassword } from '@/lib/services/auth';
 import { checkRateLimit, getClientIp } from '@/lib/services/rateLimit';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
@@ -16,8 +17,11 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    const body = (await req.json()) as { token?: string; newPassword?: string };
-    const { token, newPassword } = body;
+    const parsedBody = await safeParseJsonBody<{ token?: string; newPassword?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { token, newPassword } = parsedBody.data;
 
     if (!token || !newPassword) {
       return NextResponse.json(

@@ -1,0 +1,24 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  clearSessionCookie,
+  destroyAllUserSessions,
+  getAuthenticatedUserFromRequest
+} from '@/lib/services/auth';
+import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
+import { getRuntimeEnv } from '@/lib/env';
+
+export async function POST(req: NextRequest, _context?: any) {
+  const env = getRuntimeEnv(_context?.env || _context);
+  await ensureDatabaseHydrated(env);
+  const authUser = await getAuthenticatedUserFromRequest(req);
+  if (!authUser) {
+    return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+  }
+
+  destroyAllUserSessions(authUser.id, env);
+  await persistDatabaseNow(env);
+
+  const res = NextResponse.json({ success: true, message: 'All active sessions invalidated.' });
+  clearSessionCookie(res, { req });
+  return res;
+}

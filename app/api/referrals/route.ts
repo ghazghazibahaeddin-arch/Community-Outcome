@@ -4,6 +4,7 @@ import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import { getRuntimeEnv } from '@/lib/env';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 /**
  * GET /api/referrals?code=ref_xxx
@@ -59,7 +60,11 @@ export async function POST(req: NextRequest, _context?: any) {
   try {
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req);
-    const body = (await req.json()) as { communityId?: string; targetType?: 'passport' | 'community' | 'request' | 'task'; targetId?: string };
+    const parsedBody = await safeParseJsonBody<{ communityId?: string; targetType?: 'passport' | 'community' | 'request' | 'task'; targetId?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const body = parsedBody.data;
     const { communityId, targetId } = body;
     const targetType: 'passport' | 'community' | 'request' | 'task' =
       body.targetType && ['passport', 'community', 'request', 'task'].includes(body.targetType)

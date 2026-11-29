@@ -1,0 +1,2201 @@
+COMMUNITY OS / COMMUNITY OUTCOME
+
+COMPLETE PRODUCTION READINESS, SECURITY, DATABASE AND FEATURE REPAIR
+
+You are acting as the Principal Software Architect, Senior Full-Stack Engineer, PostgreSQL Database Architect, Cloudflare Workers Specialist, Security Engineer, Discord/Telegram Integration Engineer, Payment Systems Engineer, and QA Automation Lead.
+
+Your mission is to make the EXISTING Community OS project genuinely functional, secure, persistent, and production-ready.
+
+This is an existing application with implemented features and important business logic.
+
+DO NOT REBUILD THE PROJECT. DO NOT REPLACE ITS ARCHITECTURE WITHOUT NECESSITY. DO NOT REMOVE EXISTING FEATURES. REPAIR AND COMPLETE THE EXISTING IMPLEMENTATION.
+
+---
+
+PROJECT INFORMATION
+
+Project: Community OS — Community Outcome
+
+GitHub repository:
+https://github.com/ghazghazibahaeddin-arch/Community-Outcome
+
+Production application:
+https://community-outcome.ghazghazibahaeddin.workers.dev/
+
+Current architecture:
+
+- Next.js 15 App Router.
+- React 19.
+- TypeScript.
+- OpenNext deployment.
+- Cloudflare Workers.
+- Supabase PostgreSQL.
+- Discord OAuth2 and Bot HTTP Interactions.
+- Telegram OpenID Connect and Bot API Webhooks.
+- Whop subscriptions and payment webhooks.
+
+Business model:
+
+Community owners subscribe to Community Pro for $15/month per community.
+
+Regular members can participate in communities without purchasing a subscription.
+
+Existing Free and Pro entitlements must be preserved and enforced correctly.
+
+VERIFIED PRODUCTION IDENTIFIERS
+
+Use these exact existing identifiers. Do not invent or regenerate them.
+
+APP_URL:
+https://community-outcome.ghazghazibahaeddin.workers.dev
+
+DISCORD_APPLICATION_ID:
+1565501338597462099
+
+TELEGRAM_OIDC_CLIENT_ID:
+9018720052
+
+TELEGRAM_BOT_USERNAME:
+CommunityOutcomeBot
+
+WHOP_PRO_PLAN_ID:
+plan_EnLTk9EEABS5m
+
+WHOP_PURCHASE_URL:
+https://whop.com/checkout/plan_EnLTk9EEABS5m
+
+WHOP_PRODUCT_URL:
+https://whop.com/baha-1a44/community-os-pro
+
+Important: These identifiers are not secrets. Never expose actual bot tokens, client secrets, database secrets, or webhook secrets in the source code or reports.
+
+---
+
+ABSOLUTE WORKING RULES
+
+1. Inspect the actual current repository before modifying anything.
+2. Work from the current GitHub main branch.
+3. Record the original commit SHA and current repository state.
+4. Create recoverable checkpoints before major modifications.
+5. Preserve existing valid functionality, data, UI, user accounts, communities, components, routes, integrations, and business rules.
+6. Do not replace working components with simplified demonstrations.
+7. Do not remove a feature merely because it is difficult to repair.
+8. Do not turn production into Demo mode.
+9. Never reset, truncate, or delete the production database.
+10. Use additive, backward-compatible database migrations.
+11. Do not claim success without executing a test that proves it.
+12. Do not confuse a successful HTTP response with a successful business transaction.
+13. Do not confuse a configured bot token with an actually connected bot.
+14. Do not confuse a rendered button with a working operation.
+15. Never fabricate test results, users, payments, analytics, webhook deliveries, or platform connections.
+16. Never silently swallow database, authentication, or integration errors.
+17. Do not place secrets in frontend code, source-controlled configuration, logs, or API responses.
+18. Verify current official API specifications before changing external integrations.
+19. Keep the existing product design and visual identity unless a specific accessibility or functional correction requires a change.
+20. Do not spend time rewriting already-working modules for cosmetic reasons.
+
+Use the following method:
+
+INSPECT → REPRODUCE → RECORD → IDENTIFY ROOT CAUSE → REPAIR → ADD REGRESSION TEST → EXECUTE TEST → VERIFY → REPORT.
+
+Work through every phase in order.
+
+---
+
+PHASE 0 — BASELINE AND REPOSITORY INVENTORY
+
+Inspect the complete repository.
+
+Required areas:
+
+- app/
+- app/api/
+- app/auth/
+- components/
+- hooks/
+- lib/
+- lib/db/
+- lib/services/
+- data/
+- scripts/
+- supabase/migrations/
+- public/
+- wrangler.jsonc
+- package.json
+- package-lock.json
+- .env.example
+- Next.js and Cloudflare configuration.
+
+Identify every route, component, model, database collection, mutation, webhook, scheduled operation, bot command, and action link.
+
+Identify the actual implementation and status of every feature.
+
+Create a baseline register with:
+
+- Stable bug ID.
+- Severity P0/P1/P2/P3.
+- Affected user role.
+- Exact file and function.
+- Reproduction steps.
+- Root cause.
+- Required repair.
+- Regression test.
+- Verification result.
+
+Investigate dependency compatibility, especially:
+
+- Next.js version.
+- React version.
+- eslint-config-next version.
+- OpenNext version.
+- Wrangler version.
+- Node.js compatibility.
+- TypeScript version.
+
+Do not blindly upgrade packages. Only make upgrades supported by the actual project and verified compatibility requirements.
+
+---
+
+PHASE 1 — REMOVE DEMO DATA FROM PRODUCTION
+
+KNOWN VERIFIED DEFECT
+
+The public production endpoint:
+
+GET /api/data
+
+has returned:
+
+- dataMode = demo.
+- Seeded communities.
+- Seeded members.
+- Demo memberships.
+- Demo requests.
+- Demo tasks.
+- Demo contributions.
+- Fabricated analytics.
+- Demo connections and other records.
+
+An unauthenticated visitor must not receive a complete demonstration database as if it were real platform data.
+
+Inspect:
+
+- app/api/data/route.ts
+- lib/db/store.ts
+- getInitialSeedData()
+- getDatabase()
+- getDataMode()
+- normalizeDb()
+- ensureDatabaseHydrated()
+- all seed and demo initialization logic.
+
+Repair:
+
+1. Production must never initialize demo seed records.
+2. Production must never automatically restore demo data.
+3. Demo fixtures must only be enabled in explicitly configured development/demo environments.
+4. Demo fixtures must never leak into production database responses.
+5. An empty production database must produce a genuine empty state.
+6. Real community analytics must be calculated only from real persisted activity.
+7. Never display fake online states, fake bot connections, fabricated user counts, or simulated contribution totals.
+8. Guest API responses must use strict public projections.
+9. Private records must require the proper identity and permissions.
+10. Production data mode must be explicitly validated and fail closed.
+
+Create regression tests proving:
+
+- Unauthenticated GET /api/data does not return seed users.
+- Unauthenticated GET /api/data does not return demo memberships.
+- Guests cannot read private requests, tasks, offers, contributions, subscriptions, or audit records.
+- Production cannot call restore_demo_seed.
+- Changing communityId cannot expose another tenant's records.
+- Unknown community IDs return the correct response.
+- Empty production state never triggers seed injection.
+
+Do not delete historical records simply because they resemble demo records. Identify and classify them first.
+
+---
+
+PHASE 2 — MAKE SUPABASE THE AUTHORITATIVE PRODUCTION DATABASE
+
+KNOWN VERIFIED ARCHITECTURAL DEFECT
+
+The current implementation in lib/db/store.ts still uses:
+
+/data/community_os_db.json
+
+It uses Node.js fs and path modules, keeps an in-memory database cache, and optionally synchronizes data to Supabase.
+
+Production state must not depend on an ephemeral local filesystem or an isolated Worker memory instance.
+
+Inspect:
+
+- lib/db/store.ts
+- lib/db/supabase.ts
+- lib/env.ts
+- supabase/migrations/
+- all dbOperations.
+- all saveDatabase() calls.
+- all persistDatabaseNow() calls.
+- every function that mutates the database.
+
+Required database architecture
+
+Make Supabase PostgreSQL the single authoritative source of production data.
+
+Required changes:
+
+1. Production must read real records from persisted PostgreSQL storage.
+2. Production mutations must be persisted before reporting success.
+3. No production operation may rely on local JSON files for durability.
+4. No production operation may rely on global in-memory state as the authoritative record.
+5. No silent fallback to seed data when Supabase is unavailable.
+6. No silent fallback to successful in-memory writes after database failures.
+7. Production health must clearly identify a database outage.
+8. Use server-side Supabase credentials only.
+9. Never expose secret/service-role database credentials to the client.
+10. Remove unsafe fallback to publishable/anonymous keys for privileged database writes.
+11. If a required server-side database credential is missing, production must fail closed rather than pretend to have a working database.
+12. Use connection and client patterns compatible with the actual Workers runtime.
+13. Avoid loading the entire production database into a single mutable global snapshot for every request.
+14. Avoid replacing large database snapshots on each mutation.
+15. Use tenant-scoped queries and appropriate indexes.
+16. Use transactions or database-side RPC functions for operations requiring atomicity.
+17. Handle simultaneous requests and concurrent updates safely.
+18. Implement bounded and documented pagination.
+19. Use explicit database error handling and observability.
+20. Never mark a write successful unless the database confirms it.
+
+Complete data model persistence
+
+Do not persist only a subset of DatabaseSchema.
+
+Compare every collection and entity in lib/types/index.ts and lib/db/store.ts with the actual database schema.
+
+Include all required existing business entities, including where applicable:
+
+- Users.
+- Auth accounts.
+- Sessions.
+- Communities.
+- Memberships.
+- Requests.
+- Offers.
+- Expert profiles.
+- Appointments.
+- Polls.
+- Execution plans.
+- Tasks.
+- Commitments.
+- Handoffs.
+- Intents.
+- Contributions.
+- Mutual attestations.
+- Disputes.
+- Outcomes.
+- Portfolio items.
+- Knowledge articles.
+- Trusted source cards.
+- Community links.
+- Events.
+- Agent workflows.
+- Mini-app tests.
+- Discord test records.
+- Notifications.
+- Audit logs.
+- Announcements.
+- Invitations.
+- Moderation actions.
+- Identity challenges.
+- Group connection challenges.
+- Subscriptions.
+- Payment webhook events.
+- Referrals.
+- Processed Discord interactions.
+- Processed Telegram updates.
+- Scheduled jobs.
+- Outbound webhook records.
+- API credentials, if that feature is exposed.
+- Any additional entity discovered in the source.
+
+Use normalized relational tables and appropriate JSONB fields where they genuinely suit the existing model.
+
+Do not simply store all business data as one giant JSON value.
+
+Data migration safety
+
+Before schema changes:
+
+1. Inspect the live schema and actual production records if access is available.
+2. Create a recoverable backup.
+3. Classify demo fixtures and real user records without deleting anything.
+4. Create additive migrations.
+5. Preserve existing IDs and relationships.
+6. Migrate real records in batches.
+7. Verify row counts and representative records.
+8. Verify foreign keys and tenant IDs.
+9. Make the migration repeatable and safe to resume.
+10. Do not switch production reads until the new persisted data has been verified.
+
+Add migration and rollback instructions.
+
+Data integrity
+
+Create database-level unique constraints for:
+
+- Community membership pairs.
+- Provider identity pairs.
+- Invite codes.
+- Referral codes.
+- Discord interaction IDs.
+- Telegram update IDs.
+- Whop provider/event IDs.
+- Other business operations that must not be duplicated.
+
+Use transactions for:
+
+- Creating and accepting offers.
+- Claiming tasks.
+- Completing tasks.
+- Submitting evidence.
+- Reviewing contributions.
+- Second-party confirmation.
+- Approving verified outcomes.
+- Redeeming invitations.
+- Joining communities.
+- Updating subscriptions.
+- Processing payment events.
+- Recording audit history.
+
+Add concurrency tests proving that two simultaneous requests cannot claim the same task or redeem the final available invite slot.
+
+---
+
+PHASE 3 — COMPLETE SUPABASE SECURITY AND MULTI-TENANT ISOLATION
+
+KNOWN VERIFIED DEFECT
+
+In:
+
+supabase/migrations/20261101_init_schema.sql
+
+The current migration does not enable Row Level Security on several sensitive tables, including:
+
+- users.
+- auth_accounts.
+- auth_sessions.
+- offers.
+- commitments.
+- identity_challenges.
+- group_connection_challenges.
+
+The migration also contains broad public read policies, including:
+
+- Public communities read.
+- Public tasks read.
+- Public contributions read.
+- Public subscriptions read.
+- Public referrals read.
+
+Review the actual policies, table grants, default privileges, and current production database configuration.
+
+Required repair
+
+1. Enable RLS on every exposed application table.
+2. Default to deny.
+3. Remove broad anonymous SELECT policies for private information.
+4. Remove broad read access to subscriptions.
+5. Restrict referrals to their authorized audiences.
+6. Restrict tasks, offers, evidence, contributions, and membership information.
+7. Restrict authentication sessions and account records completely.
+8. Add precise policies only where direct client access is intentionally required.
+9. Add explicit grants and revokes.
+10. Verify default privileges for future tables.
+11. Do not assume that enabling RLS alone revokes existing SQL grants.
+12. Never send a service-role key to the frontend.
+13. Keep privileged database access server-side.
+14. Validate user identity and community role before every privileged server-side query or mutation.
+15. Ensure user-controlled communityId cannot bypass tenant isolation.
+
+Roles
+
+Preserve existing role concepts:
+
+- Platform Admin.
+- Community Owner.
+- Admin.
+- Moderator.
+- Reviewer.
+- Member.
+- Guest.
+
+Verify actual allowed operations for every role.
+
+A person must not become an owner merely by selecting Owner in a frontend form.
+
+The backend must derive permissions from persisted ownership and membership records.
+
+An owner of Community A must not be able to manage Community B without explicit authorization.
+
+A reviewer must not automatically obtain owner privileges.
+
+Suspended users must be prevented from performing prohibited operations.
+
+Tenant isolation tests
+
+Create two separate communities and multiple users.
+
+Test:
+
+- Owner A cannot view private records in Community B.
+- Owner A cannot edit Community B.
+- Member A cannot alter Member B's membership.
+- Reviewer A cannot approve a contribution in another tenant.
+- Guest cannot access restricted data.
+- Invalid communityId returns 404 or an appropriate authorization response.
+- communityId=all is restricted to explicitly authorized platform administrators.
+- Changing IDs in request bodies cannot escalate permissions.
+- Every mutation verifies tenant membership and role on the server.
+
+Perform tests against real PostgreSQL staging with RLS enabled, not only mocked data.
+
+---
+
+PHASE 4 — COMPLETE AUTHENTICATION AND ACCOUNT MANAGEMENT
+
+Inspect:
+
+- lib/services/auth.ts
+- lib/services/validation.ts
+- app/api/auth/
+- components/AuthPortal.tsx
+- AccountSettingsModal.tsx
+- all session helpers.
+- all OAuth callback routes.
+
+Verify and repair:
+
+1. Email registration.
+2. Email login.
+3. Password validation.
+4. Password hashing.
+5. Session creation.
+6. Session refresh or renewal, if supported.
+7. Session expiry.
+8. Logout.
+9. Logout from all devices.
+10. Account deletion.
+11. Password reset.
+12. Account identity linking.
+13. Return-to continuity after authentication.
+14. CSRF protection.
+15. OAuth state validation.
+16. Open redirect prevention.
+17. Duplicate account prevention.
+18. Email identity uniqueness.
+19. Secure account recovery.
+20. Mobile and Arabic RTL authentication flows.
+
+Review cryptographic operations for Workers runtime compatibility. Avoid blocking or unsupported Node APIs where an asynchronous Web Crypto implementation is more appropriate.
+
+PASSWORD RESET — KNOWN VERIFIED DEFECT
+
+In lib/services/auth.ts, requestPasswordReset() checks SMTP_HOST and SMTP_USER but does not implement an actual SMTP transport or external email delivery.
+
+It can generate and store a reset token and return a message indicating that email instructions have been sent or queued without actually delivering them.
+
+Repair this completely.
+
+Requirements:
+
+- Implement a real email delivery integration compatible with the deployed runtime.
+- Use a supported HTTP email provider or another genuinely compatible delivery service.
+- Configure server-side credentials.
+- Add environment variable documentation.
+- Never expose the token in production API responses.
+- Store only a secure hash of the reset token where possible.
+- Expire tokens.
+- Make tokens single-use.
+- Invalidate previous tokens when a new one is issued.
+- Invalidate active sessions after a successful password reset.
+- Prevent account enumeration through consistent public responses.
+- Add shared rate limiting.
+- Log delivery failures without logging secrets or reset links.
+- Do not tell the user an email was delivered unless the provider confirmed delivery acceptance.
+- Verify delivery using a real staging mailbox.
+
+If production email credentials are unavailable, report the exact missing configuration and mark the feature blocked. Do not simulate delivery.
+
+Keep the existing development email inspector disabled in production.
+
+---
+
+PHASE 5 — REPAIR TELEGRAM OIDC COMPLETELY
+
+KNOWN VERIFIED DEFECT
+
+In:
+
+lib/services/telegramOidc.ts
+
+The current exchangeTelegramAuthorizationCode() implementation sends client_id and client_secret in the POST body.
+
+It does not implement the HTTP Basic authorization requirement documented for the relevant Telegram OIDC token exchange.
+
+Also inspect the fallback that uses TELEGRAM_BOT_TOKEN as an OIDC client secret.
+
+Do not assume a bot token and an OIDC client secret are interchangeable.
+
+Verify the current official Telegram OIDC documentation and implement its precise token exchange requirements.
+
+Authorization flow
+
+Verify:
+
+- Correct Telegram authorization endpoint.
+- Correct client ID.
+- Exact callback URL.
+- Exact redirect_uri consistency.
+- State.
+- Nonce.
+- PKCE S256.
+- Secure cookie storage.
+- Single-use state.
+- State expiration.
+- Callback validation.
+- Authorization code exchange.
+- Token validation.
+- Signature validation.
+- Issuer validation.
+- Audience validation.
+- Expiration validation.
+- Nonce validation.
+- JWKS rotation and retrieval.
+- Safe user identity mapping.
+- Session creation.
+- Return-to restoration.
+
+Use only explicitly configured OIDC credentials.
+
+Do not derive the OIDC client ID from an unrelated value unless the official current protocol explicitly permits it.
+
+Do not use the bot token as a secret fallback.
+
+Telegram login acceptance tests
+
+1. Start login from the production-style application URL in staging.
+2. Complete authorization with a real Telegram test account.
+3. Return to the exact callback.
+4. Exchange the code successfully.
+5. Validate the identity token.
+6. Create one account or link the existing account.
+7. Create a persistent session.
+8. Reload the browser.
+9. Confirm the session remains valid.
+10. Confirm the correct member profile.
+11. Test expired state.
+12. Test reused state.
+13. Test invalid nonce.
+14. Test invalid audience.
+15. Test invalid signature.
+16. Test canceled authorization.
+17. Test an account that already exists.
+18. Test linking Telegram to an existing email or Discord account safely.
+
+The public endpoint:
+
+/api/auth/telegram/config
+
+must never expose client secrets or bot tokens.
+
+---
+
+PHASE 6 — REPAIR TELEGRAM BOT AND WEBHOOK INTEGRATION
+
+Inspect:
+
+- app/api/telegram/webhook/route.ts
+- app/api/telegram/register-webhook/route.ts
+- app/api/telegram/publish-menu/route.ts
+- app/api/telegram/challenge/route.ts
+- app/api/telegram/poll/route.ts
+- lib/services/telegramBotProcessor.ts
+- all Telegram callback handlers.
+
+KNOWN SECURITY DEFECT
+
+The register-webhook route currently contains a hardcoded fallback:
+
+TELEGRAM_WEBHOOK_SECRET || 'comm_tg_sec_prod_9918'
+
+Remove this unsafe production fallback.
+
+Required behavior:
+
+- If the real webhook secret is missing in production, fail closed.
+- Never register a production webhook with a hardcoded public value.
+- Never return the secret to an unauthenticated caller.
+- Do not put secrets in URLs unnecessarily.
+- Validate the Telegram webhook secret token header on each incoming webhook.
+- Use the exact secure value configured for that bot.
+- Fail closed on an invalid token.
+
+Webhook functionality
+
+Verify:
+
+- setWebhook.
+- getWebhookInfo.
+- Telegram webhook secret configuration.
+- Correct public callback URL.
+- Correct allowed update types.
+- Duplicate update protection.
+- Persistent processed update IDs.
+- Retry handling.
+- Bot API failures.
+- Correct response status.
+- Safe outbound message delivery.
+- Bot restart recovery.
+- Webhook re-registration after failure.
+- Correct group and channel identification.
+
+Actual commands
+
+Inspect the declared commands and verify each handler:
+
+- /start
+- /help
+- /hub
+- /requests
+- /help_request
+- /tasks
+- /mytasks
+- /passport
+- /contribution
+- /connect
+- /status
+
+Do not assume commands work just because they are listed in setMyCommands.
+
+Inline keyboard functionality
+
+Verify every inline button:
+
+- menu_home
+- menu_new_request
+- menu_requests
+- menu_tasks
+- menu_mytasks
+- menu_passport
+- menu_connect
+- offer_req
+- claim_task
+- complete_task
+
+Also inspect every other callback ID in the actual source.
+
+Each callback must:
+
+1. Route to a real handler.
+2. Validate its parameters.
+3. Authenticate or identify the Telegram user where necessary.
+4. Verify community membership.
+5. Verify the appropriate role.
+6. Check task and record state.
+7. Prevent duplicate execution.
+8. Persist the result.
+9. Answer callback queries correctly.
+10. Send useful success/failure messages.
+11. Handle missing or expired records.
+12. Never trust stale callback buttons.
+
+Group connection
+
+The owner must be able to:
+
+1. Generate a group connection challenge.
+2. Receive the correct command.
+3. Send it in the intended group.
+4. Have the bot verify the actual Telegram chat.
+5. Have the bot verify the sender's actual administrator/creator status using the official Bot API.
+6. Verify the bot has the necessary permissions.
+7. Link the correct community to the correct group.
+8. Persist the connection.
+9. Publish the real community menu.
+10. Verify the menu is visible in the group.
+
+A frontend-connected flag is not proof of an actual connection.
+
+Telegram live test
+
+Use an isolated test group, not an ordinary production community.
+
+Test each command and each button.
+
+Confirm every action in PostgreSQL after a new request and a separate session.
+
+---
+
+PHASE 7 — REPAIR DISCORD OAUTH, BOT INSTALLATION AND INTERACTIONS
+
+Inspect:
+
+- app/api/discord/connect/route.ts
+- app/api/discord/callback/route.ts
+- app/api/discord/interactions/route.ts
+- app/api/discord/register-commands/route.ts
+- app/api/discord/publish-menu/route.ts
+- app/api/integrations/verify/route.ts
+- components/CommunityConnectionCenter.tsx.
+
+Discord OAuth2 login
+
+Verify:
+
+- Correct Application ID.
+- Client secret configuration.
+- Correct OAuth redirect URI.
+- User identity scopes.
+- Bot installation scopes.
+- State cookie.
+- State comparison.
+- State expiration.
+- CSRF protection.
+- Authorization code exchange.
+- Exact redirect URI consistency.
+- Token validation.
+- User profile retrieval.
+- Session creation.
+- Safe account linking.
+- Return-to continuity.
+
+Test both:
+
+A. Member login through Discord identity.
+
+B. Community Owner bot installation in a real test server.
+
+These are different flows. Do not confuse them.
+
+A member logging in must not automatically become a community owner.
+
+Discord server installation
+
+Use the proper bot and applications.commands scopes.
+
+Verify:
+
+- Bot actually joins the requested guild.
+- Correct bot application identity.
+- Actual guild ID returned by OAuth.
+- Guild information retrieved using authenticated platform API calls.
+- Community owner or authorized administrator initiated the installation.
+- The initiator has actual authority over the intended community.
+- The bot is present before marking the server connected.
+- Necessary permissions are present.
+- The selected server is the intended server.
+- The connection is persisted.
+
+Do not trust manually entered guild IDs as proof of ownership or installation.
+
+Do not automatically link an arbitrary server to the default demo community.
+
+Discord command registration
+
+Inspect:
+
+app/api/discord/register-commands/route.ts
+
+Verify that all commands are registered with the correct Application ID and command schemas.
+
+Commands to verify:
+
+- /help
+- /hub
+- /requests
+- /help-request
+- /tasks
+- /mytasks
+- /passport
+- /contribution
+- /connect
+- /status
+
+Verify each command option name, required flag, type, choice list, length, and actual handler.
+
+Verify command registration results returned by the Discord API.
+
+Do not report success based merely on a successful outgoing request if Discord returned partial errors.
+
+Discord Interactions Endpoint
+
+Inspect:
+
+app/api/discord/interactions/route.ts
+
+Preserve and verify Ed25519 signature validation.
+
+Requirements:
+
+1. Verify signatures against the raw request body.
+2. Reject malformed signatures.
+3. Validate the timestamp.
+4. Protect against replay attempts.
+5. Store processed interaction IDs durably.
+6. Make every mutation idempotent.
+7. Handle PING with PONG immediately.
+8. Acknowledge commands within Discord's three-second deadline.
+9. Use the proper deferred response where longer processing is required.
+10. Complete deferred operations with the proper follow-up.
+11. Handle expired interaction tokens.
+12. Handle stale or deleted messages.
+13. Validate guild and channel identity.
+14. Validate linked user identity.
+15. Validate membership and permissions.
+16. Prevent suspended users from prohibited actions.
+17. Never use fake development identities in production.
+18. Never fall back to an unrelated community if the guild is unknown.
+19. Persist every successful mutation.
+20. Return useful platform-visible errors.
+
+Examine every branch and every button/select-menu custom_id.
+
+An unrecognized command must not receive a misleading success acknowledgement.
+
+Required real Discord tests
+
+In an isolated Discord test server:
+
+- Install the bot.
+- Verify the installed application.
+- Register commands.
+- Run every command.
+- Publish menus.
+- Click every button.
+- Verify select menus.
+- Test normal members.
+- Test community owners.
+- Test moderators and reviewers.
+- Test unauthorized users.
+- Test unlinked Discord accounts.
+- Test suspended members.
+- Test duplicate interactions.
+- Test malformed signatures.
+- Test stale timestamps.
+- Test slow operations.
+- Test missing records.
+- Restart the application.
+- Confirm all data and menus remain correct.
+
+Do not send test messages to unrelated production servers.
+
+---
+
+PHASE 8 — COMPLETE THE MEMBER WORKSPACE
+
+Inspect:
+
+components/MemberWorkspace.tsx
+
+and all associated API mutations.
+
+Verify the full member lifecycle:
+
+1. Registration.
+2. Authentication.
+3. Profile creation.
+4. Passport configuration.
+5. Community discovery.
+6. Community joining.
+7. Community switching.
+8. Community leaving.
+9. Invitation redemption.
+10. NeedSignal requests.
+11. Specialist offers.
+12. Offer acceptance and rejection.
+13. Task claiming.
+14. Task progress.
+15. Checklist updates.
+16. Task handoffs.
+17. Completion submission.
+18. Evidence submission.
+19. Revision requests.
+20. Evidence resubmission.
+21. Reviewer decisions.
+22. Contribution Ledger.
+23. Second-party confirmation.
+24. Verified outcomes.
+25. Passport and public portfolio updates.
+26. Skill endorsements.
+27. Commitments.
+28. Events.
+29. RSVP.
+30. Attendance confirmation.
+31. Polls.
+32. Notifications.
+33. Inbox.
+34. Disputes.
+35. Appeals.
+36. Connected accounts.
+37. Account settings.
+38. Privacy controls.
+39. Data export.
+40. Account deletion.
+
+Every operation must satisfy:
+
+A. Correct button and form appear.
+
+B. UI sends the correct request.
+
+C. Server validates authenticated user.
+
+D. Server validates community membership.
+
+E. Server validates role and record ownership.
+
+F. Database transaction succeeds.
+
+G. UI displays the actual server result.
+
+H. Data survives refresh.
+
+I. Data survives a new session.
+
+J. Authorized other participants see the expected result.
+
+K. Duplicate requests do not create duplicate records.
+
+L. Unauthorized participants cannot perform the action.
+
+Contributions and evidence
+
+Verify the full state machine:
+
+Request created
+→ Offer submitted
+→ Offer accepted
+→ Task assigned
+→ Checklist completed
+→ Deliverable submitted
+→ Evidence reviewed
+→ Revision requested or accepted
+→ Second-party attestation
+→ Reviewer approval
+→ Contribution Ledger update
+→ Passport update
+→ Outcome publication.
+
+Rules:
+
+- No self-approval where independent review is required.
+- No unauthorized approval.
+- No double counting.
+- No silent approval.
+- No silent evidence replacement after approval.
+- Every reviewer decision records reviewer identity and reason.
+- Revision loops work correctly.
+- Appeals are supported.
+- Evidence URLs are validated.
+- Unsafe protocols are rejected.
+- Private and loopback targets are rejected if a server-side fetch is performed.
+- Redirect destinations must be validated.
+- Uploaded files must have strict size/type limits and safe storage.
+- Private records must not become public accidentally.
+
+Preserve all existing valid contribution records.
+
+---
+
+PHASE 9 — COMPLETE THE COMMUNITY OWNER WORKSPACE
+
+Inspect:
+
+components/OwnerWorkspace.tsx
+
+components/CommunityConnectionCenter.tsx
+
+and the corresponding backend.
+
+Verify:
+
+1. Community creation.
+2. Community configuration.
+3. Community deletion or deactivation, if supported.
+4. Owner authorization.
+5. Admin assignment.
+6. Moderator assignment.
+7. Reviewer assignment.
+8. Task manager permissions.
+9. Event organizer permissions.
+10. Member suspension.
+11. Member restoration.
+12. Invite creation.
+13. Invite expiration.
+14. Invite usage limits.
+15. Invite revocation.
+16. Request management.
+17. Bounty management.
+18. Specialist offer review.
+19. Task assignment.
+20. Task reassignment.
+21. Contribution review.
+22. Revision decisions.
+23. Evidence verification.
+24. Dispute resolution.
+25. Appeal handling.
+26. Events and polls.
+27. Community announcements.
+28. Menu publishing.
+29. Discord server management.
+30. Telegram group management.
+31. Actual bot status.
+32. Contribution categories.
+33. Community rules.
+34. Subscription management.
+35. Plan limit enforcement.
+36. Analytics.
+37. Member CSV export.
+38. Outcome export.
+39. Audit log export.
+40. Privacy management.
+
+Enforce all permissions server-side.
+
+An owner must not be able to manage another owner's tenant.
+
+Do not report a community as connected when only its database flag is set.
+
+Verify the actual external platform connection.
+
+---
+
+PHASE 10 — REPAIR ALL ACTION LINKS
+
+Inspect:
+
+- lib/types/index.ts
+- components/ActionLinkViews.tsx
+- components/LinkManagerSection.tsx
+- app/l/[slug]/page.tsx
+- app/api/data/route.ts.
+
+Enumerate every actual LinkType in the source rather than assuming the number or names.
+
+The current implementation contains specialized link types for workflows such as:
+
+- Contribution ranking.
+- Contribution thanks.
+- Dual-party confirmation.
+- Portable member card.
+- Owner dashboard.
+- Bounties.
+- Approval rules.
+- Help request.
+- Service offer.
+- Booking.
+- RSVP.
+- Checklist.
+- Evidence submission.
+- Reviewer decision.
+- Knowledge source.
+- Onboarding.
+- Task card.
+- Status update.
+- Cross-community request.
+- Attendance confirmation.
+- Single contribution.
+- Referral.
+- Issue reporting.
+- Audience and expiry.
+- Outcome report.
+- Multipurpose community hub.
+
+Verify every declared type.
+
+Every link must:
+
+1. Resolve the correct tenant.
+2. Resolve the correct purpose.
+3. Load the correct referenced record.
+4. Display the correct specialized workflow.
+5. Enforce access audience.
+6. Enforce expiry.
+7. Enforce maximum uses.
+8. Reject revoked links.
+9. Preserve referral attribution.
+10. Count visits correctly.
+11. Count conversions correctly.
+12. Support authentication where required.
+13. Preserve returnTo after authentication.
+14. Prevent cross-tenant access.
+15. Avoid exposing private records through public URLs.
+
+Specific workflows requiring particular attention:
+
+- RSVP must display the correct event.
+- Attendance must identify the correct attendee and organizer.
+- Confirmation must display the correct dual-attestation record.
+- Knowledge source must display the actual article and citations.
+- Referral must display a usable referral code and attribution.
+- Ranking must use real verified contributions.
+- Onboarding must provide a valid join/invitation flow.
+- Checklist must display the actual checklist.
+- Evidence submission must persist the evidence.
+- Task card must display the correct task and permission-aware actions.
+- Reviewer decision must identify the proper reviewer and record.
+- Outcome report must calculate actual verified outcomes.
+
+Shared UI components are acceptable where workflows genuinely share business logic, but the link purpose and data must never be replaced with an unrelated generic page.
+
+Create automated tests for every declared link type.
+
+---
+
+PHASE 11 — REPAIR WHOP BILLING AND SUBSCRIPTION MANAGEMENT
+
+KNOWN CRITICAL DEFECTS
+
+Inspect:
+
+- lib/services/paymentService.ts
+- lib/services/subscriptionService.ts
+- lib/plans.ts
+- app/api/billing/subscription/route.ts
+- app/api/webhooks/whop/route.ts
+- supabase/migrations/
+- wrangler.jsonc
+- .env.example.
+
+Current source findings requiring repair:
+
+1. Signature verification can be skipped if WHOP_WEBHOOK_SECRET is missing.
+2. The current custom HMAC implementation must be checked against the official current Whop webhook specification.
+3. The current implementation does not validate the actual Pro Plan ID.
+4. Unknown event types default to Pro and active.
+5. Community selection can fall back to comm_devforge.
+6. Subscription periods are calculated as an arbitrary 31 days.
+7. Webhook event idempotency relies on the application store.
+8. The payment route accepts communityId from a query parameter.
+9. The project configuration contains stale or incorrect Whop values.
+
+Required actual configuration
+
+WHOP_PRO_PLAN_ID:
+
+plan_EnLTk9EEABS5m
+
+WHOP_PURCHASE_URL:
+
+https://whop.com/checkout/plan_EnLTk9EEABS5m
+
+WHOP_PRODUCT_URL:
+
+https://whop.com/baha-1a44/community-os-pro
+
+Preserve the existing $15/month price.
+
+Unify configuration in the repository and deployment environment.
+
+Do not place webhook secrets in source-controlled files.
+
+Webhook verification
+
+Consult the current official Whop documentation and implement the exact current signed webhook verification protocol.
+
+Prefer the official supported SDK if it is compatible with the deployed runtime.
+
+If implementing verification manually, reproduce the official protocol exactly and add cryptographic test vectors.
+
+Requirements:
+
+- Verify signature.
+- Verify timestamp and replay window.
+- Verify webhook ID.
+- Verify the actual raw request body.
+- Use the correct signed message format.
+- Use the correct encoding and digest.
+- Reject malformed and forged signatures.
+- Fail closed if the production webhook secret is missing.
+- Never process an unsigned production event.
+- Never trust client-supplied subscription status.
+- Never grant Pro for an unknown event.
+- Never grant Pro for an unrelated product or plan.
+- Never select a default community when the mapping is absent.
+- Record every accepted and rejected event appropriately without storing unnecessary payment-sensitive data.
+
+Reliable checkout-to-community mapping
+
+The checkout flow must reliably associate a genuine purchase with the correct authorized community.
+
+Implement a persistent pending checkout record before redirecting to Whop.
+
+Bind:
+
+- Authenticated purchaser.
+- User ID.
+- Community ID.
+- Verified owner permission.
+- Actual plan ID.
+- Checkout/session identifier, where supported.
+- Creation time.
+- Expiry.
+- A cryptographically secure correlation value.
+
+Use the actual supported Whop mechanism for custom metadata or checkout correlation.
+
+Do not assume that an arbitrary query parameter is trusted webhook metadata.
+
+On webhook arrival, verify the relationship among:
+
+- Pending checkout.
+- Purchaser.
+- Community owner.
+- Product.
+- Plan.
+- Membership/subscription identifier.
+- Event identity.
+
+Reject ambiguous or mismatched events.
+
+Supported events
+
+Inspect current official Whop event definitions.
+
+Implement a strict allowlist for the supported membership and payment event types.
+
+Do not assume invented or obsolete event names.
+
+Handle correctly:
+
+- Membership activation.
+- Membership deactivation.
+- Subscription creation.
+- Subscription renewal.
+- Payment success.
+- Payment failure.
+- Cancellation.
+- Expiration.
+- Refund.
+- Chargeback, if supported.
+- Other documented events required for this product.
+
+Unknown events must never upgrade a subscription.
+
+Subscription lifecycle
+
+Use the actual period timestamps returned by the verified provider payload.
+
+Do not calculate every subscription end date by adding 31 days.
+
+Handle:
+
+- Initial purchase.
+- Renewal.
+- Cancellation.
+- End-of-period cancellation.
+- Failed payment.
+- Past-due status.
+- Expired membership.
+- Refund.
+- Duplicate delivery.
+- Out-of-order event.
+- Replayed event.
+- Product or plan mismatch.
+- Community owner change.
+- Subscription reassignment, if permitted.
+
+Use a database-level unique constraint on provider + event ID.
+
+Use atomic processing so entitlement changes and event records cannot become inconsistent.
+
+Do not downgrade a member's community access unnecessarily when an owner's paid period remains valid.
+
+Whop test matrix
+
+Use sandbox/test configuration where available.
+
+Test:
+
+1. Successful purchase.
+2. Correct owner/community association.
+3. Pro activation.
+4. Duplicate event.
+5. Forged signature.
+6. Missing secret.
+7. Stale timestamp.
+8. Wrong plan ID.
+9. Unknown event.
+10. Payment failure.
+11. Renewal.
+12. Cancellation.
+13. Expiry.
+14. Refund.
+15. Out-of-order events.
+16. Wrong community ID.
+17. Unauthorized purchaser.
+18. Subscription status after page refresh.
+19. Subscription status after a new Worker instance.
+
+A test payment must not affect a real customer's production subscription.
+
+---
+
+PHASE 12 — IMPLEMENT EVERY ADVERTISED PRO FEATURE PROPERLY
+
+The platform must not sell features that are only represented by static entitlement flags.
+
+Inspect:
+
+- lib/plans.ts
+- lib/services/subscriptionService.ts
+- OwnerWorkspace.tsx
+- all automation and announcement components.
+- all scheduled job functionality.
+- all API and webhook modules.
+
+Current plan limits:
+
+FREE:
+
+- 100 monthly active members.
+- 1 Discord server.
+- 1 Telegram group.
+
+PRO:
+
+- 1,000 monthly active members.
+- 5 Discord servers.
+- 5 Telegram groups.
+
+Price:
+
+- $15/month.
+
+Preserve the existing limits unless the product specification explicitly requires otherwise.
+
+A. Advanced Analytics
+
+Implement accurate metrics from persistent real activity.
+
+Examples:
+
+- Active members.
+- New members.
+- Requests created.
+- Offers submitted.
+- Offers accepted.
+- Tasks claimed.
+- Tasks completed.
+- Contributions submitted.
+- Contributions approved.
+- Verification backlog.
+- Disputes.
+- Outcome delivery.
+- Retention.
+- First meaningful action.
+- Average response time.
+- Community activity trends.
+
+No fabricated values.
+
+Use tenant isolation.
+
+Do not calculate from demo fixtures.
+
+B. Scheduled Publishing
+
+Current code contains announcement and event forms, but a future datetime input alone is not a scheduler.
+
+Implement a reliable scheduled publication mechanism compatible with the existing deployment.
+
+Inspect the current Cloudflare/OpenNext worker integration first.
+
+Choose a supported scheduling mechanism and implement it correctly.
+
+Requirements:
+
+- Persistent scheduled job records.
+- Tenant and owner authorization.
+- Scheduled time and timezone.
+- Due-job processing.
+- Retry handling.
+- Idempotent sending.
+- Delivery logs.
+- Cancellation.
+- Editing.
+- Failure reporting.
+- Restart recovery.
+- Correct Discord delivery.
+- Correct Telegram delivery.
+- Correct in-app delivery.
+
+Do not mark an announcement as sent until the relevant external API confirms acceptance.
+
+C. Advanced Automations
+
+Implement actual reusable workflow execution, not just toggles.
+
+Examples of existing business operations that automation may use:
+
+- New request notification.
+- Offer received notification.
+- Task assignment reminder.
+- Overdue task reminder.
+- Contribution review notification.
+- Revision reminder.
+- Outcome publication.
+- Event reminder.
+- Attendance reminder.
+
+All automations must respect:
+
+- Tenant boundaries.
+- Owner configuration.
+- Permissions.
+- Plan entitlements.
+- Timeouts.
+- Retries.
+- Duplicate prevention.
+- Failure logs.
+- Human approval where required.
+
+Never allow automated actions to bypass reviewer or owner permissions.
+
+D. Custom Branding
+
+Implement real persisted community branding where promised:
+
+- Community logo.
+- Brand colors.
+- Public presentation.
+- Community-specific branding.
+- Powered-by visibility.
+- Safe assets and validated URLs.
+
+No arbitrary CSS or unsafe HTML injection.
+
+E. API Access
+
+If API access is advertised, implement:
+
+- Community-scoped API keys.
+- Secure random generation.
+- Hash-at-rest storage.
+- Display-once secret handling.
+- Permission scopes.
+- Rotation.
+- Revocation.
+- Expiration.
+- Rate limits.
+- Last-used information.
+- Audit history.
+
+Do not use a member session cookie as an API key.
+
+F. Outbound Webhooks
+
+Implement a real event delivery system for authorized Pro communities.
+
+Requirements:
+
+- Configurable destination URL.
+- HMAC signing.
+- Secret rotation.
+- HTTPS enforcement.
+- SSRF defenses.
+- Timeout handling.
+- Retries with backoff.
+- Idempotency identifiers.
+- Delivery history.
+- Pause/resume.
+- Failure state.
+- Revoke/delete.
+- Tenant-specific event subscriptions.
+
+Validate destinations against private/local IP ranges and revalidate redirected requests.
+
+G. Advanced Permissions
+
+Enforce the documented role model and actual server-side permission checks.
+
+H. Community Shield and TrustGraph
+
+Ensure every dispute, appeal, review, attestation, endorsement, and trust score is derived from persisted authorized events.
+
+Do not generate verified trust data from self-declared or fabricated information.
+
+I. Plan enforcement
+
+Enforce all Free and Pro limitations at the backend.
+
+In particular:
+
+- Monthly active members.
+- Discord servers.
+- Telegram groups.
+- Automation features.
+- Scheduled publishing.
+- Advanced analytics.
+- API access.
+- Outbound webhooks.
+- Branding.
+- Advanced governance features.
+
+Enforce limits before performing a mutation, with concurrency-safe database checks.
+
+A frontend-disabled button is not sufficient.
+
+Do not count historical inactive members as monthly active members unless the documented entitlement definition explicitly requires it.
+
+---
+
+PHASE 13 — RATE LIMITING AND SECURITY HARDENING
+
+KNOWN VERIFIED DEFECT
+
+lib/services/rateLimit.ts uses a JavaScript in-memory Map.
+
+This is not a globally shared durable production rate limiter.
+
+Replace or supplement it with an appropriate shared rate-limiting mechanism compatible with the actual runtime.
+
+Protect:
+
+- Login.
+- Signup.
+- Password reset.
+- OAuth initiation.
+- OAuth callbacks.
+- Identity linking.
+- Invitation redemption.
+- Request creation.
+- Offer submission.
+- Task claiming.
+- Evidence submission.
+- Contribution review.
+- Referral usage.
+- Public link visits.
+- Bot challenge generation.
+- API key requests.
+- Webhooks where appropriate.
+
+Use IP, user, tenant, and operation-specific limits.
+
+Avoid trusting user-controlled forwarded IP headers when the platform supplies a verified connecting IP.
+
+Protect against:
+
+- Brute force.
+- Spam.
+- Replay.
+- Duplicate writes.
+- IDOR.
+- CSRF.
+- XSS.
+- SSRF.
+- SQL injection.
+- Open redirects.
+- Session fixation.
+- Privilege escalation.
+- Unauthorized account linking.
+- Unsafe file upload.
+- Webhook forgery.
+- Cross-tenant data access.
+- Secret exposure.
+
+Do not log:
+
+- Passwords.
+- Access tokens.
+- Refresh tokens.
+- Bot tokens.
+- API keys.
+- OIDC client secrets.
+- Reset links.
+- Full webhook secrets.
+
+Create security regression tests.
+
+---
+
+PHASE 14 — NOTIFICATIONS, ANNOUNCEMENTS AND DELIVERY
+
+Inspect all notification and announcement functionality.
+
+Verify:
+
+- In-app inbox persistence.
+- Correct recipient.
+- Correct community.
+- Read/unread state.
+- Duplicate prevention.
+- Discord delivery.
+- Telegram delivery.
+- Failed delivery.
+- Retry.
+- Delivery status.
+- Owner controls.
+- Member preferences.
+
+A notification marked as sent must correspond to an accepted delivery or actual persisted in-app record.
+
+Never claim a message was published to Discord or Telegram because a database boolean was updated.
+
+Test each delivery channel independently.
+
+---
+
+PHASE 15 — PRIVACY, PASSPORT AND PUBLIC PROFILES
+
+Inspect:
+
+- app/p/[userId]/page.tsx
+- app/outcome/[outcomeId]/page.tsx
+- privacy settings.
+- passport logic.
+- AccountSettingsModal.tsx
+- PrivacyPoliciesSection.tsx
+- public API projections.
+
+Verify that:
+
+- Private emails stay private.
+- Private identities stay private.
+- User privacy flags work everywhere.
+- Public passport visibility is respected.
+- showBio is respected.
+- showSkills is respected.
+- showVerifiedOnly is respected.
+- allowDiscovery is respected.
+- allowCrossCommunitySharing is respected.
+- shareableRecordIds is respected.
+- Hidden records do not leak into public outcomes or rankings.
+- Public portfolios display only authorized content.
+- Users can export their own data.
+- Users can delete their accounts using a safe confirmed workflow.
+- Account deletion cleans up or anonymizes dependent data according to documented business rules.
+- Cross-community sharing requires the proper consent.
+
+Update the Privacy Policy only to describe actual implemented behavior.
+
+Never claim that a privacy control exists unless the backend enforces it.
+
+---
+
+PHASE 16 — FORMS, MOBILE, ARABIC AND ACCESSIBILITY
+
+Preserve the existing visual design.
+
+Inspect all forms and interactive controls.
+
+Fix:
+
+- Missing labels.
+- Incorrect required fields.
+- Missing validation.
+- Duplicate submission.
+- Missing loading states.
+- Missing error messages.
+- Incorrect button states.
+- Missing cancel behavior.
+- Unsafe destructive actions.
+- Poor mobile layouts.
+- Keyboard navigation.
+- Screen reader states.
+- RTL layout.
+- Arabic translations.
+- Mixed Arabic/English strings where avoidable.
+- Text overflow.
+- Mobile safe areas.
+
+Every operation should provide a real and understandable result.
+
+Arabic and English both need correct behavior.
+
+Do not break the current desktop layout to fix mobile.
+
+Do not break the current Arabic layout to fix English.
+
+Test real mobile viewport sizes.
+
+---
+
+PHASE 17 — API AND BACKEND FAILURE HANDLING
+
+Search all source files for:
+
+- Empty catch blocks.
+- Swallowed promises.
+- Unhandled asynchronous operations.
+- Ignored fetch responses.
+- Optimistic success messages.
+- Incorrect HTTP status codes.
+- Missing response validation.
+- Inconsistent response schemas.
+- Missing authorization.
+- Missing transaction boundaries.
+- Missing persistence.
+- Infinite retries.
+- Non-idempotent operations.
+- Unbounded queries.
+- Stale UI state.
+- Incorrect fallback values.
+- Hardcoded production configuration.
+- Fake connection flags.
+- Unsupported Node APIs.
+- Unsafe dynamic SQL.
+
+Every failure must produce an actionable error.
+
+All critical writes must be durable.
+
+Important operations must be logged and observable.
+
+Add health checks for:
+
+- Database.
+- Discord credentials and API verification.
+- Telegram bot API and webhook.
+- Whop webhook configuration.
+- Email provider configuration.
+- Scheduled job processing.
+
+Do not expose secrets through health endpoints.
+
+---
+
+PHASE 18 — COMPLETE AUTOMATED TESTING
+
+The existing tests are useful, but do not confuse local test success with live production verification.
+
+Inspect:
+
+- scripts/verify_all_journeys.mjs
+- scripts/verify_full_audit.mjs
+- scripts/verify_production_security.mjs
+- scripts/verify_cloudflare_workers_migration.mjs
+- scripts/test_discord_interactions.mjs
+- all existing test scripts.
+
+The previous report claimed:
+
+- 64 journey tests passed.
+- 55 audit tests passed.
+- Production build passed.
+- ESLint passed.
+
+These results must be preserved where still valid, but re-run against the actual final code.
+
+Required testing environments
+
+1. Local development.
+2. Clean isolated demo.
+3. Production-like staging.
+4. Isolated Supabase staging database.
+5. Telegram test bot/group.
+6. Discord test application/server.
+7. Whop test/sandbox configuration where available.
+8. Staging email inbox.
+
+Never use real production communities for destructive automated tests.
+
+Required test identities
+
+- Regular Member.
+- Community Owner.
+- Moderator.
+- Reviewer.
+- Unauthorized User.
+- Platform Admin.
+
+Required test suites
+
+A. Static tests
+
+- TypeScript.
+- ESLint.
+- Production build.
+- Cloudflare/OpenNext build.
+- Dependency compatibility.
+- Environment variable validation.
+
+B. Database tests
+
+- Persistence.
+- Transactions.
+- Foreign keys.
+- Unique constraints.
+- RLS.
+- Grants.
+- Tenant isolation.
+- Concurrent mutations.
+- Repeated transactions.
+- Recovery after an instance restart.
+
+C. Authentication tests
+
+- Signup.
+- Login.
+- Logout.
+- Session persistence.
+- Session expiration.
+- Password recovery.
+- OAuth state.
+- PKCE.
+- Token validation.
+- Account linking.
+- Privilege protection.
+- Open redirect protection.
+
+D. Member E2E tests
+
+Test the complete contribution lifecycle from request creation through final verified outcome.
+
+E. Owner E2E tests
+
+Test community configuration, invitations, permissions, bot connections, announcements, moderation, billing, and exports.
+
+F. Telegram tests
+
+Test every command, callback, webhook, group link, menu, failure and duplicate update.
+
+G. Discord tests
+
+Test every command, interaction, button, select menu, permission and duplicate event.
+
+H. Action link tests
+
+Test every actual declared link type with:
+
+- Valid user.
+- Guest.
+- Wrong tenant.
+- Expired link.
+- Revoked link.
+- Maximum usage reached.
+- Missing record.
+- Invalid audience.
+- Authorized member.
+- Unauthorized member.
+
+I. Billing tests
+
+Test:
+
+- Valid purchase.
+- Invalid signature.
+- Missing secret.
+- Wrong plan.
+- Wrong tenant.
+- Duplicate delivery.
+- Renewal.
+- Failed payment.
+- Cancellation.
+- Expiration.
+- Refund.
+- Replay.
+- Out-of-order events.
+
+J. Pro entitlement tests
+
+Test every Free/Pro limit with boundary values and concurrent operations.
+
+K. UI tests
+
+- Arabic.
+- English.
+- RTL.
+- LTR.
+- Desktop.
+- Mobile.
+- Accessibility.
+- Form validation.
+- Failure recovery.
+
+Production-style persistence test
+
+This test is mandatory.
+
+1. Write a real staging record.
+2. Receive successful database confirmation.
+3. Make a separate request.
+4. Read the record.
+5. Restart or use a new independent Worker instance.
+6. Read the record again.
+7. Confirm the value is unchanged.
+8. Test two concurrent writes.
+9. Confirm there are no lost updates.
+10. Confirm duplicate idempotency keys do not create duplicate business records.
+
+A local memory-only test does not satisfy this requirement.
+
+---
+
+PHASE 19 — PRODUCTION CONFIGURATION CONSISTENCY
+
+Inspect:
+
+- wrangler.jsonc
+- .env.example
+- lib/env.ts
+- lib/services/securityConfig.ts
+- Cloudflare runtime configuration.
+- Production secrets and variables where access is available.
+
+Unify the non-secret configuration.
+
+Expected non-secret values include:
+
+APP_URL=https://community-outcome.ghazghazibahaeddin.workers.dev
+
+DISCORD_APPLICATION_ID=1565501338597462099
+
+TELEGRAM_OIDC_CLIENT_ID=9018720052
+
+TELEGRAM_BOT_USERNAME=CommunityOutcomeBot
+
+WHOP_PRO_PLAN_ID=plan_EnLTk9EEABS5m
+
+WHOP_PURCHASE_URL=https://whop.com/checkout/plan_EnLTk9EEABS5m
+
+WHOP_PRODUCT_URL=https://whop.com/baha-1a44/community-os-pro
+
+Keep secrets in the deployment secrets manager only.
+
+Verify that runtime settings do not silently override correct deployment configuration with stale values.
+
+Verify:
+
+- NODE_ENV.
+- APP_URL.
+- DISCORD_APPLICATION_ID.
+- DISCORD_CLIENT_SECRET.
+- DISCORD_BOT_TOKEN.
+- DISCORD_PUBLIC_KEY.
+- DISCORD_REDIRECT_URI.
+- TELEGRAM_BOT_TOKEN.
+- TELEGRAM_BOT_USERNAME.
+- TELEGRAM_WEBHOOK_SECRET.
+- TELEGRAM_OIDC_CLIENT_ID.
+- TELEGRAM_OIDC_CLIENT_SECRET.
+- TELEGRAM_REDIRECT_URI.
+- SUPABASE_URL.
+- SUPABASE_SECRET_KEY or the supported server-side service-role credential.
+- WHOP_WEBHOOK_SECRET.
+- WHOP_PRO_PLAN_ID.
+- Email delivery credentials.
+
+Do not mark an integration configured solely because a variable exists.
+
+Verify actual API communication where safely possible.
+
+Do not print secret values in any report.
+
+---
+
+PHASE 20 — DEPLOYMENT AND RELEASE VALIDATION
+
+Do not deploy untested schema changes directly to production.
+
+Use this sequence:
+
+1. Create backup.
+2. Apply migrations to staging.
+3. Verify migration integrity.
+4. Run static checks.
+5. Run unit tests.
+6. Run integration tests.
+7. Run E2E tests.
+8. Run tenant-isolation tests.
+9. Run production-style persistence tests.
+10. Run external integration tests.
+11. Build the production bundle.
+12. Verify the generated Worker.
+13. Verify all production environment requirements.
+14. Confirm a rollback path.
+15. Deploy only after the checks succeed.
+16. Verify deployment health.
+17. Verify production login and main pages.
+18. Verify safe public API responses.
+19. Verify actual external integration status.
+20. Monitor errors and failed database operations.
+
+Preserve the current production deployment until the new version has passed the required checks.
+
+Do not remove existing data or disable existing services during a deployment.
+
+---
+
+PHASE 21 — FINAL ACCEPTANCE CRITERIA
+
+The project is not complete until all of the following are true:
+
+Database
+
+- Supabase is authoritative in production.
+- No production seed data leaks to guests.
+- All application collections have durable persistence.
+- Transactions are atomic.
+- Concurrent mutations are safe.
+- Tenant isolation passes.
+- RLS and SQL privileges are secure.
+- Database outages do not produce fake success.
+
+Authentication
+
+- Email authentication works.
+- Discord login works.
+- Telegram OIDC works.
+- Sessions persist.
+- Password reset emails are actually delivered.
+- Account linking is secure.
+- Owner permissions are never self-assigned.
+
+Telegram
+
+- Bot connects to real groups.
+- Group administrators are verified.
+- Webhook is active.
+- Every command works.
+- Every inline button works.
+- Callbacks are idempotent.
+- Menus publish correctly.
+- Data persists.
+
+Discord
+
+- OAuth login works.
+- Bot installation works.
+- Guild identity is verified.
+- Slash commands appear.
+- Every slash command works.
+- Every message button works.
+- Every select menu works.
+- Signature verification succeeds.
+- Unauthorized interactions are rejected.
+- Interaction responses meet timing requirements.
+- Data persists.
+
+Member and Owner Workspaces
+
+- Every critical operation is functional.
+- Permissions are enforced on the server.
+- Contribution workflows persist accurately.
+- Evidence and approvals are reliable.
+- Action Links work for every declared type.
+- Privacy settings work everywhere.
+- Exports contain the correct records.
+
+Billing
+
+- Real Whop checkout is correctly associated with the owner's community.
+- Webhook signatures are verified.
+- Only the intended plan activates Pro.
+- Unknown events never grant Pro.
+- Renewals and cancellations work.
+- Duplicate events are safely ignored.
+- Entitlements update correctly.
+- Payment records are durable.
+
+Pro Features
+
+- Every advertised feature works.
+- Scheduled publishing has a real scheduler.
+- Automations execute persistently and safely.
+- API keys work and can be revoked.
+- Outbound webhooks deliver signed events.
+- Branding is actually customizable.
+- Plan restrictions are enforced server-side.
+
+Reliability
+
+- No silent critical failures.
+- No fabricated success states.
+- No critical unhandled errors.
+- All critical automated tests pass.
+- The project builds and deploys successfully.
+- Real data survives independent requests and Worker restarts.
+
+---
+
+PHASE 22 — FINAL REQUIRED ENGINEERING REPORT
+
+Produce a complete report with these sections:
+
+1. Initial repository and deployment baseline.
+2. Verified bug register.
+3. Root cause of each confirmed defect.
+4. Exact repaired files and functions.
+5. Database architecture changes.
+6. Database migration details.
+7. Data preservation verification.
+8. RLS and SQL privileges report.
+9. Authentication test report.
+10. Telegram OIDC test report.
+11. Telegram bot/group test report.
+12. Discord OAuth test report.
+13. Discord bot/server interaction report.
+14. Member workflow report.
+15. Owner workflow report.
+16. Action Link report covering every declared type.
+17. Contribution and evidence lifecycle report.
+18. Whop payment and subscription report.
+19. Pro entitlement and feature report.
+20. Security and tenant isolation report.
+21. Mobile and Arabic RTL report.
+22. Build and lint results.
+23. Exact automated test totals.
+24. Actual external tests performed.
+25. Remaining blocked tests and why they are blocked.
+26. Required production secrets/configuration names, without their values.
+27. Deployment instructions.
+28. Rollback instructions.
+29. Remaining known limitations.
+
+For every test report:
+
+- Test name.
+- Environment.
+- Command or procedure.
+- Expected result.
+- Actual result.
+- Passed/Failed/Blocked.
+- Evidence or output location.
+
+Never claim that an external test was performed if it was only mocked locally.
+
+Never claim production integration success if required access or credentials were unavailable.
+
+FINAL INSTRUCTION
+
+Start with the most serious confirmed production issues:
+
+1. Demo data leaking into production API responses.
+2. Non-authoritative and incomplete database persistence.
+3. RLS and tenant isolation.
+4. Whop webhook verification and subscription mapping.
+5. Telegram OIDC code exchange.
+6. Telegram webhook secret handling.
+7. Real password reset email delivery.
+8. Distributed rate limiting.
+9. Discord/Telegram real interaction verification.
+10. Missing or incomplete advertised Pro features.
+
+Then continue through every remaining phase without skipping any item.
+
+Complete actual code repairs, database migrations, regression tests, external integration tests where authorized, and deployment validation.
+
+Do not stop after producing an audit report.
+
+Do not stop after fixing only the first few problems.
+
+Do not make superficial changes.
+
+Do not replace the project with a new implementation.
+
+Do not remove features to make tests pass.
+
+The objective is the existing Community OS becoming a genuinely working, secure, persistent, multi-tenant SaaS product for real community owners and members.
+
+Preserve the project. Repair the real causes. Complete the missing functionality. Verify every important operation. Report only what has actually been proven.

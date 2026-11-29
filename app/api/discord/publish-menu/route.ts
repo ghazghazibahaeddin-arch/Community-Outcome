@@ -4,12 +4,16 @@ import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase,
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    const body = (await req.json()) as { communityId?: string; channelId?: string };
-    const { communityId, channelId } = body;
+    const parsedBody = await safeParseJsonBody<{ communityId?: string; channelId?: string }>(req);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+    }
+    const { communityId, channelId } = parsedBody.data;
 
     if (!communityId) {
       return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
@@ -72,12 +76,19 @@ export async function POST(req: NextRequest, _context?: any) {
         {
           type: 1, // ActionRow
           components: [
-            {
-              type: 2, // Button
-              style: 5, // Link
-              label: '🚀 Open Web Hub',
-              url: hubLink
-            },
+            hubLink.startsWith('https://')
+              ? {
+                  type: 2, // Button
+                  style: 5, // Link
+                  label: '🚀 Open Web Hub',
+                  url: hubLink
+                }
+              : {
+                  type: 2,
+                  style: 2,
+                  label: '🚀 Hub Info',
+                  custom_id: 'btn_hub'
+                },
             {
               type: 2,
               style: 1, // Primary (blurple)

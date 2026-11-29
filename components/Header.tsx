@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { translations } from '@/lib/i18n';
-import { Community, Language, User, DataMode, UserRole } from '@/lib/types';
+import { Community, CommunityMembership, Language, User, DataMode, UserRole } from '@/lib/types';
 import {
   ShieldCheck,
   Globe,
@@ -50,6 +50,7 @@ interface HeaderProps {
   // Real authenticated user
   authUser: User | null;
   currentUserRole: UserRole;
+  memberships?: CommunityMembership[];
   onSignOut: () => void;
   onOpenCreateCommunity: () => void;
   onOpenAccountSettings?: () => void;
@@ -77,6 +78,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSelectOwnerSection,
   authUser,
   currentUserRole,
+  memberships,
   onSignOut,
   onOpenCreateCommunity,
   onOpenAccountSettings,
@@ -92,7 +94,20 @@ export const Header: React.FC<HeaderProps> = ({
     ? communities.filter((c) => c.ownerId === authUser.id)
     : [];
   const joinedCommunities = authUser
-    ? communities.filter((c) => c.ownerId !== authUser.id)
+    ? communities.filter(
+        (c) =>
+          c.ownerId !== authUser.id &&
+          (!memberships || memberships.some((m) => m.communityId === c.id && m.userId === authUser.id))
+      )
+    : [];
+  const discoverCommunities = authUser && memberships
+    ? communities.filter(
+        (c) =>
+          c.ownerId !== authUser.id &&
+          !memberships.some((m) => m.communityId === c.id && m.userId === authUser.id)
+      )
+    : authUser
+    ? []
     : communities;
   const hasAnyOwnedCommunity = ownedCommunities.length > 0;
   const canOpenOwnerWorkspace = isOwnerOrAdmin || hasAnyOwnedCommunity;
@@ -192,27 +207,28 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </div>
 
-          {/* Right Strip: Data Mode & Real User Identity */}
+          {/* Right Strip: Data Mode (dev/staging only) & Real User Identity */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Zero-Fabrication Mode Badge / Switch */}
-            <button
-              type="button"
-              onClick={onToggleDataMode}
-              title="Click to toggle between Demo Fixtures and Zero-Data Clean Production"
-              className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
-                dataMode === 'production'
-                  ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/50 hover:bg-emerald-900/40'
-                  : 'bg-amber-950/30 text-amber-300 border-amber-500/40 hover:bg-amber-900/40'
-              }`}
-            >
-              <Database className="h-3 w-3" />
-              <span className="hidden sm:inline">
-                {dataMode === 'production' ? 'PROD (Zero-Fabrication)' : 'DEMO SANDBOX'}
-              </span>
-              <span className="sm:hidden font-bold">
-                {dataMode === 'production' ? 'PROD' : 'DEMO'}
-              </span>
-            </button>
+            {process.env.NODE_ENV !== 'production' && (
+              <button
+                type="button"
+                onClick={onToggleDataMode}
+                title="Click to toggle between Demo Fixtures and Zero-Data Clean Production"
+                className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
+                  dataMode === 'production'
+                    ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/50 hover:bg-emerald-900/40'
+                    : 'bg-amber-950/30 text-amber-300 border-amber-500/40 hover:bg-amber-900/40'
+                }`}
+              >
+                <Database className="h-3 w-3" />
+                <span className="hidden sm:inline">
+                  {dataMode === 'production' ? 'PROD (Zero-Fabrication)' : 'DEMO SANDBOX'}
+                </span>
+                <span className="sm:hidden font-bold">
+                  {dataMode === 'production' ? 'PROD' : 'DEMO'}
+                </span>
+              </button>
+            )}
 
             {/* Authenticated Account, Direct Discord/Telegram Linking & Sign Out */}
             {authUser ? (
@@ -229,7 +245,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 ) : (
                   <a
-                    href={`/api/discord/connect?mode=user&redirect=true&intent=${workspaceMode === 'owner' ? 'owner' : 'member'}`}
+                    href={`/api/discord/connect?mode=user&redirect=true&intent=${workspaceMode === 'owner' ? 'owner' : 'member'}&returnTo=${encodeURIComponent('/')}`}
                     target="_top"
                     title={isRtl ? 'إضافة وربط حساب Discord' : 'Add & Link your Discord account'}
                     className="flex items-center gap-1 rounded-md border border-[#5865F2]/50 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-2 py-0.5 text-[11px] font-semibold text-[#9aa8ff] transition-colors whitespace-nowrap"
@@ -251,7 +267,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 ) : (
                   <a
-                    href={`/api/auth/telegram/authorize?redirect=true&intent=${workspaceMode === 'owner' ? 'owner' : 'member'}`}
+                    href={`/api/auth/telegram/authorize?redirect=true&intent=${workspaceMode === 'owner' ? 'owner' : 'member'}&returnTo=${encodeURIComponent('/')}`}
                     target="_top"
                     title={isRtl ? 'إضافة وربط حساب Telegram' : 'Add & Link your Telegram account'}
                     className="flex items-center gap-1 rounded-md border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2 py-0.5 text-[11px] font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
@@ -264,7 +280,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenAccountSettings}
-                  title="Account & Linked Profiles Settings"
+                  title={isRtl ? 'إعدادات الحساب والربط' : 'Account & Linked Profiles Settings'}
                   className="flex items-center gap-1.5 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 rounded-md px-2 py-0.5 transition-colors cursor-pointer"
                 >
                   <span className="h-2 w-2 rounded-full bg-emerald-400" />
@@ -277,11 +293,11 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onSignOut}
-                  title="Sign out of your account"
+                  title={isRtl ? 'تسجيل الخروج' : 'Sign out of your account'}
                   className="flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-rose-300 transition-colors"
                 >
                   <LogOut className="h-3 w-3" />
-                  <span className="hidden md:inline">Sign Out</span>
+                  <span className="hidden md:inline">{isRtl ? 'خروج' : 'Sign Out'}</span>
                 </button>
               </div>
             ) : (
@@ -398,7 +414,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Zone 3: Community Selector, Create Community, Lang Toggle, Refresh & Primary CTA */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* Grouped Community Switcher (Owned vs Joined) */}
+          {/* Grouped Community Switcher (Owned vs Joined vs Discover) */}
           <select
             aria-label={isRtl ? 'تبديل المجتمع' : 'Switch community'}
             value={currentCommunityId}
@@ -409,7 +425,7 @@ export const Header: React.FC<HeaderProps> = ({
               <optgroup label={isRtl ? 'المجموعات والخوادم التي أملكها' : 'My Owned Groups & Servers'}>
                 {ownedCommunities.map((c) => (
                   <option key={c.id} value={c.id}>
-                    [Owner] {c.name}
+                    {isRtl ? `[مالك] ${c.name}` : `[Owner] ${c.name}`}
                   </option>
                 ))}
               </optgroup>
@@ -423,16 +439,25 @@ export const Header: React.FC<HeaderProps> = ({
                 ))}
               </optgroup>
             )}
+            {discoverCommunities.length > 0 && (
+              <optgroup label={isRtl ? 'اكتشف مجتمعات أخرى' : 'Discover Open Communities'}>
+                {discoverCommunities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
 
           {/* Create Community Button */}
           <button
             onClick={onOpenCreateCommunity}
-            title="Create a new community and become its founding owner"
+            title={isRtl ? 'أنشئ مجتمعاً جديداً لتصبح مالكه المؤسس' : 'Create a new community and become its founding owner'}
             className="flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs font-medium text-slate-300 hover:text-white hover:border-slate-600 transition-colors"
           >
             <Building2 className="h-3.5 w-3.5 text-indigo-400" />
-            <span className="hidden xl:inline">+ New Community</span>
+            <span className="hidden xl:inline">{isRtl ? '+ مجتمع جديد' : '+ New Community'}</span>
           </button>
 
           {/* Quick Jump Search (Cmd/Ctrl + K) */}

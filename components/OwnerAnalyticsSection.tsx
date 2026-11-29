@@ -27,6 +27,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
   onRefresh
 }) => {
   const t = translations[lang];
+  const isAr = lang === 'ar';
 
   const [activeSubTab, setActiveSubTab] = useState<'analytics' | 'recovery' | 'agentKits'>('analytics');
   const [executingAgentId, setExecutingAgentId] = useState<string | null>(null);
@@ -97,7 +98,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
       {feedback && (
         <div
           className={`rounded-xl border p-3 text-xs flex items-center justify-between gap-2 ${
@@ -113,7 +114,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
 
       {/* Subnav */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-4 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setActiveSubTab('analytics')}
@@ -121,7 +122,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
               activeSubTab === 'analytics' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Outcome Analytics (Owner-4)
+            {isAr ? 'تحليلات النتائج' : 'Outcome Analytics (Owner-4)'}
           </button>
           <button
             type="button"
@@ -130,7 +131,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
               activeSubTab === 'recovery' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Member Recovery (Owner-6) ({recoveryCandidates.length})
+            {isAr ? `استعادة تفاعل الأعضاء (${recoveryCandidates.length})` : `Member Recovery (Owner-6) (${recoveryCandidates.length})`}
           </button>
           <button
             type="button"
@@ -139,7 +140,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
               activeSubTab === 'agentKits' ? 'border-b-2 border-indigo-500 text-indigo-400' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Community Agent Kits (Owner-8) ({agentKits.length})
+            {isAr ? `أتمتة سير العمل (${agentKits.length})` : `Community Agent Kits (Owner-8) (${agentKits.length})`}
           </button>
         </div>
       </div>
@@ -148,13 +149,17 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
       {activeSubTab === 'analytics' && (
         <div className="space-y-6">
           <p className="text-xs text-slate-400">
-            Zero fake numbers. Every metric is computed dynamically from persisted transactions, avoiding opaque global scoreboards.
+            {isAr
+              ? 'أرقام حقيقية 100%: يُحسب كل مؤشر ديناميكياً من العمليات المسجلة في قاعدة البيانات دون أي أرقام وهمية.'
+              : 'Zero fake numbers. Every metric is computed dynamically from persisted transactions, avoiding opaque global scoreboards.'}
           </p>
 
           {/* Metric Grids */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-              <span className="text-[11px] text-slate-400 block mb-1">Offer Match Rate</span>
+              <span className="text-[11px] text-slate-400 block mb-1">
+                {isAr ? 'معدل مطابقة العروض' : 'Offer Match Rate'}
+              </span>
               <span className="text-2xl font-bold font-mono text-white tabular-nums">
                 {analytics.totalRequests > 0
                   ? Math.round((analytics.requestsWithOffers / analytics.totalRequests) * 100)
@@ -162,12 +167,16 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                 %
               </span>
               <span className="text-[11px] text-slate-500 block mt-1">
-                {analytics.requestsWithOffers} of {analytics.totalRequests} requests
+                {isAr
+                  ? `${analytics.requestsWithOffers} من ${analytics.totalRequests} طلب`
+                  : `${analytics.requestsWithOffers} of ${analytics.totalRequests} requests`}
               </span>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-              <span className="text-[11px] text-slate-400 block mb-1">Task Completion Rate</span>
+              <span className="text-[11px] text-slate-400 block mb-1">
+                {isAr ? 'نسبة إنجاز المهام' : 'Task Completion Rate'}
+              </span>
               <span className="text-2xl font-bold font-mono text-indigo-400 tabular-nums">
                 {analytics.tasksAssigned > 0
                   ? Math.round((analytics.tasksCompleted / analytics.tasksAssigned) * 100)
@@ -175,27 +184,33 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                 %
               </span>
               <span className="text-[11px] text-slate-500 block mt-1">
-                {analytics.tasksCompleted} of {analytics.tasksAssigned} deliverables
+                {isAr
+                  ? `${analytics.tasksCompleted} من ${analytics.tasksAssigned} مخرجات`
+                  : `${analytics.tasksCompleted} of ${analytics.tasksAssigned} deliverables`}
               </span>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-              <span className="text-[11px] text-slate-400 block mb-1">Response Time (Avg)</span>
+              <span className="text-[11px] text-slate-400 block mb-1">
+                {isAr ? 'متوسط سرعة الاستجابة' : 'Response Time (Avg)'}
+              </span>
               <span className="text-2xl font-bold font-mono text-sky-400 tabular-nums">
                 {analytics.avgHoursToFirstOffer}h
               </span>
               <span className="text-[11px] text-slate-500 block mt-1">
-                From NeedSignal to first offer
+                {isAr ? 'من نشر الطلب لأول عرض' : 'From NeedSignal to first offer'}
               </span>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-              <span className="text-[11px] text-slate-400 block mb-1">Review Backlog</span>
+              <span className="text-[11px] text-slate-400 block mb-1">
+                {isAr ? 'قائمة انتظار المراجعة' : 'Review Backlog'}
+              </span>
               <span className="text-2xl font-bold font-mono text-amber-400 tabular-nums">
                 {analytics.reviewBacklog}
               </span>
               <span className="text-[11px] text-slate-500 block mt-1">
-                Submissions awaiting audit
+                {isAr ? 'مساهمات بانتظار التدقيق' : 'Submissions awaiting audit'}
               </span>
             </div>
           </div>
@@ -205,13 +220,15 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
             {/* Category Breakdown */}
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
               <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                Contribution Category Volume
+                {isAr ? 'حجم المساهمات حسب التصنيف' : 'Contribution Category Volume'}
               </h4>
               <div className="space-y-2">
                 {analytics.categoryBreakdown.map((cat) => (
                   <div key={cat.categoryId} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-800/60">
                     <span className="text-slate-300">{cat.name}</span>
-                    <span className="font-mono text-indigo-400 font-semibold tabular-nums">{cat.count} records</span>
+                    <span className="font-mono text-indigo-400 font-semibold tabular-nums">
+                      {cat.count} {isAr ? 'سجل' : 'records'}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -220,23 +237,31 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
             {/* Link System Aggregations */}
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
               <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                Community Links Cumulative Attribution
+                {isAr ? 'أداء روابط الإجراءات التراكمي' : 'Community Links Cumulative Attribution'}
               </h4>
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">Total Inbound Visits</span>
+                  <span className="text-slate-500 text-[11px] block">
+                    {isAr ? 'إجمالي الزيارات الواردة' : 'Total Inbound Visits'}
+                  </span>
                   <span className="text-lg font-bold font-mono text-white tabular-nums">{analytics.linkTotals.visits}</span>
                 </div>
                 <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">Action Initiations</span>
+                  <span className="text-slate-500 text-[11px] block">
+                    {isAr ? 'بدء الإجراءات' : 'Action Initiations'}
+                  </span>
                   <span className="text-lg font-bold font-mono text-slate-300 tabular-nums">{analytics.linkTotals.starts}</span>
                 </div>
                 <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">Form Submissions</span>
+                  <span className="text-slate-500 text-[11px] block">
+                    {isAr ? 'الإرسالات المكتملة' : 'Form Submissions'}
+                  </span>
                   <span className="text-lg font-bold font-mono text-indigo-400 tabular-nums">{analytics.linkTotals.submissions}</span>
                 </div>
                 <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">Verified Results</span>
+                  <span className="text-slate-500 text-[11px] block">
+                    {isAr ? 'النتائج المعتمدة' : 'Verified Results'}
+                  </span>
                   <span className="text-lg font-bold font-mono text-emerald-400 tabular-nums">{analytics.linkTotals.verifiedOutcomes}</span>
                 </div>
               </div>
@@ -250,10 +275,12 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
         <div className="space-y-4">
           <div className="rounded-lg border border-slate-800 bg-slate-900/30 p-4">
             <h4 className="text-xs font-bold text-white mb-1">
-              Privacy-Respecting Engagement Signals (Owner-6)
+              {isAr ? 'مؤشرات التفاعل المحترمة للخصوصية' : 'Privacy-Respecting Engagement Signals (Owner-6)'}
             </h4>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Detects members with decreasing activity using only authorized on-platform interactions. Enables community owners to offer targeted support without intrusive surveillance.
+              {isAr
+                ? 'يرصد الأعضاء ذوي التفاعل المنخفض بناءً على التفاعلات المصرح بها داخل المنصة فقط، لتمكين المالك من إرسال دعوة لطيفة للدعم دون أي تجسس.'
+                : 'Detects members with decreasing activity using only authorized on-platform interactions. Enables community owners to offer targeted support without intrusive surveillance.'}
             </p>
           </div>
 
@@ -276,15 +303,20 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                       {cand.user?.name}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      Role: {cand.role} · Last Active: {new Date(cand.lastActive).toLocaleDateString()}
+                      {isAr ? 'الدور:' : 'Role:'} {cand.role} · {isAr ? 'آخر نشاط:' : 'Last Active:'}{' '}
+                      {new Date(cand.lastActive).toLocaleDateString()}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-4 text-xs font-mono">
-                  <div className="text-right">
-                    <span className="text-slate-400 text-[11px] block">Contributions</span>
-                    <span className="text-white">{cand.totalContributions} verified</span>
+                  <div className={isAr ? 'text-left' : 'text-right'}>
+                    <span className="text-slate-400 text-[11px] block">
+                      {isAr ? 'المساهمات' : 'Contributions'}
+                    </span>
+                    <span className="text-white">
+                      {cand.totalContributions} {isAr ? 'موثقة' : 'verified'}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -293,7 +325,11 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                     className="flex items-center gap-1.5 rounded-md border border-indigo-700 bg-indigo-950/40 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-900/60 disabled:opacity-50"
                   >
                     <HeartHandshake className="h-3.5 w-3.5" />
-                    <span>{sendingRecoveryId === cand.user?.id ? 'Sending...' : 'Send Re-engagement Prompt'}</span>
+                    <span>
+                      {sendingRecoveryId === cand.user?.id
+                        ? isAr ? 'جارٍ الإرسال...' : 'Sending...'
+                        : isAr ? 'إرسال دعوة استعادة تفاعل' : 'Send Re-engagement Prompt'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -307,10 +343,12 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
         <div className="space-y-4">
           <div className="rounded-lg border border-slate-800 bg-slate-900/30 p-4">
             <h4 className="text-xs font-bold text-white mb-1">
-              Community Agent Kits & Automation Workflows (Owner-8)
+              {isAr ? 'حزم الأتمتة وسير العمل للمجتمع' : 'Community Agent Kits & Automation Workflows (Owner-8)'}
             </h4>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Configurable, reusable workflow templates for common operations (request triage, review dispatching, event follow-ups). All agents enforce human-in-the-loop approvals.
+              {isAr
+                ? 'قوالب سير عمل قابلة لإعادة الاستخدام لفرز الطلبات وتوزيع المراجعات ومتابعة الفعاليات، مع ضمان الرقابة البشرية المباشرة.'
+                : 'Configurable, reusable workflow templates for common operations (request triage, review dispatching, event follow-ups). All agents enforce human-in-the-loop approvals.'}
             </p>
           </div>
 
@@ -327,7 +365,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                         {lang === 'ar' && kit.nameAr ? kit.nameAr : kit.name}
                       </h4>
                       <span className="text-xs text-slate-500 font-mono">
-                        Trigger: {kit.trigger} · Executions: {kit.executionCount}
+                        {isAr ? 'المشغل:' : 'Trigger:'} {kit.trigger} · {isAr ? 'مرات التنفيذ:' : 'Executions:'} {kit.executionCount}
                       </span>
                     </div>
                   </div>
@@ -339,23 +377,29 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                     className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                   >
                     <Play className="h-3 w-3" />
-                    <span>{executingAgentId === kit.id ? 'Evaluating...' : 'Run Workflow'}</span>
+                    <span>
+                      {executingAgentId === kit.id
+                        ? isAr ? 'جارٍ التقييم...' : 'Evaluating...'
+                        : isAr ? 'تشغيل سير العمل' : 'Run Workflow'}
+                    </span>
                   </button>
                 </div>
 
                 <div className="text-xs text-slate-300 space-y-1">
                   <div>
-                    <span className="text-slate-500">Conditions:</span> {kit.conditions}
+                    <span className="text-slate-500">{isAr ? 'الشروط:' : 'Conditions:'}</span> {kit.conditions}
                   </div>
                   <div>
-                    <span className="text-slate-500">Allowed Actions:</span> {kit.allowedActions.join(' · ')}
+                    <span className="text-slate-500">{isAr ? 'الإجراءات المسموحة:' : 'Allowed Actions:'}</span> {kit.allowedActions.join(' · ')}
                   </div>
                 </div>
 
                 {/* Action log */}
                 {kit.actionLog.length > 0 && (
                   <div className="pt-2 border-t border-slate-800 space-y-1.5 text-[11px] font-mono">
-                    <span className="text-slate-500 block uppercase">Audit History:</span>
+                    <span className="text-slate-500 block uppercase">
+                      {isAr ? 'سجل التدقيق:' : 'Audit History:'}
+                    </span>
                     {kit.actionLog.slice(0, 2).map((log, idx) => (
                       <div key={idx} className="text-slate-400">
                         [{new Date(log.timestamp).toLocaleTimeString()}] {log.action} →{' '}
