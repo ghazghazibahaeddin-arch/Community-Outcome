@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity, isHttpsRequest } from '@/lib/services/auth';
 import { DISCORD_OAUTH_COOKIE_NAME, getDiscordRedirectUri, getVerifiedAppUrl } from '@/lib/services/securityConfig';
+import { generatePkcePair } from '@/lib/services/telegramOidc';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
 import { getRuntimeEnv } from '@/lib/env';
@@ -19,7 +20,8 @@ const REQUIRED_PERM_BITS: Array<{ flag: bigint; label: string }> = [
 async function inspectDiscordGuildPermissions(
   guildId: string,
   token: string,
-  appId: string
+  appId: string,
+  discordApiBase: string
 ): Promise<{
   botPresent: boolean;
   serverName?: string;
@@ -32,9 +34,10 @@ async function inspectDiscordGuildPermissions(
     Authorization: `Bot ${token}`,
     'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
   };
+  const apiBase = discordApiBase.replace(/\/$/, '');
 
   try {
-    const guildRes = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}`, { headers });
+    const guildRes = await fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}`, { headers });
     if (!guildRes.ok) {
       return {
         botPresent: false,
@@ -51,9 +54,9 @@ async function inspectDiscordGuildPermissions(
 
     // Compute real bot role bitfield when possible
     const [memberRes, rolesRes, channelsRes] = await Promise.all([
-      fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(appId)}`, { headers }).catch(() => null),
-      fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/roles`, { headers }).catch(() => null),
-      fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/channels`, { headers }).catch(() => null)
+      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(appId)}`, { headers }).catch(() => null),
+      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/roles`, { headers }).catch(() => null),
+      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/channels`, { headers }).catch(() => null)
     ]);
 
     if (memberRes?.ok && rolesRes?.ok) {
@@ -155,10 +158,12 @@ export async function GET(req: NextRequest, _context?: any) {
 
     const verifiedRedirectUri = getDiscordRedirectUri(env);
     const encodedRedirectUri = encodeURIComponent(verifiedRedirectUri);
+    const oauthBase = (env.DISCORD_OAUTH_BASE_URL || 'https://discord.com').trim().replace(/\/$/, '');
+    const pkce = isUserMode ? generatePkcePair() : null;
 
     const installUrl = isUserMode
-      ? `https://discord.com/api/oauth2/authorize?client_id=${appId}&response_type=code&scope=identify%20email&state=${state}&redirect_uri=${encodedRedirectUri}`
-      : `https://discord.com/api/oauth2/authorize?client_id=${appId}&permissions=${permissions}&scope=bot%20applications.commands&state=${state}&response_type=code&redirect_uri=${encodedRedirectUri}`;
+      ? `${oauthBase}/api/oauth2/authorize?client_id=${encodeURIComponent(appId)}&response_type=code&scope=identify%20guilds%20email&state=${encodeURIComponent(state)}&redirect_uri=${encodedRedirectUri}&code_challenge=${encodeURIComponent(pkce!.codeChallenge)}&code_challenge_method=S256`
+      : `${oauthBase}/api/oauth2/authorize?client_id=${encodeURIComponent(appId)}&permissions=${permissions}&scope=bot%20applications.commands&state=${encodeURIComponent(state)}&response_type=code&redirect_uri=${encodedRedirectUri}`;
 
     const shouldRedirect = url.searchParams.get('redirect') === 'true' || req.headers.get('accept')?.includes('text/html');
     const response = shouldRedirect
@@ -171,7 +176,7 @@ export async function GET(req: NextRequest, _context?: any) {
           redirectUri: verifiedRedirectUri,
           appUrl: getVerifiedAppUrl(env),
           permissionsInteger: permissions,
-          requiredScopes: isUserMode ? ['identify', 'email'] : ['bot', 'applications.commands'],
+          requiredScopes: isUserMode ? ['identify', 'guilds', 'email'] : ['bot', 'applications.commands'],
           requiredPermissions: [
             'View Channels (VIEW_CHANNEL)',
             'Send Messages & Threads',
@@ -190,6 +195,7 @@ export async function GET(req: NextRequest, _context?: any) {
         state,
         mode,
         intent,
+        codeVerifier: pkce?.codeVerifier,
         communityId: communityId || undefined,
         returnTo: returnTo || undefined,
         createdAt: Date.now()
@@ -254,6 +260,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     const token = (env.DISCORD_BOT_TOKEN || '').trim();
     const appId = (env.DISCORD_APPLICATION_ID || '1565501338597462099').trim();
+    const discordApiBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
     if (!token) {
       return NextResponse.json(
         {
@@ -264,7 +271,7 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    const check = await inspectDiscordGuildPermissions(cleanServerId, token, appId);
+    const check = await inspectDiscordGuildPermissions(cleanServerId, token, appId, discordApiBase);
     if (!check.botPresent) {
       return NextResponse.json(
         {
@@ -284,8 +291,19 @@ export async function POST(req: NextRequest, _context?: any) {
       cleanServerId,
       actualServerName,
       resolvedChannelId || 'default',
-      check.grantedPermissions
+      check.grantedPermissions,
+      authUser.id
     );
+    if (!result.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          conflict: Boolean((result as any).conflict),
+          error: result.message || 'Unable to connect Discord server'
+        },
+        { status: (result as any).conflict ? 409 : 400 }
+      );
+    }
 
     const db = getDatabase();
     const comm = db.communities.find((c) => c.id === communityId);

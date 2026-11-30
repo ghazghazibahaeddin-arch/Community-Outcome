@@ -199,6 +199,48 @@ export async function redeemInviteAtomicInSupabase(
   }
 }
 
+export async function consumeMembershipEntryTicketInSupabase(
+  tokenHash: string,
+  externalUserId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<{ consumed: boolean; communityId?: string; externalChatId?: string; reason: string } | null> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) return null;
+  try {
+    const { data, error } = await client.rpc('consume_membership_entry_ticket', {
+      p_token_hash: tokenHash,
+      p_external_user_id: externalUserId
+    });
+    if (error || !Array.isArray(data) || data.length === 0) return null;
+    return {
+      consumed: Boolean(data[0].consumed),
+      communityId: data[0].community_id || undefined,
+      externalChatId: data[0].external_chat_id || undefined,
+      reason: String(data[0].reason || '')
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteCommunityConnectionFromSupabase(
+  platform: 'discord' | 'telegram',
+  externalChatId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !externalChatId) return;
+  try {
+    await client
+      .from('community_connections')
+      .delete()
+      .eq('platform', platform)
+      .eq('external_chat_id', externalChatId);
+  } catch (err: any) {
+    console.warn('[Supabase Connection Delete Warning]:', err?.message || err);
+  }
+}
+
 export async function acceptOfferAtomicInSupabase(
   offerId: string,
   explicitEnv?: CloudflareEnv
@@ -352,7 +394,7 @@ export async function syncDatabaseToSupabase(
       );
     }
 
-    // 3. Memberships (including moderation & onboarding fields)
+    // 3. Memberships (including lifecycle status, verification method, timestamps, moderation & onboarding fields)
     if (Array.isArray(dbData.memberships)) {
       count += await safeUpsert(
         client,
@@ -364,6 +406,12 @@ export async function syncDatabaseToSupabase(
             community_id: m.communityId,
             user_id: m.userId,
             role: m.role || 'member',
+            status: m.status || (m.moderationStatus === 'suspended' ? 'suspended' : 'verified'),
+            verification_method: m.verificationMethod || 'manual',
+            verified_at: m.verifiedAt || m.joinedAt || null,
+            last_verified_at: m.lastVerifiedAt || m.joinedAt || null,
+            revoked_at: m.revokedAt || null,
+            revocation_reason: m.revocationReason || null,
             joined_at: m.joinedAt || new Date().toISOString(),
             first_meaningful_action_at: m.firstMeaningfulActionAt || null,
             onboarding_status: m.onboardingStatus || 'started',
@@ -373,6 +421,95 @@ export async function syncDatabaseToSupabase(
           })),
         'id',
         criticalErrors
+      );
+    }
+
+    // 3b. External Auth Accounts
+    if (Array.isArray(dbData.externalAuthAccounts)) {
+      count += await safeUpsert(
+        client,
+        'external_auth_accounts',
+        dbData.externalAuthAccounts
+          .filter((a: any) => userIds.has(a.userId) && a.provider && a.providerUserId)
+          .map((a: any) => ({
+            id: a.id,
+            user_id: a.userId,
+            provider: a.provider,
+            provider_user_id: a.providerUserId,
+            provider_username: a.providerUsername || null,
+            provider_email: a.providerEmail || null,
+            verified_email: Boolean(a.verifiedEmail),
+            linked_at: a.linkedAt || new Date().toISOString(),
+            last_authenticated_at: a.lastAuthenticatedAt || null
+          }))
+      );
+    }
+
+    // 3c. Community Connections
+    if (Array.isArray(dbData.communityConnections)) {
+      count += await safeUpsert(
+        client,
+        'community_connections',
+        dbData.communityConnections
+          .filter((c: any) => commIds.has(c.communityId) && c.platform && c.externalChatId)
+          .map((c: any) => ({
+            id: c.id,
+            community_id: c.communityId,
+            platform: c.platform,
+            external_chat_id: c.externalChatId,
+            external_chat_name: c.externalChatName || null,
+            connection_status: c.connectionStatus || 'connected_and_verified',
+            bot_installed: Boolean(c.botInstalled),
+            permissions_verified: Boolean(c.permissionsVerified),
+            connected_by: c.connectedBy || null,
+            connected_at: c.connectedAt || new Date().toISOString(),
+            last_verified_at: c.lastVerifiedAt || null
+          }))
+      );
+    }
+
+    // 3d. External Memberships
+    if (Array.isArray(dbData.externalMemberships)) {
+      count += await safeUpsert(
+        client,
+        'external_memberships',
+        dbData.externalMemberships
+          .filter((em: any) => commIds.has(em.communityId) && em.platform && em.externalChatId && em.externalUserId)
+          .map((em: any) => ({
+            id: em.id,
+            platform: em.platform,
+            external_chat_id: em.externalChatId,
+            external_user_id: em.externalUserId,
+            community_id: em.communityId,
+            user_id: userIds.has(em.userId) ? em.userId : null,
+            status: em.status || 'verified',
+            verification_method: em.verificationMethod || null,
+            last_verified_at: em.lastVerifiedAt || new Date().toISOString()
+          }))
+      );
+    }
+
+    // 3e. Membership Entry Tickets
+    if (Array.isArray(dbData.membershipEntryTickets)) {
+      count += await safeUpsert(
+        client,
+        'membership_entry_tickets',
+        dbData.membershipEntryTickets
+          .filter((t: any) => commIds.has(t.communityId) && t.tokenHash)
+          .slice(0, 250)
+          .map((t: any) => ({
+            id: t.id,
+            token_hash: t.tokenHash,
+            platform: t.platform,
+            external_user_id: t.externalUserId,
+            external_chat_id: t.externalChatId,
+            community_id: t.communityId,
+            user_id: t.userId || null,
+            status: t.status || 'active',
+            created_at: t.createdAt || new Date().toISOString(),
+            expires_at: t.expiresAt,
+            used_at: t.usedAt || null
+          }))
       );
     }
 
@@ -1242,7 +1379,11 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       paymentEventsRows,
       botStatesRows,
       botLogsRows,
-      kvRows
+      kvRows,
+      extAuthRows,
+      commConnsRows,
+      extMemsRows,
+      entryTicketsRows
     ] = await Promise.all([
       client.from('users').select('*'),
       client.from('auth_accounts').select('*'),
@@ -1285,7 +1426,11 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       safeSelect(client, 'payment_webhook_events', 'received_at', 200),
       safeSelect(client, 'bot_conversation_states', 'updated_at', 300),
       safeSelect(client, 'bot_interaction_logs', 'created_at', 300),
-      safeSelect(client, 'app_state_kv')
+      safeSelect(client, 'app_state_kv'),
+      safeSelect(client, 'external_auth_accounts'),
+      safeSelect(client, 'community_connections'),
+      safeSelect(client, 'external_memberships'),
+      safeSelect(client, 'membership_entry_tickets', 'created_at', 250)
     ]);
 
     if (usersRes.error || commsRes.error) {
@@ -1353,6 +1498,12 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       communityId: m.community_id,
       userId: m.user_id,
       role: m.role || 'member',
+      status: m.status || (m.moderation_status === 'suspended' ? 'suspended' : 'verified'),
+      verificationMethod: m.verification_method || 'manual',
+      verifiedAt: m.verified_at || m.joined_at || undefined,
+      lastVerifiedAt: m.last_verified_at || m.joined_at || undefined,
+      revokedAt: m.revoked_at || undefined,
+      revocationReason: m.revocation_reason || undefined,
       joinedAt: m.joined_at,
       firstMeaningfulActionAt: m.first_meaningful_action_at || undefined,
       onboardingStatus: m.onboarding_status || 'first_action_completed',
@@ -1851,6 +2002,54 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
         latencyMs: l.latency_ms ?? undefined,
         metadata: l.metadata || {},
         createdAt: l.created_at
+      })),
+      externalAuthAccounts: (extAuthRows || []).map((a: any) => ({
+        id: a.id,
+        userId: a.user_id,
+        provider: a.provider,
+        providerUserId: a.provider_user_id,
+        providerUsername: a.provider_username || undefined,
+        providerEmail: a.provider_email || undefined,
+        verifiedEmail: Boolean(a.verified_email),
+        linkedAt: a.linked_at,
+        lastAuthenticatedAt: a.last_authenticated_at || undefined
+      })),
+      communityConnections: (commConnsRows || []).map((c: any) => ({
+        id: c.id,
+        communityId: c.community_id,
+        platform: c.platform,
+        externalChatId: c.external_chat_id,
+        externalChatName: c.external_chat_name || '',
+        connectionStatus: c.connection_status || 'connected_and_verified',
+        botInstalled: Boolean(c.bot_installed),
+        permissionsVerified: Boolean(c.permissions_verified),
+        connectedBy: c.connected_by || undefined,
+        connectedAt: c.connected_at,
+        lastVerifiedAt: c.last_verified_at || undefined
+      })),
+      externalMemberships: (extMemsRows || []).map((em: any) => ({
+        id: em.id,
+        platform: em.platform,
+        externalChatId: em.external_chat_id,
+        externalUserId: em.external_user_id,
+        communityId: em.community_id,
+        userId: em.user_id || undefined,
+        status: em.status || 'verified',
+        verificationMethod: em.verification_method || undefined,
+        lastVerifiedAt: em.last_verified_at
+      })),
+      membershipEntryTickets: (entryTicketsRows || []).map((t: any) => ({
+        id: t.id,
+        tokenHash: t.token_hash,
+        platform: t.platform,
+        externalUserId: t.external_user_id,
+        externalChatId: t.external_chat_id,
+        communityId: t.community_id,
+        userId: t.user_id || undefined,
+        status: t.status || 'active',
+        createdAt: t.created_at,
+        expiresAt: t.expires_at,
+        usedAt: t.used_at || undefined
       })),
       dataMode: singletonKv?.dataMode || undefined,
       processedInteractionIds: Array.isArray(singletonKv?.processedInteractionIds)

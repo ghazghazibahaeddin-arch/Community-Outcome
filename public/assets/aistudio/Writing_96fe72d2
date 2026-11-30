@@ -1,0 +1,400 @@
+COMMUNITY OS — FIX MEMBER IDENTITY, COMMUNITY DISCOVERY & MEMBERSHIP ROUTING
+
+أريد إصلاحاً جذرياً لمنطق تسجيل دخول الأعضاء واكتشاف المجتمعات وربط حساباتهم بمجموعات Telegram وخوادم Discord الصحيحة.
+
+المشكلة
+
+هناك خلل في منطق MEMBERS:
+
+عندما يسجل شخص الدخول إلى Community OS باستخدام Telegram أو Discord، كيف تعرف المنصة بالضبط أي مجموعة أو خادم ينتمي إليه ويريد الدخول إليه؟
+
+لا أريد أن تعتمد المنصة على تخمين المجموعة أو آخر مجتمع تم ربطه أو معرف مجتمع افتراضي أو أول سجل في قاعدة البيانات.
+
+أريد نظاماً حقيقياً يدعم المستخدم الذي ينتمي إلى مجتمعات متعددة، على Telegram وDiscord معاً.
+
+لا تعِد بناء المشروع من الصفر. افحص البنية الحالية وأصلحها مع الحفاظ على جميع الميزات.
+
+1. افصل بين الهويات الثلاث
+
+يجب عدم الخلط بين:
+
+- Community OS Account: حساب الشخص في المنصة.
+- External Platform Identity: هويته في Telegram أو Discord.
+- Community Membership: عضويته الفعلية داخل مجتمع محدد.
+
+يجب أن يكون لكل حساب خارجي ربط موثق بحساب المنصة، ولكل عضوية مجتمع سجل مستقل.
+
+لا تفترض أن Telegram User ID أو Discord User ID يساوي Community OS User ID.
+
+لا تربط حسابين لمجرد تشابه أسماء المستخدمين.
+
+2. Discord — اكتشاف خوادم العضو الصحيحة
+
+أصلح تدفق Discord User OAuth.
+
+أثناء تسجيل الدخول، اطلب الصلاحيات اللازمة:
+
+- identify
+- guilds
+- email عند الحاجة فقط
+
+استخدم Discord OAuth2 Authorization Code Flow مع حماية state وPKCE حسب المعمارية الحالية.
+
+بعد نجاح المصادقة:
+
+1. اجلب هوية المستخدم من /users/@me.
+2. اجلب الخوادم التي ينتمي إليها من /users/@me/guilds باستخدام صلاحية guilds.
+3. اجلب قائمة خوادم Discord المرتبطة فعلياً بـ Community OS.
+4. قارن Discord Guild IDs بين القائمتين.
+5. تحقق من أن التكامل مع الخادم نشط وأن البوت مثبت فعلياً في الخادم.
+6. لا تعرض للمستخدم مجتمعات لم يثبت أنه عضو فيها.
+7. اعرض فقط المجتمعات المطابقة والمؤهلة للدخول.
+
+إذا كان المستخدم عضواً في مجتمع واحد فقط، افتحه مباشرة.
+
+إذا كان عضواً في أكثر من مجتمع، اعرض شاشة اختيار المجتمع.
+
+إذا لم يكن عضواً في أي مجتمع مرتبط، اعرض رسالة واضحة وخيار الانضمام باستخدام رابط دعوة صالح.
+
+إذا كان عضواً في خادم Discord لكن البوت غير مثبت أو الخادم غير مربوط بـ Community OS، وضح أن الخادم غير متكامل بدلاً من إظهار بيانات غير صحيحة.
+
+لا تعتبر مجرد نجاح Discord Login دليلاً على عضوية مجتمع معين.
+
+3. Telegram — استخدام طريقة صحيحة لاكتشاف المجموعة
+
+مهم جداً:
+
+Telegram OIDC يثبت هوية المستخدم لكنه لا يوفر قائمة تلقائية بجميع مجموعات Telegram التي ينتمي إليها.
+
+لا تحاول اختراع API أو استخدام Telegram OIDC لاكتشاف مجموعات العضو.
+
+نفذ عملية ربط صريحة تعتمد على المجموعة التي بدأ منها المستخدم عملية الدخول.
+
+Member Entry Flow
+
+عندما يكون العضو داخل مجموعة Telegram:
+
+1. يكتب /hub أو يضغط زر Community OS الذي نشره البوت.
+2. يستقبل Telegram Webhook التفاعل.
+3. يستخرج النظام:
+   - Telegram User ID.
+   - Telegram Chat ID.
+   - Chat Type.
+   - Bot ID.
+   - الوقت ومعرف التحديث.
+4. يحدد المجتمع من خلال Chat ID المسجل والمرتبط بـ Community OS.
+5. يتحقق من أن الحساب مرتبط بهوية Telegram المناسبة.
+6. ينشئ One-Time Membership/Login Ticket مشفراً أو عشوائياً قوياً.
+7. يربط التذكرة مؤقتاً بالمستخدم والمجموعة والمجتمع.
+8. يرسل البوت زر Open Community OS.
+9. يفتح العضو الرابط ويدخل إلى حسابه أو يربط Telegram بحسابه الحالي.
+10. يتحقق الخادم من تطابق Telegram User ID مع صاحب التذكرة.
+11. يتحقق من صلاحية التذكرة وعدم استخدامها أو انتهاء مدتها.
+12. يتحقق من عضوية الشخص في المجموعة وفق الإمكانيات الرسمية لـ Telegram.
+13. يسجل عضوية العضو في المجتمع الصحيح.
+14. يفتح له Member Space الخاص بذلك المجتمع.
+
+يجب أن تكون التذكرة:
+
+- قصيرة العمر.
+- تستخدم مرة واحدة.
+- مرتبطة بحساب محدد ومجموعة محددة.
+- غير قابلة للتعديل عبر المتصفح.
+- غير قابلة لإعادة الاستخدام في مجتمع آخر.
+
+لا تثق بـ communityId أو chatId يرسله المتصفح دون التحقق من الخادم.
+
+Telegram Membership Verification
+
+استخدم Telegram Bot API للتحقق من عضوية المستخدم في المجموعة، بما في ذلك getChatMember عند الحاجة.
+
+إذا كانت صلاحيات البوت غير كافية للتحقق الموثوق، اعرض حالة Verification Pending أو Permission Required.
+
+لا تسجل العضوية Verified دون دليل.
+
+راعِ أن getChatMember مضمون للتحقق من المستخدمين الآخرين عندما يكون البوت مشرفاً في المجموعة.
+
+لا تدّعِ أن المنصة تعرف جميع مجموعات المستخدم من Telegram OIDC.
+
+Direct Member Entry
+
+إذا دخل العضو إلى الموقع مباشرة باستخدام Telegram دون الدخول من رابط مجموعة أو تفاعل داخلها:
+
+اعرض شاشة:
+
+- Select an existing linked community, إن وجدت عضويات موثقة سابقة.
+- Join a Community عبر رابط دعوة أو رمز انضمام صالح.
+- Connect from a Telegram Group عبر أمر /hub داخل المجموعة.
+
+لا تخترع مجموعة تلقائياً ولا تمنح العضوية بناءً على اسم المستخدم.
+
+4. Owner Community Connection Flow
+
+أصلح كذلك طريقة ربط أصحاب المجموعات.
+
+Telegram Owner
+
+عندما يضغط صاحب الحساب Connect Telegram Group:
+
+1. أنشئ Connection Challenge مؤقتاً.
+2. أعطه رابط إضافة البوت إلى مجموعة Telegram أو تعليمات ربط واضحة.
+3. بعد إضافة البوت، يطلب النظام من المسؤول تنفيذ /connect مع رمز التحقق في المجموعة المطلوبة.
+4. يستقبل البوت chat_id وuser_id من تحديث Telegram الحقيقي.
+5. يتحقق من هوية المسؤول وصلاحياته داخل المجموعة.
+6. يتحقق من أن البوت موجود ويملك الصلاحيات الضرورية.
+7. يربط chat_id بـ communityId الخاص بطلب الربط فقط.
+8. يستهلك رمز التحقق.
+9. يسجل الربط في قاعدة البيانات.
+10. يعرض اسم المجموعة وحالتها الحقيقية في Owner Workspace.
+
+لا تسمح بربط مجموعة بمجتمع آخر باستخدام challenge منتهي أو مستخدم آخر أو رمز مستخدم سابقاً.
+
+لا تسمح لعضو عادي بربط مجموعة بصفته Owner.
+
+Discord Owner
+
+عندما يربط صاحب الخادم Discord:
+
+1. افتح OAuth2 bot installation flow.
+2. استقبل guild_id الحقيقي من callback.
+3. تحقق من هوية المستخدم الذي بدأ التثبيت.
+4. تحقق من صلاحياته الإدارية الفعلية في الخادم.
+5. تحقق من وجود البوت.
+6. اربط guild_id بـ communityId الصحيح.
+7. احفظ حالة التكامل.
+8. لا تنشئ ربطاً مكرراً للخادم نفسه.
+9. اعرض الخادم الصحيح في Owner Workspace.
+
+افصل بين User OAuth وBot Installation؛ فهما عمليتان مختلفتان.
+
+5. Database Architecture
+
+راجع مخطط قاعدة البيانات الحالي وعدله دون حذف بيانات المستخدمين.
+
+يجب دعم كيانات منطقية منفصلة:
+
+A. users
+حسابات Community OS.
+
+B. auth_accounts
+ربط حسابات OAuth الخارجية بحساب Community OS.
+
+Unique:
+(provider, provider_user_id)
+
+C. communities
+المجتمعات المسجلة.
+
+D. community_connections
+ربط المجتمع بتكامل خارجي.
+
+Fields:
+
+- id
+- community_id
+- platform
+- external_chat_id
+- external_chat_name
+- connection_status
+- bot_installed
+- permissions_verified
+- connected_by
+- connected_at
+- last_verified_at
+
+Unique:
+(platform, external_chat_id)
+
+E. community_memberships
+عضويات الأشخاص داخل المجتمعات.
+
+Fields:
+
+- id
+- community_id
+- user_id
+- role
+- status
+- verification_method
+- verified_at
+- last_verified_at
+- created_at
+
+Unique:
+(community_id, user_id)
+
+F. external_memberships أو كيان مكافئ لحفظ معرف المستخدم الخارجي في المجموعة:
+
+- platform
+- external_chat_id
+- external_user_id
+- community_id
+- user_id
+- status
+- last_verified_at
+
+استخدم قيوداً وفهارس تمنع الازدواجية والتضارب.
+
+تأكد من أن التصميم يسمح بربط مستخدم واحد بأكثر من مجتمع، وبأكثر من منصة.
+
+استخدم Supabase PostgreSQL باعتبارها مصدر البيانات الدائم.
+
+6. Active Community Context
+
+أصلح منطق دخول Member Space.
+
+يجب أن يكون للعضو Active Community محدد.
+
+عند تغيير المجتمع:
+
+- غيّر سياق الصفحات والبيانات.
+- حمّل الطلبات الخاصة بالمجتمع المختار فقط.
+- حمّل المهام الخاصة بالمجتمع المختار فقط.
+- حمّل المساهمات الخاصة بالمجتمع المختار فقط.
+- اعرض أعضاء المجتمع المختار فقط.
+- طبّق دور المستخدم في المجتمع المختار فقط.
+
+لا تستخدم global user role لتحديد صلاحياته في جميع المجتمعات.
+
+لا تثق بالقيمة التي يرسلها Frontend لتحديد activeCommunityId دون التحقق من وجود عضوية وصلاحية للمستخدم في الخادم.
+
+يجب التحقق من العضوية في كل API حساس.
+
+7. Members Workspace — إصلاح العرض والصلاحيات
+
+أصلح Members بحيث:
+
+بالنسبة إلى Owner:
+
+- يعرض أعضاء المجتمع الذي يملكه فقط.
+- يعرض المنصة الخارجية المرتبط بها كل عضو.
+- يعرض حالة العضوية.
+- يعرض آخر تحقق.
+- يميز بين Member وModerator وAdmin وOwner.
+- يسمح بإدارة الأدوار فقط للمستخدمين المخولين.
+
+بالنسبة إلى Member:
+
+- يرى ملفه الخاص داخل المجتمع المحدد.
+- لا يرى قائمة الأعضاء الخاصة أو بياناتهم غير المسموح بها.
+- يستطيع معرفة المجتمعات المرتبط بها حسابه.
+- يستطيع التبديل بين المجتمعات التي ثبتت عضويته فيها فقط.
+
+لا تعرض أعضاء من Discord وTelegram مجتمعين تحت مجتمع واحد إلا إذا كان هذا الربط مقصوداً لنفس Community OS Community.
+
+8. Membership Revocation and Reverification
+
+إذا غادر العضو مجموعة Telegram أو خادم Discord:
+
+- لا تمنحه وصولاً دائماً تلقائياً.
+- حدّث حالة العضوية عند وصول إشعار موثوق بالمغادرة.
+- أعد التحقق عند عمليات الدخول الحساسة.
+- تعامل مع فقدان الصلاحيات أو إزالة البوت.
+- حافظ على سجل المساهمات التاريخي وفق سياسة الاحتفاظ بالبيانات.
+- لا تحذف حساب Community OS لمجرد مغادرة المجتمع.
+
+تمييز حالات العضوية:
+
+- Verified.
+- Pending.
+- Left.
+- Removed.
+- Suspended.
+- Verification Expired.
+
+9. Security Requirements
+
+اختبر:
+
+- تغيير communityId يدوياً.
+- استخدام Discord User ID آخر.
+- استخدام Telegram User ID آخر.
+- إعادة استخدام Membership Ticket.
+- فتح رابط مجتمع لم يعد المستخدم عضواً فيه.
+- الدخول إلى Members الخاصة بمجتمع آخر.
+- ترقية عضو لنفسه إلى Owner.
+- الربط المتزامن لمجموعة واحدة بمجتمعين مختلفين.
+- التلاعب بدعوة المجتمع.
+- انتهاء صلاحية OAuth أو Session.
+
+يجب رفض كل وصول غير مصرح به.
+
+10. Mandatory End-to-End Tests
+
+اختبر هذه الحالات فعلياً:
+
+TEST A — Discord user belongs to three servers:
+
+- Server A integrated with Community OS.
+- Server B not integrated.
+- Server C integrated with Community OS.
+- User logs in using Discord.
+- The platform must show only A and C as accessible communities.
+- User selects C.
+- Member Space must load C data only.
+
+TEST B — Telegram user belongs to two groups:
+
+- Group A connected to Community OS.
+- Group B connected to Community OS.
+- User starts /hub inside Group B.
+- Bot must identify Group B from the real chat ID.
+- User opens the generated one-time link.
+- The website must open Group B's community only.
+- User must never be routed to Group A accidentally.
+
+TEST C — Direct Telegram login:
+
+- User logs into the website directly.
+- No group context exists.
+- The platform must not guess the group.
+- It must offer previously verified communities or a valid join/link flow.
+
+TEST D — Same user on both platforms:
+
+- User connects Telegram and Discord to one Community OS account.
+- Verify the account linking.
+- Verify each external identity independently.
+- Verify memberships in different communities.
+- Avoid duplicate user accounts.
+
+TEST E — Invalid membership:
+
+- User is authenticated but is not a member of the selected group.
+- The platform must deny member access and explain why.
+
+TEST F — Owner permission:
+
+- Normal member tries to link a server or group.
+- The platform must reject the request.
+- Authorized Owner can complete the process.
+
+11. Final Requirements
+
+- Preserve existing features and data.
+- Repair real logic, not only UI.
+- No fake members.
+- No seeded memberships in production.
+- No default community IDs.
+- No automatic routing based on the first available community.
+- No trust in user-supplied community IDs without authorization.
+- No unsupported assumption that Telegram reveals all group memberships.
+- No global role shared between unrelated communities.
+- No PASS without a real verification result.
+
+Run the tests against production-safe test communities.
+
+Provide a report showing:
+
+1. The exact cause of the membership-routing problem.
+2. Discord OAuth scopes and guild discovery implementation.
+3. Telegram group-context and invite verification implementation.
+4. Database schema changes.
+5. Members page changes.
+6. Owner connection flow changes.
+7. Security test results.
+8. Real end-to-end test results.
+9. Files modified.
+10. Any remaining blocked configuration.
+
+Start by auditing the existing code, then implement and test the complete correction. Do not respond with a plan only.

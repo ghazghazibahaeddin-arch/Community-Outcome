@@ -69,12 +69,13 @@ export async function POST(req: NextRequest, _context?: any) {
         return NextResponse.json({ success: true, result });
       }
 
+      const discordApiBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
       try {
         const headers = {
           Authorization: `Bot ${token}`,
           'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
         };
-        const apiRes = await fetch('https://discord.com/api/v10/users/@me', { headers });
+        const apiRes = await fetch(`${discordApiBase}/users/@me`, { headers });
 
         if (!apiRes.ok) {
           const errData = ((await apiRes.json().catch(() => ({}))) || {}) as any;
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
 
         const botUser = (await apiRes.json()) as any;
-        const inviteUrl = `https://discord.com/api/oauth2/authorize?client_id=${appId}&permissions=277025774752&scope=bot%20applications.commands`;
+        const inviteUrl = `${(env.DISCORD_OAUTH_BASE_URL || 'https://discord.com').trim().replace(/\/$/, '')}/api/oauth2/authorize?client_id=${appId}&permissions=277025774752&scope=bot%20applications.commands`;
         const targetServerId = (serverId || targetCommunity?.discordConfig?.serverId || '').trim();
 
         let botInGroup = false;
@@ -104,7 +105,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
         // Also check global commands count when token is valid
         try {
-          const cmdsRes = await fetch(`https://discord.com/api/v10/applications/${encodeURIComponent(appId)}/commands`, { headers });
+          const cmdsRes = await fetch(`${discordApiBase}/applications/${encodeURIComponent(appId)}/commands`, { headers });
           if (cmdsRes.ok) {
             const cmdsJson = (await cmdsRes.json()) as any[];
             if (Array.isArray(cmdsJson) && cmdsJson.length > commandsRegistered) {
@@ -116,7 +117,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
 
         if (targetServerId) {
-          const guildRes = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(targetServerId)}`, { headers });
+          const guildRes = await fetch(`${discordApiBase}/guilds/${encodeURIComponent(targetServerId)}`, { headers });
           if (!guildRes.ok) {
             botInGroup = false;
             missingPermissions = DISCORD_REQUIRED_PERMS.map((p) => p.label);
@@ -138,9 +139,9 @@ export async function POST(req: NextRequest, _context?: any) {
             botInGroup = true;
 
             const [memberRes, rolesRes, channelsRes] = await Promise.all([
-              fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(targetServerId)}/members/${encodeURIComponent(botUser.id || appId)}`, { headers }).catch(() => null),
-              fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(targetServerId)}/roles`, { headers }).catch(() => null),
-              fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(targetServerId)}/channels`, { headers }).catch(() => null)
+              fetch(`${discordApiBase}/guilds/${encodeURIComponent(targetServerId)}/members/${encodeURIComponent(botUser.id || appId)}`, { headers }).catch(() => null),
+              fetch(`${discordApiBase}/guilds/${encodeURIComponent(targetServerId)}/roles`, { headers }).catch(() => null),
+              fetch(`${discordApiBase}/guilds/${encodeURIComponent(targetServerId)}/channels`, { headers }).catch(() => null)
             ]);
 
             if (memberRes?.ok && rolesRes?.ok) {
@@ -291,8 +292,9 @@ export async function POST(req: NextRequest, _context?: any) {
         return NextResponse.json({ success: true, result });
       }
 
+      const tgApiBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
       try {
-        const getMeRes = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+        const getMeRes = await fetch(`${tgApiBase}/bot${token}/getMe`);
         const getMeJson = (await getMeRes.json()) as any;
 
         if (!getMeJson.ok || !getMeJson.result) {
@@ -319,8 +321,8 @@ export async function POST(req: NextRequest, _context?: any) {
 
         try {
           const [whRes, cmdsRes] = await Promise.all([
-            fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`),
-            fetch(`https://api.telegram.org/bot${token}/getMyCommands`).catch(() => null)
+            fetch(`${tgApiBase}/bot${token}/getWebhookInfo`),
+            fetch(`${tgApiBase}/bot${token}/getMyCommands`).catch(() => null)
           ]);
           const whJson = (await whRes.json()) as any;
           if (whJson.ok && whJson.result) {
@@ -360,8 +362,8 @@ export async function POST(req: NextRequest, _context?: any) {
         if (targetGroupId && /^-?\d+$/.test(targetGroupId)) {
           try {
             const [chatRes, memberRes] = await Promise.all([
-              fetch(`https://api.telegram.org/bot${token}/getChat?chat_id=${encodeURIComponent(targetGroupId)}`),
-              fetch(`https://api.telegram.org/bot${token}/getChatMember?chat_id=${encodeURIComponent(targetGroupId)}&user_id=${encodeURIComponent(String(bot.id))}`)
+              fetch(`${tgApiBase}/bot${token}/getChat?chat_id=${encodeURIComponent(targetGroupId)}`),
+              fetch(`${tgApiBase}/bot${token}/getChatMember?chat_id=${encodeURIComponent(targetGroupId)}&user_id=${encodeURIComponent(String(bot.id))}`)
             ]);
             const chatJson = (await chatRes.json()) as any;
             const memberJson = (await memberRes.json()) as any;

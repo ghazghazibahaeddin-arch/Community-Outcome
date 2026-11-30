@@ -1,12 +1,25 @@
 // Community OS — Discord OAuth Installation & Identity Callback Route
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
-import { createSession, getAuthenticatedUserFromRequest, getUserRoleInCommunity, setSessionCookie } from '@/lib/services/auth';
-import { DISCORD_OAUTH_COOKIE_NAME, getDiscordRedirectUri, getVerifiedAppUrl } from '@/lib/services/securityConfig';
+import { createSession, getAuthenticatedUserFromRequest, getUserRoleInCommunity, isHttpsRequest, setSessionCookie } from '@/lib/services/auth';
+import {
+  DISCORD_DISCOVERY_COOKIE_NAME,
+  DISCORD_OAUTH_COOKIE_NAME,
+  getDiscordRedirectUri,
+  getVerifiedAppUrl,
+  signCookiePayload
+} from '@/lib/services/securityConfig';
 import { sanitizeReturnTo } from '@/lib/services/validation';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { User } from '@/lib/types';
 import { getRuntimeEnv } from '@/lib/env';
+
+interface DiscordUserGuild {
+  id: string;
+  name?: string;
+  owner?: boolean;
+  permissions?: string;
+}
 
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
@@ -18,6 +31,10 @@ export async function GET(req: NextRequest, _context?: any) {
   const errorDescription = url.searchParams.get('error_description');
 
   const appUrl = getVerifiedAppUrl(env);
+  const discordApiBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
+  const discordOauthBase = (env.DISCORD_OAUTH_BASE_URL || 'https://discord.com').trim().replace(/\/$/, '');
+  const discordTokenEndpoint =
+    env.DISCORD_API_BASE_URL ? `${discordApiBase}/oauth2/token` : `${discordOauthBase}/api/oauth2/token`;
 
   if (error) {
     const errMessage = errorDescription || error || 'Discord authorization was cancelled or denied';
@@ -36,6 +53,7 @@ export async function GET(req: NextRequest, _context?: any) {
     state?: string;
     mode?: string;
     intent?: string;
+    codeVerifier?: string;
     communityId?: string;
     returnTo?: string;
     createdAt?: number;
@@ -64,8 +82,9 @@ export async function GET(req: NextRequest, _context?: any) {
     );
   }
 
-  const isUserAuthMode = state.startsWith('os_discord_user_');
-  const intent: 'owner' | 'member' = state.includes('_owner_') ? 'owner' : 'member';
+  const isUserAuthMode = state.startsWith('os_discord_user_') || storedStateObj?.mode === 'user' || storedStateObj?.mode === 'user_oauth';
+  const intent: 'owner' | 'member' =
+    storedStateObj?.intent === 'owner' || state.includes('_owner_') ? 'owner' : 'member';
   await ensureDatabaseHydrated(env);
   const existingUser = await getAuthenticatedUserFromRequest(req);
   const db = getDatabase();
@@ -75,39 +94,55 @@ export async function GET(req: NextRequest, _context?: any) {
     return res;
   };
 
-  // User Identity OAuth Mode
+  // User Identity + Guild Discovery OAuth Mode
   if (isUserAuthMode && code) {
     const clientId = env.DISCORD_APPLICATION_ID || '1565501338597462099';
     const clientSecret = env.DISCORD_CLIENT_SECRET;
     const redirectUri = getDiscordRedirectUri(env);
     const isDevMock = env.NODE_ENV !== 'production' && code.startsWith('mock_');
 
-    let discordUser: { id: string; username: string; email?: string; verified?: boolean; avatar?: string } | null = null;
+    let discordUser: { id: string; username: string; global_name?: string; email?: string; verified?: boolean; avatar?: string } | null = null;
+    let userGuilds: DiscordUserGuild[] = [];
     let oauthExchangeError: string | null = null;
 
     if (clientSecret && !isDevMock) {
       try {
-        const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
+        const tokenParams = new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret.trim(),
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri
+        });
+        if (storedStateObj?.codeVerifier) {
+          tokenParams.set('code_verifier', storedStateObj.codeVerifier);
+        }
+
+        const tokenRes = await fetch(discordTokenEndpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            client_id: clientId,
-            client_secret: clientSecret.trim(),
-            grant_type: 'authorization_code',
-            code,
-            redirect_uri: redirectUri
-          }).toString()
+          body: tokenParams.toString()
         });
 
         if (tokenRes.ok) {
           const tokenData = (await tokenRes.json()) as any;
-          const userRes = await fetch('https://discord.com/api/users/@me', {
-            headers: { Authorization: `Bearer ${tokenData.access_token}` }
-          });
+          const bearerHeaders = { Authorization: `Bearer ${tokenData.access_token}` };
+          const [userRes, guildsRes] = await Promise.all([
+            fetch(`${discordApiBase}/users/@me`, { headers: bearerHeaders }),
+            fetch(`${discordApiBase}/users/@me/guilds`, { headers: bearerHeaders })
+          ]);
           if (userRes.ok) {
             discordUser = (await userRes.json()) as any;
           } else {
             oauthExchangeError = `Discord profile lookup failed (HTTP ${userRes.status})`;
+          }
+          if (!oauthExchangeError) {
+            if (guildsRes.ok) {
+              const rawGuilds = await guildsRes.json();
+              userGuilds = Array.isArray(rawGuilds) ? rawGuilds : [];
+            } else {
+              oauthExchangeError = `Discord guild list permission ("guilds" scope) is required to discover your servers (HTTP ${guildsRes.status}).`;
+            }
           }
         } else {
           const errText = await tokenRes.text().catch(() => '');
@@ -128,52 +163,107 @@ export async function GET(req: NextRequest, _context?: any) {
       discordUser = {
         id: `discord_${code.slice(0, 10)}`,
         username: `DiscordUser_${code.slice(0, 6)}`,
-        email: `discord_${code.slice(0, 8)}@discord.user`,
+        email: `discord_${code.slice(0, 8)}@discord.local`,
         verified: true
       };
+      userGuilds = [];
     }
 
-    if (!discordUser) {
+    if (!discordUser || !discordUser.id) {
       return clearStateCookie(
-        NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent('Unable to retrieve Discord user profile')}`)
+        NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent('Unable to retrieve verified Discord user identity')}`)
       );
     }
 
+    const discordDisplayName = discordUser.global_name || discordUser.username || `Discord_${discordUser.id}`;
+
+    const setDiscoveryCookie = (res: NextResponse, userId: string, syncResult: ReturnType<typeof dbOperations.syncDiscordUserGuildMemberships>) => {
+      const signedCookie = signCookiePayload(
+        {
+          userId,
+          unintegratedGuilds: syncResult.unintegratedGuilds,
+          blockedOrRevoked: syncResult.blockedOrRevoked.map((b) => ({
+            communityId: b.community.id,
+            communityName: b.community.name,
+            status: b.status,
+            reason: b.reason
+          })),
+          createdAt: Date.now()
+        },
+        env
+      );
+      res.cookies.set({
+        name: DISCORD_DISCOVERY_COOKIE_NAME,
+        value: signedCookie,
+        httpOnly: true,
+        secure: isHttpsRequest(req),
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 1800
+      });
+    };
+
+    // Case 1: Logged-in user is linking their personal Discord identity + syncing guild memberships
     if (existingUser) {
       const linkRes = dbOperations.linkPlatformIdentity(
         existingUser.id,
         'discord',
         discordUser.id,
-        discordUser.username
+        discordUser.username,
+        {
+          email: discordUser.email,
+          verifiedEmail: discordUser.verified === true
+        }
       );
       if (linkRes && 'error' in linkRes) {
         return clearStateCookie(
           NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent(linkRes.error)}`)
         );
       }
+
+      const sync = dbOperations.syncDiscordUserGuildMemberships(existingUser.id, discordUser.id, userGuilds);
       await persistDatabaseNow(env);
+
       const safeReturnTo = storedStateObj?.returnTo ? sanitizeReturnTo(storedStateObj.returnTo, '') : '';
+      const discoveryFlag =
+        sync.eligibleCommunities.length === 1
+          ? `discovery=auto&communityId=${encodeURIComponent(sync.eligibleCommunities[0].id)}`
+          : sync.eligibleCommunities.length > 1
+            ? 'discovery=select'
+            : 'discovery=none';
       const targetQuery =
         intent === 'owner'
           ? 'account_updated=discord_linked&tab=owner&section=connect'
-          : 'account_updated=discord_linked&tab=member&subtab=identity';
-      return clearStateCookie(
-        NextResponse.redirect(safeReturnTo ? `${appUrl}${safeReturnTo}` : `${appUrl}/?${targetQuery}`)
-      );
+          : `account_updated=discord_linked&tab=member&subtab=communities&${discoveryFlag}`;
+      const res = NextResponse.redirect(safeReturnTo ? `${appUrl}${safeReturnTo}` : `${appUrl}/?${targetQuery}`);
+      setDiscoveryCookie(res, existingUser.id, sync);
+      return clearStateCookie(res);
     }
 
-    let user = db.users.find((u) => u.identities?.discordId === discordUser!.id);
+    // Case 2: Unauthenticated login — strictly resolve via external_auth_accounts / provider user ID,
+    // or ONLY verified exact email match (NEVER username similarity!)
+    let user = dbOperations.findUserByExternalIdentity('discord', discordUser.id);
     if (!user && discordUser.email && discordUser.verified === true) {
-      user = db.users.find((u) => u.email.toLowerCase() === discordUser!.email!.toLowerCase());
+      const normalizedEmail = discordUser.email.trim().toLowerCase();
+      const emailMatchedUser = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+      if (emailMatchedUser) {
+        const authAcct = (db.authAccounts || []).find((a) => a.id === emailMatchedUser.id);
+        // Require either verified AuthAccount or verified external profile — never bind unverified emails
+        if (!authAcct || authAcct.emailVerified) {
+          user = emailMatchedUser;
+        }
+      }
     }
 
     if (!user) {
-      const newUserId = `usr_${Date.now()}`;
+      const newUserId = `usr_dc_${discordUser.id}`;
       const now = new Date().toISOString();
       const newUser: User = {
         id: newUserId,
-        name: discordUser.username,
-        email: discordUser.email || `${discordUser.username.toLowerCase()}@discord.user`,
+        name: discordDisplayName,
+        email: discordUser.email && discordUser.verified === true
+          ? discordUser.email.trim().toLowerCase()
+          : `discord_${discordUser.id}@discord.local`,
         avatar: discordUser.avatar
           ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png`
           : `https://picsum.photos/seed/${newUserId}/200/200`,
@@ -186,10 +276,10 @@ export async function GET(req: NextRequest, _context?: any) {
           linkedAt: now
         },
         passport: {
-          displayName: discordUser.username,
+          displayName: discordDisplayName,
           biography: 'Verified Discord collaborator.',
           skills: [{ id: 'sk_discord', name: 'Discord Operations', level: 'intermediate', verified: true, endorsementsCount: 1 }],
-          interests: ['Web3', 'Community Operations'],
+          interests: ['Community Operations'],
           languages: ['English'],
           collaborationPreferences: 'Open to Discord and cross-platform projects.',
           portfolioLinks: [],
@@ -206,28 +296,64 @@ export async function GET(req: NextRequest, _context?: any) {
       };
 
       db.users.push(newUser);
+      if (!db.externalAuthAccounts) db.externalAuthAccounts = [];
+      db.externalAuthAccounts.push({
+        id: `ext_discord_${discordUser.id}`,
+        userId: newUser.id,
+        provider: 'discord',
+        providerUserId: discordUser.id,
+        providerUsername: discordUser.username,
+        providerEmail: discordUser.email,
+        verifiedEmail: discordUser.verified === true,
+        linkedAt: now,
+        lastAuthenticatedAt: now
+      });
       saveDatabase(db);
       user = newUser;
     } else {
-      if (!user.identities) user.identities = {};
-      user.identities.discordId = discordUser.id;
-      user.identities.discordUsername = discordUser.username;
-      user.identities.linkedAt = new Date().toISOString();
-      saveDatabase(db);
+      const linkRes = dbOperations.linkPlatformIdentity(
+        user.id,
+        'discord',
+        discordUser.id,
+        discordUser.username,
+        {
+          email: discordUser.email,
+          verifiedEmail: discordUser.verified === true
+        }
+      );
+      if (linkRes && 'error' in linkRes) {
+        return clearStateCookie(
+          NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent(linkRes.error)}`)
+        );
+      }
     }
 
+    // Reconcile verified guild memberships against active Community OS Discord servers
+    const sync = dbOperations.syncDiscordUserGuildMemberships(user.id, discordUser.id, userGuilds);
     const session = createSession(user.id, req.headers.get('user-agent') || undefined);
     await persistDatabaseNow(env);
+
     const ownsAnyCommunity = (db.communities || []).some((c) => c.ownerId === user!.id);
-    const targetTab = intent === 'owner' && ownsAnyCommunity ? 'owner' : 'member';
-    const onboardingParam = intent === 'owner' && !ownsAnyCommunity ? '&onboarding=owner' : '';
     const safeReturnTo = storedStateObj?.returnTo ? sanitizeReturnTo(storedStateObj.returnTo, '') : '';
-    const destination = safeReturnTo
-      ? `${appUrl}${safeReturnTo}`
-      : `${appUrl}/?tab=${targetTab}&connected_platform=discord&login_success=true${onboardingParam}`;
+
+    let destination: string;
+    if (safeReturnTo) {
+      destination = `${appUrl}${safeReturnTo}`;
+    } else if (intent === 'owner' && ownsAnyCommunity) {
+      destination = `${appUrl}/?tab=owner&connected_platform=discord&login_success=true`;
+    } else if (intent === 'owner' && !ownsAnyCommunity) {
+      destination = `${appUrl}/?tab=member&discovery=none&onboarding=owner&connected_platform=discord&login_success=true`;
+    } else if (sync.eligibleCommunities.length === 1) {
+      destination = `${appUrl}/?tab=member&communityId=${encodeURIComponent(sync.eligibleCommunities[0].id)}&discovery=auto&connected_platform=discord&login_success=true`;
+    } else if (sync.eligibleCommunities.length > 1) {
+      destination = `${appUrl}/?tab=member&discovery=select&connected_platform=discord&login_success=true`;
+    } else {
+      destination = `${appUrl}/?tab=member&discovery=none&connected_platform=discord&login_success=true`;
+    }
 
     const res = NextResponse.redirect(destination);
     setSessionCookie(res, session.token, { isCrossSite: false, req });
+    setDiscoveryCookie(res, user.id, sync);
     return clearStateCookie(res);
   }
 
@@ -285,8 +411,8 @@ export async function GET(req: NextRequest, _context?: any) {
           'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
         };
         const [guildRes, channelsRes] = await Promise.all([
-          fetch(`https://discord.com/api/v10/guilds/${guildId}`, { headers }),
-          fetch(`https://discord.com/api/v10/guilds/${guildId}/channels`, { headers }).catch(() => null)
+          fetch(`${discordApiBase}/guilds/${encodeURIComponent(guildId)}`, { headers }),
+          fetch(`${discordApiBase}/guilds/${encodeURIComponent(guildId)}/channels`, { headers }).catch(() => null)
         ]);
         if (guildRes.ok) {
           const guildData = (await guildRes.json()) as any;
@@ -316,8 +442,26 @@ export async function GET(req: NextRequest, _context?: any) {
       'Use Application Commands'
     ];
 
-    dbOperations.connectDiscordGuild(matchedCommunity.id, guildId, serverName, firstChannelId, defaultPermissions);
+    const connectRes = dbOperations.connectDiscordGuild(
+      matchedCommunity.id,
+      guildId,
+      serverName,
+      firstChannelId,
+      defaultPermissions,
+      existingUser.id
+    );
+    if (!connectRes.success) {
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=owner&communityId=${encodeURIComponent(matchedCommunity.id)}&discord_error=${encodeURIComponent(
+            connectRes.message || 'Unable to link Discord server'
+          )}`
+        )
+      );
+    }
+
     matchedCommunity.discordConfig.botPresence = botPresence;
+    matchedCommunity.discordConfig.status = botPresence ? 'connected_and_verified' : 'bot_not_installed';
     matchedCommunity.discordConfig.channelName = firstChannelName;
     matchedCommunity.discordConfig.readiness = {
       credentialsValid: Boolean(env.DISCORD_BOT_TOKEN && env.DISCORD_PUBLIC_KEY),
@@ -329,7 +473,7 @@ export async function GET(req: NextRequest, _context?: any) {
     };
     await persistDatabaseNow(env);
 
-    const redirectUrl = `${appUrl}/?tab=owner&connected_platform=discord&guild_id=${encodeURIComponent(guildId)}&guild_name=${encodeURIComponent(serverName)}&status=success`;
+    const redirectUrl = `${appUrl}/?tab=owner&communityId=${encodeURIComponent(matchedCommunity.id)}&connected_platform=discord&guild_id=${encodeURIComponent(guildId)}&guild_name=${encodeURIComponent(serverName)}&status=success`;
     return clearStateCookie(NextResponse.redirect(redirectUrl));
   }
 

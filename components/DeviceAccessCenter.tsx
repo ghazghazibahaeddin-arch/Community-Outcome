@@ -49,7 +49,9 @@ export const DeviceAccessCenter: React.FC<DeviceAccessCenterProps> = ({
 
   const hubUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/?communityId=${encodeURIComponent(community?.id || 'comm_devforge')}`
+      ? community?.id
+        ? `${window.location.origin}/?communityId=${encodeURIComponent(community.id)}`
+        : window.location.origin
       : 'https://community-outcome.ghazghazibahaeddin.workers.dev';
 
   const copyWorkspaceUrl = async () => {

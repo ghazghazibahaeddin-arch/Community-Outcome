@@ -1,5 +1,5 @@
 // Community OS — Real Outcome Analytics Engine
-import { getDatabase } from '../db/store';
+import { getDatabase, isMembershipActive } from '../db/store';
 
 export interface CommunityOutcomeAnalytics {
   totalRequests: number;
@@ -35,7 +35,7 @@ export function computeCommunityAnalytics(communityId: string): CommunityOutcome
   const contributions = isAll ? db.contributions : db.contributions.filter(c => c.communityId === communityId);
   const outcomes = isAll ? db.outcomes : db.outcomes.filter(o => o.communityId === communityId);
   const disputes = isAll ? db.disputes : db.disputes.filter(d => d.communityId === communityId);
-  const memberships = isAll ? db.memberships : db.memberships.filter(m => m.communityId === communityId);
+  const memberships = (isAll ? db.memberships : db.memberships.filter(m => m.communityId === communityId)).filter(isMembershipActive);
   const links = isAll ? db.links : db.links.filter(l => l.communityId === communityId);
   const events = isAll ? db.events : db.events.filter(e => e.communityId === communityId);
 

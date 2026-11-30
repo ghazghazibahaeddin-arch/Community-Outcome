@@ -2,8 +2,8 @@
 // Synchronizes all Telegram updates (messages, edited_messages, channel_posts, callback_queries, my_chat_member)
 // through the shared botDomainService & persists multi-step wizards to botConversationStates.
 
-import { CloudflareEnv } from '@/lib/env';
-import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase } from '@/lib/db/store';
+import { CloudflareEnv, getRuntimeEnv } from '@/lib/env';
+import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase, isMembershipActive } from '@/lib/db/store';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import {
   claimBotTask,
@@ -99,10 +99,12 @@ function stripHtmlToPlainText(html: string): string {
 }
 
 export async function syncTelegramBotCommands(
-  token: string
+  token: string,
+  explicitEnv?: CloudflareEnv
 ): Promise<{ ok: boolean; count?: number; description?: string }> {
   const cleanToken = token.trim();
   if (!cleanToken) return { ok: false, description: 'TELEGRAM_BOT_TOKEN missing' };
+  const tgBase = (getRuntimeEnv(explicitEnv).TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
   const scopes = [
     { type: 'default' },
     { type: 'all_private_chats' },
@@ -115,7 +117,7 @@ export async function syncTelegramBotCommands(
 
   for (const scope of scopes) {
     try {
-      const res = await fetch(`https://api.telegram.org/bot${cleanToken}/setMyCommands`, {
+      const res = await fetch(`${tgBase}/bot${cleanToken}/setMyCommands`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS, scope })
@@ -136,7 +138,8 @@ export async function syncTelegramBotCommands(
 
 export async function dispatchTelegramReply(
   token: string,
-  reply: TelegramReplyPayload
+  reply: TelegramReplyPayload,
+  explicitEnv?: CloudflareEnv
 ): Promise<{ sent: boolean; messageId?: number; error?: string }> {
   const cleanToken = token.trim();
   if (
@@ -149,6 +152,7 @@ export async function dispatchTelegramReply(
     return { sent: false };
   }
 
+  const tgBase = (getRuntimeEnv(explicitEnv).TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
   const safeText = clampTelegramText(reply.text);
   const method = reply.method === 'editMessageText' && reply.message_id ? 'editMessageText' : 'sendMessage';
 
@@ -162,7 +166,7 @@ export async function dispatchTelegramReply(
   };
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${cleanToken}/${method}`, {
+    const res = await fetch(`${tgBase}/bot${cleanToken}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody)
@@ -179,7 +183,7 @@ export async function dispatchTelegramReply(
 
     // Fallback to sendMessage if edit fails because message is too old or uneditable
     if (method === 'editMessageText') {
-      return dispatchTelegramReply(cleanToken, { ...reply, method: 'sendMessage', message_id: undefined });
+      return dispatchTelegramReply(cleanToken, { ...reply, method: 'sendMessage', message_id: undefined }, explicitEnv);
     }
 
     if (
@@ -189,7 +193,7 @@ export async function dispatchTelegramReply(
       errDesc.includes('inline keyboard')
     ) {
       const plainText = clampTelegramText(stripHtmlToPlainText(safeText));
-      const fallbackRes = await fetch(`https://api.telegram.org/bot${cleanToken}/sendMessage`, {
+      const fallbackRes = await fetch(`${tgBase}/bot${cleanToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -218,8 +222,9 @@ async function answerCallback(
 ) {
   const cleanToken = (token || '').trim();
   if (!cleanToken || !callbackId) return;
+  const tgBase = (getRuntimeEnv().TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
   try {
-    await fetch(`https://api.telegram.org/bot${cleanToken}/answerCallbackQuery`, {
+    await fetch(`${tgBase}/bot${cleanToken}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -239,11 +244,11 @@ function buildMainMenuKeyboard(
   isAr = false,
   multiCommCount = 0
 ) {
-  const isHttps = hubLink.startsWith('https://');
+  const allowHubUrl = hubLink.startsWith('https://') || hubLink.includes('/api/auth/telegram/entry?ticket=');
   const cid = community.id;
   return {
     inline_keyboard: [
-      ...(isHttps
+      ...(allowHubUrl
         ? [[{ text: isAr ? `🚀 فتح مركز ${shortLabel(community.name, 18)}` : `🚀 Open ${shortLabel(community.name, 20)} Hub`, url: hubLink }]]
         : []),
       [
@@ -350,10 +355,25 @@ function renderHubView(
   appUrl: string,
   chatId: number | string,
   isAr: boolean,
-  editMessageId?: number
+  editMessageId?: number,
+  isGroupChat = false,
+  telegramUserId?: string
 ): TelegramReplyPayload {
   const db = getDatabase();
-  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  let hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  let entryTicketGenerated = false;
+  if (isGroupChat && telegramUserId) {
+    const { rawToken } = dbOperations.createMembershipEntryTicket({
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      externalChatId: String(chatId),
+      communityId: community.id,
+      userId: linkedUser?.id,
+      ttlSeconds: 300
+    });
+    hubLink = `${appUrl}/api/auth/telegram/entry?ticket=${encodeURIComponent(rawToken)}`;
+    entryTicketGenerated = true;
+  }
   const openRequests = db.requests.filter(
     (r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status)
   );
@@ -374,14 +394,16 @@ function renderHubView(
         `• <b>مهام نشطة</b>: ${openTasks.length}\n` +
         `• <b>مساهمات بانتظار المراجعة</b>: ${pendingReviews.length}\n` +
         `• <b>الفعاليات القادمة</b>: ${upcomingEvents.length}\n` +
-        `• <b>ملفك الشخصي</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ غير مربوط (/connect)'}\n\n` +
+        `• <b>ملفك الشخصي</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ غير مربوط (/connect)'}\n` +
+        (entryTicketGenerated ? `• <b>دخول موثق لمرة واحدة</b>: صالح لمدة 5 دقائق لهذه المجموعة فقط.\n\n` : '\n') +
         `اختر الإجراء من الأزرار أدناه:`
       : `🌐 <b>${escapeHtml(community.name)} — Community Action Hub</b>\n\n` +
         `• <b>Open Requests</b>: ${openRequests.length}\n` +
         `• <b>Active Tasks</b>: ${openTasks.length}\n` +
         `• <b>Pending Reviews</b>: ${pendingReviews.length}\n` +
         `• <b>Events</b>: ${upcomingEvents.length}\n` +
-        `• <b>Your Profile</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ Not linked (/connect)'}\n\n` +
+        `• <b>Your Profile</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ Not linked (/connect)'}\n` +
+        (entryTicketGenerated ? `• <b>Verified Entry Ticket</b>: Single-use 5m link bound to your Telegram group membership.\n\n` : '\n') +
         `Use the interactive controls below:`,
     parse_mode: 'HTML',
     reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount)
@@ -718,6 +740,53 @@ export async function processTelegramUpdate(
     return { ok: true };
   }
 
+  // 0b. Handle chat_member updates (members leaving, being kicked/banned, or joining linked groups)
+  if (rawBody?.chat_member) {
+    const memberEvt = rawBody.chat_member;
+    const chatId = String(memberEvt.chat?.id || '').trim();
+    const targetUser = memberEvt.new_chat_member?.user || {};
+    const targetExtUid = targetUser.id ? String(targetUser.id) : '';
+    const newStatus = String(memberEvt.new_chat_member?.status || '');
+    const linkedCommunity = findCommunityForExternalChat(db, 'telegram', chatId);
+
+    if (chatId && targetExtUid) {
+      if (newStatus === 'left' || newStatus === 'kicked') {
+        dbOperations.revokeExternalMembershipByChatUser(
+          'telegram',
+          chatId,
+          targetExtUid,
+          newStatus === 'kicked' ? 'removed' : 'left',
+          newStatus === 'kicked' ? 'Removed/kicked from Telegram group' : 'Left Telegram group'
+        );
+      } else if (['creator', 'administrator', 'member', 'restricted'].includes(newStatus) && linkedCommunity) {
+        const linked = resolveLinkedBotUser(db, 'telegram', targetExtUid);
+        if (linked) {
+          dbOperations.upsertVerifiedGroupMembership({
+            userId: linked.id,
+            communityId: linkedCommunity.id,
+            platform: 'telegram',
+            externalChatId: chatId,
+            externalUserId: targetExtUid,
+            status: 'verified',
+            verificationMethod: 'telegram_group_check'
+          });
+        }
+      }
+    }
+
+    dbOperations.addBotInteractionLog({
+      platform: 'telegram',
+      communityId: linkedCommunity?.id,
+      chatId,
+      externalUserId: targetExtUid || undefined,
+      interactionType: 'membership',
+      actionName: `chat_member:${newStatus || 'unknown'}`,
+      status: 'ok',
+      latencyMs: Date.now() - startedAt
+    });
+    return { ok: true };
+  }
+
   // 1. Handle Inline Button Callback Queries
   if (rawBody?.callback_query) {
     const cb = rawBody.callback_query;
@@ -842,7 +911,7 @@ export async function processTelegramUpdate(
     if (cbData === 'menu_home') {
       await answerCallback(token, cb.id, 'Hub updated');
       logCallback('ok');
-      return renderHubView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+      return renderHubView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId, isGroupChat, telegramUserId);
     }
 
     if (cbData === 'menu_switch_comm' && linkedUser) {
@@ -1875,7 +1944,7 @@ export async function processTelegramUpdate(
       };
     }
 
-    return renderHubView(community, linkedUser, appUrl, chatId, isAr);
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId);
   }
 
   // Commands requiring linked user / community context
@@ -1924,9 +1993,10 @@ export async function processTelegramUpdate(
         };
       }
       if (token && telegramUserId) {
+        const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
         try {
           const adminCheckRes = await fetch(
-            `https://api.telegram.org/bot${token}/getChatMember?chat_id=${chatId}&user_id=${telegramUserId}`
+            `${tgBase}/bot${token}/getChatMember?chat_id=${chatId}&user_id=${telegramUserId}`
           );
           const adminCheckJson = (await adminCheckRes.json()) as any;
           if (!adminCheckRes.ok || !adminCheckJson.ok) {
@@ -2006,6 +2076,34 @@ export async function processTelegramUpdate(
     };
   }
 
+  // Allow /hub inside a linked Telegram group even before OIDC sign-in so bot issues a single-use cryptographic entry ticket
+  if (normalizedCmd === '/hub' && isGroupChat && community && telegramUserId) {
+    if (linkedUser) {
+      const existingMem = db.memberships.find(
+        (m) => m.communityId === community.id && m.userId === linkedUser.id
+      );
+      if (
+        existingMem &&
+        (existingMem.moderationStatus === 'suspended' ||
+          existingMem.status === 'suspended' ||
+          existingMem.status === 'removed')
+      ) {
+        logMessage('rejected', '/hub', 'Suspended or removed member blocked from entry ticket');
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: `⛔ ${escapeHtml(existingMem.revocationReason || 'Your membership in this community is suspended or removed.')}`,
+          parse_mode: 'HTML'
+        };
+      }
+      if (existingMem && isMembershipActive(existingMem)) {
+        // already verified
+      }
+    }
+    logMessage('ok', '/hub:entry_ticket');
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, true, telegramUserId);
+  }
+
   // Enforce authenticated user profile on all personal/domain commands in private chat, and require community
   if (!linkedUser) {
     logMessage('rejected', normalizedCmd, 'Unlinked user');
@@ -2051,7 +2149,7 @@ export async function processTelegramUpdate(
 
   if (normalizedCmd === '/hub') {
     logMessage('ok', '/hub');
-    return renderHubView(community, linkedUser, appUrl, chatId, isAr);
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId);
   }
 
   if (normalizedCmd === '/requests') {

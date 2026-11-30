@@ -97,18 +97,16 @@ export const Header: React.FC<HeaderProps> = ({
     ? communities.filter(
         (c) =>
           c.ownerId !== authUser.id &&
-          (!memberships || memberships.some((m) => m.communityId === c.id && m.userId === authUser.id))
+          (!memberships ||
+            memberships.some(
+              (m) =>
+                m.communityId === c.id &&
+                m.userId === authUser.id &&
+                m.moderationStatus !== 'suspended' &&
+                (!m.status || m.status === 'verified')
+            ))
       )
     : [];
-  const discoverCommunities = authUser && memberships
-    ? communities.filter(
-        (c) =>
-          c.ownerId !== authUser.id &&
-          !memberships.some((m) => m.communityId === c.id && m.userId === authUser.id)
-      )
-    : authUser
-    ? []
-    : communities;
   const hasAnyOwnedCommunity = ownedCommunities.length > 0;
   const canOpenOwnerWorkspace = isOwnerOrAdmin || hasAnyOwnedCommunity;
 
@@ -414,13 +412,24 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Zone 3: Community Selector, Create Community, Lang Toggle, Refresh & Primary CTA */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* Grouped Community Switcher (Owned vs Joined vs Discover) */}
+          {/* Grouped Community Switcher (Owned vs Verified Joined Only) */}
           <select
             aria-label={isRtl ? 'تبديل المجتمع' : 'Switch community'}
             value={currentCommunityId}
             onChange={(e) => onSelectCommunity(e.target.value)}
             className="h-8 rounded-md border border-slate-700 bg-slate-900/90 px-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-indigo-500 max-w-[175px] truncate"
           >
+            {!currentCommunityId && (
+              <option value="" disabled>
+                {ownedCommunities.length + joinedCommunities.length === 0
+                  ? isRtl
+                    ? 'لا توجد مجتمعات موثقة'
+                    : 'No verified communities'
+                  : isRtl
+                    ? 'اختر مجتمعاً...'
+                    : 'Select community...'}
+              </option>
+            )}
             {ownedCommunities.length > 0 && (
               <optgroup label={isRtl ? 'المجموعات والخوادم التي أملكها' : 'My Owned Groups & Servers'}>
                 {ownedCommunities.map((c) => (
@@ -431,17 +440,8 @@ export const Header: React.FC<HeaderProps> = ({
               </optgroup>
             )}
             {joinedCommunities.length > 0 && (
-              <optgroup label={isRtl ? 'مجتمعات منضم إليها كعضو' : 'Joined Communities (Member)'}>
+              <optgroup label={isRtl ? 'مجتمعات موثقة منضم إليها' : 'Verified Member Communities'}>
                 {joinedCommunities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {discoverCommunities.length > 0 && (
-              <optgroup label={isRtl ? 'اكتشف مجتمعات أخرى' : 'Discover Open Communities'}>
-                {discoverCommunities.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>

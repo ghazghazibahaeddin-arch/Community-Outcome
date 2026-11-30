@@ -19,18 +19,57 @@ export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
     const url = new URL(req.url);
-    const communityId = url.searchParams.get('communityId') || 'comm_devforge';
+    const communityId = String(url.searchParams.get('communityId') || '').trim();
+    if (!communityId) {
+      return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+    }
 
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req);
-    const userRole = authUser ? getUserRoleInCommunity(authUser.id, communityId) : 'guest';
-    const isOwner = ['platform_admin', 'community_owner', 'admin'].includes(userRole);
+    const baseCheckoutUrl = getWhopCheckoutUrl(env);
 
+    if (communityId === 'comm_preview') {
+      return NextResponse.json({
+        success: true,
+        communityId,
+        isOwner: false,
+        userRole: 'guest',
+        subscription: null,
+        entitlements: null,
+        plans: PLAN_DEFINITIONS,
+        checkout: {
+          provider: 'whop',
+          planId: getWhopProPlanId(env),
+          priceMonthlyUsd: PRO_PLAN_PRICE_USD,
+          productName: 'Community Pro',
+          productUrl: WHOP_PRO_PRODUCT_URL,
+          checkoutUrl: baseCheckoutUrl,
+          providerConfigured: Boolean(env.WHOP_COMPANY_API_KEY || env.WHOP_API_KEY || env.WHOP_WEBHOOK_SECRET)
+        }
+      });
+    }
+
+    if (!authUser) {
+      return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+    }
+
+    const community = dbOperations.getCommunityById(communityId);
+    if (!community) {
+      return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+    }
+
+    const userRole = getUserRoleInCommunity(authUser.id, communityId);
+    if (userRole === 'guest' && authUser.platformRole !== 'platform_admin') {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: active community membership required' },
+        { status: 403 }
+      );
+    }
+
+    const isOwner = ['platform_admin', 'community_owner', 'admin'].includes(userRole);
     const subscription = getCommunitySubscription(communityId);
     const entitlements = getCommunityEntitlements(communityId);
-
-    const baseCheckoutUrl = getWhopCheckoutUrl(env);
-    const checkoutUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(communityId)}&email=${encodeURIComponent(authUser?.email || '')}`;
+    const checkoutUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(communityId)}&email=${encodeURIComponent(authUser.email || '')}`;
 
     return NextResponse.json({
       success: true,

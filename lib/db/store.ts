@@ -6,8 +6,9 @@ import {
   isSupabaseConfigured,
   syncDatabaseToSupabase,
   hydrateDatabaseFromSupabase,
-  deleteMembershipFromSupabase,
   deleteWebhookFromSupabase,
+  deleteCommunityConnectionFromSupabase,
+  consumeMembershipEntryTicketInSupabase,
   recordBotWebhookDedupeInSupabase,
   releaseBotWebhookDedupeInSupabase,
   deleteBotConversationStateFromSupabase
@@ -23,6 +24,12 @@ import {
   User,
   Community,
   CommunityMembership,
+  MembershipStatus,
+  VerificationMethod,
+  ExternalAuthAccount,
+  CommunityConnection,
+  ExternalMembership,
+  MembershipEntryTicket,
   NeedSignalRequest,
   Offer,
   ExpertProfile,
@@ -76,10 +83,14 @@ import {
 export interface DatabaseSchema {
   users: User[];
   authAccounts?: AuthAccount[];
+  externalAuthAccounts?: ExternalAuthAccount[];
   sessions?: AuthSession[];
   devEmails?: DevEmail[];
   communities: Community[];
+  communityConnections?: CommunityConnection[];
   memberships: CommunityMembership[];
+  externalMemberships?: ExternalMembership[];
+  membershipEntryTickets?: MembershipEntryTicket[];
   requests: NeedSignalRequest[];
   offers: Offer[];
   expertProfiles: ExpertProfile[];
@@ -121,6 +132,27 @@ export interface DatabaseSchema {
   botInteractionLogs?: BotInteractionLog[];
   processedInteractionIds?: string[];
   dataMode?: DataMode;
+}
+
+export function normalizeExternalUserId(
+  platform: 'discord' | 'telegram',
+  rawId: string | number | undefined | null
+): string {
+  const s = String(rawId || '').trim();
+  if (!s) return '';
+  if (platform === 'telegram') {
+    const stripped = s.replace(/^tg_/i, '');
+    return /^\d+$/.test(stripped) ? stripped : s;
+  }
+  const stripped = s.replace(/^discord_/i, '');
+  return /^\d+$/.test(stripped) ? stripped : s;
+}
+
+export function isMembershipActive(m: Pick<CommunityMembership, 'status' | 'moderationStatus'> | undefined | null): boolean {
+  if (!m) return false;
+  if (m.moderationStatus === 'suspended') return false;
+  const st = m.status || 'verified';
+  return st === 'verified';
 }
 
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -1442,10 +1474,14 @@ export function getEmptyProductionSchema(): DatabaseSchema {
   return {
     users: [],
     authAccounts: [],
+    externalAuthAccounts: [],
     sessions: [],
     devEmails: [],
     communities: [],
+    communityConnections: [],
     memberships: [],
+    externalMemberships: [],
+    membershipEntryTickets: [],
     requests: [],
     offers: [],
     expertProfiles: [],
@@ -1704,6 +1740,18 @@ export async function ensureDatabaseHydrated(explicitEnv?: CloudflareEnv, force 
         if (remote.botInteractionLogs?.length) {
           db.botInteractionLogs = mergeById(db.botInteractionLogs || [], remote.botInteractionLogs, 'id');
         }
+        if (remote.externalAuthAccounts?.length) {
+          db.externalAuthAccounts = mergeById(db.externalAuthAccounts || [], remote.externalAuthAccounts, 'id');
+        }
+        if (remote.communityConnections?.length) {
+          db.communityConnections = mergeById(db.communityConnections || [], remote.communityConnections, 'id');
+        }
+        if (remote.externalMemberships?.length) {
+          db.externalMemberships = mergeById(db.externalMemberships || [], remote.externalMemberships, 'id');
+        }
+        if (remote.membershipEntryTickets?.length) {
+          db.membershipEntryTickets = mergeById(db.membershipEntryTickets || [], remote.membershipEntryTickets, 'id');
+        }
         if (Array.isArray(remote.processedInteractionIds) && remote.processedInteractionIds.length > 0) {
           db.processedInteractionIds = Array.from(
             new Set([...(remote.processedInteractionIds || []), ...(db.processedInteractionIds || [])])
@@ -1746,8 +1794,12 @@ export function getDatabase(): DatabaseSchema {
   const isProd = isProductionRuntime();
   const normalizeDb = (db: DatabaseSchema): DatabaseSchema => {
     if (!db.authAccounts) db.authAccounts = [];
+    if (!db.externalAuthAccounts) db.externalAuthAccounts = [];
     if (!db.sessions) db.sessions = [];
     if (!db.devEmails) db.devEmails = [];
+    if (!db.communityConnections) db.communityConnections = [];
+    if (!db.externalMemberships) db.externalMemberships = [];
+    if (!db.membershipEntryTickets) db.membershipEntryTickets = [];
     if (!db.announcements) db.announcements = [];
     if (!db.inviteCodes) db.inviteCodes = [];
     if (!db.moderationActions) db.moderationActions = [];
@@ -1761,6 +1813,90 @@ export function getDatabase(): DatabaseSchema {
     if (!db.webhookDeliveries) db.webhookDeliveries = [];
     if (!db.botConversationStates) db.botConversationStates = [];
     if (!db.botInteractionLogs) db.botInteractionLogs = [];
+
+    // Backfill membership lifecycle fields non-destructively
+    for (const m of db.memberships || []) {
+      if (!m.status) {
+        m.status = m.moderationStatus === 'suspended' ? 'suspended' : 'verified';
+      }
+      if (!m.verificationMethod) {
+        const ownerMatch = (db.communities || []).some((c) => c.id === m.communityId && c.ownerId === m.userId);
+        m.verificationMethod = ownerMatch ? 'owner_created' : 'manual';
+      }
+      if (m.status === 'verified' && !m.verifiedAt) {
+        m.verifiedAt = m.joinedAt;
+      }
+      if (!m.lastVerifiedAt) {
+        m.lastVerifiedAt = m.joinedAt;
+      }
+    }
+
+    // Backfill externalAuthAccounts from users.identities (unique by provider + normalized providerUserId)
+    for (const u of db.users || []) {
+      const dcId = normalizeExternalUserId('discord', u.identities?.discordId);
+      if (dcId && !db.externalAuthAccounts.some((a) => a.provider === 'discord' && a.providerUserId === dcId)) {
+        db.externalAuthAccounts.push({
+          id: `ext_dc_${dcId}`,
+          userId: u.id,
+          provider: 'discord',
+          providerUserId: dcId,
+          providerUsername: u.identities?.discordUsername,
+          linkedAt: u.identities?.linkedAt || u.createdAt
+        });
+      }
+      const tgId = normalizeExternalUserId('telegram', u.identities?.telegramId);
+      if (tgId && !db.externalAuthAccounts.some((a) => a.provider === 'telegram' && a.providerUserId === tgId)) {
+        db.externalAuthAccounts.push({
+          id: `ext_tg_${tgId}`,
+          userId: u.id,
+          provider: 'telegram',
+          providerUserId: tgId,
+          providerUsername: u.identities?.telegramUsername,
+          linkedAt: u.identities?.linkedAt || u.createdAt
+        });
+      }
+    }
+
+    // Backfill communityConnections from community discordConfig / telegramConfig without creating duplicates
+    for (const c of db.communities || []) {
+      if (c.discordConfig?.connected && c.discordConfig.serverId) {
+        const sid = String(c.discordConfig.serverId).trim();
+        if (sid && !db.communityConnections.some((cc) => cc.platform === 'discord' && cc.externalChatId === sid)) {
+          db.communityConnections.push({
+            id: `cc_dc_${sid}`,
+            communityId: c.id,
+            platform: 'discord',
+            externalChatId: sid,
+            externalChatName: c.discordConfig.serverName || c.name,
+            connectionStatus: c.discordConfig.status || 'connected_and_verified',
+            botInstalled: c.discordConfig.botPresence !== false,
+            permissionsVerified: (c.discordConfig.missingPermissions || []).length === 0,
+            connectedBy: c.ownerId,
+            connectedAt: c.createdAt,
+            lastVerifiedAt: c.discordConfig.lastChecked || c.createdAt
+          });
+        }
+      }
+      if (c.telegramConfig?.connected && c.telegramConfig.groupId) {
+        const gid = String(c.telegramConfig.groupId).trim();
+        if (gid && !db.communityConnections.some((cc) => cc.platform === 'telegram' && cc.externalChatId === gid)) {
+          db.communityConnections.push({
+            id: `cc_tg_${gid}`,
+            communityId: c.id,
+            platform: 'telegram',
+            externalChatId: gid,
+            externalChatName: c.telegramConfig.groupTitle || c.name,
+            connectionStatus: c.telegramConfig.status || 'connected_and_verified',
+            botInstalled: c.telegramConfig.botMembership !== false,
+            permissionsVerified: Boolean(c.telegramConfig.botIsAdmin ?? true),
+            connectedBy: c.ownerId,
+            connectedAt: c.createdAt,
+            lastVerifiedAt: c.telegramConfig.lastChecked || c.createdAt
+          });
+        }
+      }
+    }
+
     if (isProd) {
       db.dataMode = 'production';
       return db;
@@ -1883,13 +2019,19 @@ export const dbOperations = {
     db.communities.push(newCommunity);
 
     // Create owner membership
+    const nowIso = new Date().toISOString();
     const ownerMembership: CommunityMembership = {
       id: `mem_${Date.now()}_owner`,
       userId: comm.ownerId,
       communityId: newCommunity.id,
       role: 'community_owner',
-      joinedAt: new Date().toISOString(),
-      onboardingStatus: 'first_action_completed'
+      status: 'verified',
+      verificationMethod: 'owner_created',
+      verifiedAt: nowIso,
+      lastVerifiedAt: nowIso,
+      joinedAt: nowIso,
+      onboardingStatus: 'first_action_completed',
+      moderationStatus: 'active'
     };
     if (!db.memberships) db.memberships = [];
     db.memberships.push(ownerMembership);
@@ -1906,7 +2048,7 @@ export const dbOperations = {
       audience: 'public',
       isRevoked: false,
       stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 },
-      createdAt: new Date().toISOString()
+      createdAt: nowIso
     });
 
     db.auditLogs.unshift({
@@ -1915,24 +2057,35 @@ export const dbOperations = {
       actorId: comm.ownerId,
       action: 'community_created',
       details: `Created community ${newCommunity.name}`,
-      timestamp: new Date().toISOString()
+      timestamp: nowIso
     });
     saveDatabase(db);
     return newCommunity;
   },
 
-  joinCommunity: (communityId: string, userId: string) => {
+  joinCommunity: (
+    communityId: string,
+    userId: string,
+    options?: { verificationMethod?: VerificationMethod; role?: UserRole }
+  ) => {
     const db = getDatabase();
     if (!db.memberships) db.memberships = [];
+    const nowIso = new Date().toISOString();
+    const method: VerificationMethod = options?.verificationMethod || 'manual';
     let mem = db.memberships.find(m => m.communityId === communityId && m.userId === userId);
     if (!mem) {
       mem = {
         id: `mem_${Date.now()}_${userId}`,
         userId,
         communityId,
-        role: 'member',
-        joinedAt: new Date().toISOString(),
-        onboardingStatus: 'first_action_completed'
+        role: options?.role || 'member',
+        status: 'verified',
+        verificationMethod: method,
+        verifiedAt: nowIso,
+        lastVerifiedAt: nowIso,
+        joinedAt: nowIso,
+        onboardingStatus: 'first_action_completed',
+        moderationStatus: 'active'
       };
       db.memberships.push(mem);
       db.auditLogs.unshift({
@@ -1940,8 +2093,8 @@ export const dbOperations = {
         communityId,
         actorId: userId,
         action: 'community_joined',
-        details: `User ${userId} joined community ${communityId} as member`,
-        timestamp: new Date().toISOString()
+        details: `User ${userId} joined community ${communityId} (${method})`,
+        timestamp: nowIso
       });
       triggerEventAutomationsAndWebhooks(
         communityId,
@@ -1950,6 +2103,15 @@ export const dbOperations = {
         `Member ${userId} joined community`,
         { userId, role: mem.role }
       );
+      saveDatabase(db);
+    } else if (mem.status === 'left' || mem.status === 'verification_expired' || mem.status === 'pending') {
+      mem.status = 'verified';
+      mem.verificationMethod = method;
+      mem.verifiedAt = mem.verifiedAt || nowIso;
+      mem.lastVerifiedAt = nowIso;
+      mem.revokedAt = undefined;
+      mem.revocationReason = undefined;
+      if (options?.role && mem.role === 'member') mem.role = options.role;
       saveDatabase(db);
     }
     return mem;
@@ -1967,23 +2129,30 @@ export const dbOperations = {
         error: 'Community owners cannot leave their own community before transferring ownership.'
       };
     }
-    const existingLen = db.memberships.length;
-    db.memberships = db.memberships.filter(m => !(m.communityId === communityId && m.userId === userId));
-    if (db.memberships.length === existingLen) {
-      return { success: false, error: 'Membership record not found' };
+    const mem = db.memberships.find(m => m.communityId === communityId && m.userId === userId && m.status !== 'left' && m.status !== 'removed');
+    if (!mem) {
+      return { success: false, error: 'Active membership record not found' };
     }
-    if (isSupabaseConfigured()) {
-      const p = deleteMembershipFromSupabase(communityId, userId).catch(() => {});
-      const cfCtx = getCloudflareExecutionContext();
-      if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+    const nowIso = new Date().toISOString();
+    // Preserve membership record & historical contributions while revoking active access
+    mem.status = 'left';
+    mem.revokedAt = nowIso;
+    mem.revocationReason = 'Voluntarily left community';
+    if (db.externalMemberships) {
+      for (const em of db.externalMemberships) {
+        if (em.communityId === communityId && em.userId === userId && em.status === 'verified') {
+          em.status = 'left';
+          em.lastVerifiedAt = nowIso;
+        }
+      }
     }
     db.auditLogs.unshift({
       id: `aud_${Date.now()}`,
       communityId,
       actorId: userId,
       action: 'community_left',
-      details: `User ${userId} voluntarily left community ${communityId}`,
-      timestamp: new Date().toISOString()
+      details: `User ${userId} voluntarily left community ${communityId} (historical deliverables preserved)`,
+      timestamp: nowIso
     });
     saveDatabase(db);
     return { success: true };
@@ -2039,21 +2208,38 @@ export const dbOperations = {
     saveDatabase(db);
     return user;
   },
-  linkPlatformIdentity: (userId: string, platform: 'discord' | 'telegram', id: string, username: string) => {
+  linkPlatformIdentity: (
+    userId: string,
+    platform: 'discord' | 'telegram',
+    id: string,
+    username: string,
+    options?: { email?: string; verifiedEmail?: boolean }
+  ) => {
     const db = getDatabase();
     const user = db.users.find(u => u.id === userId);
     if (!user) return null;
     if (!user.identities) user.identities = {};
+    if (!db.externalAuthAccounts) db.externalAuthAccounts = [];
 
-    const cleanId = String(id).trim();
-    const conflictUser = db.users.find(
-      u =>
-        u.id !== userId &&
-        (platform === 'discord' ? u.identities?.discordId === cleanId : u.identities?.telegramId === cleanId)
+    const rawId = String(id).trim();
+    const cleanId = normalizeExternalUserId(platform, rawId);
+    const conflictExt = db.externalAuthAccounts.find(
+      a => a.provider === platform && a.providerUserId === cleanId && a.userId !== userId
     );
+    const conflictUser =
+      (conflictExt ? db.users.find(u => u.id === conflictExt.userId) : undefined) ||
+      db.users.find(
+        u =>
+          u.id !== userId &&
+          (platform === 'discord'
+            ? normalizeExternalUserId('discord', u.identities?.discordId) === cleanId
+            : normalizeExternalUserId('telegram', u.identities?.telegramId) === cleanId)
+      );
+
     if (conflictUser) {
       const hasActivity =
         db.communities.some(c => c.ownerId === conflictUser.id) ||
+        db.memberships.some(m => m.userId === conflictUser.id && isMembershipActive(m)) ||
         db.contributions.some(c => c.memberId === conflictUser.id) ||
         db.offers.some(o => o.memberId === conflictUser.id) ||
         db.requests.some(r => r.creatorId === conflictUser.id) ||
@@ -2071,8 +2257,12 @@ export const dbOperations = {
         delete conflictUser.identities.telegramId;
         delete conflictUser.identities.telegramUsername;
       }
+      db.externalAuthAccounts = db.externalAuthAccounts.filter(
+        a => !(a.provider === platform && a.providerUserId === cleanId && a.userId === conflictUser.id)
+      );
     }
 
+    const nowIso = new Date().toISOString();
     if (platform === 'discord') {
       user.identities.discordId = cleanId;
       user.identities.discordUsername = username;
@@ -2080,7 +2270,31 @@ export const dbOperations = {
       user.identities.telegramId = cleanId;
       user.identities.telegramUsername = username;
     }
-    user.identities.linkedAt = new Date().toISOString();
+    user.identities.linkedAt = nowIso;
+
+    const existingAccount = db.externalAuthAccounts.find(
+      a => a.provider === platform && a.providerUserId === cleanId
+    );
+    if (existingAccount) {
+      existingAccount.userId = userId;
+      existingAccount.providerUsername = username;
+      if (options?.email) existingAccount.providerEmail = options.email;
+      if (options?.verifiedEmail !== undefined) existingAccount.verifiedEmail = options.verifiedEmail;
+      existingAccount.lastAuthenticatedAt = nowIso;
+    } else {
+      db.externalAuthAccounts.push({
+        id: `ext_${platform}_${cleanId}`,
+        userId,
+        provider: platform,
+        providerUserId: cleanId,
+        providerUsername: username,
+        providerEmail: options?.email,
+        verifiedEmail: options?.verifiedEmail,
+        linkedAt: nowIso,
+        lastAuthenticatedAt: nowIso
+      });
+    }
+
     saveDatabase(db);
     return user;
   },
@@ -2095,6 +2309,11 @@ export const dbOperations = {
     } else {
       delete user.identities.telegramId;
       delete user.identities.telegramUsername;
+    }
+    if (db.externalAuthAccounts) {
+      db.externalAuthAccounts = db.externalAuthAccounts.filter(
+        a => !(a.userId === userId && a.provider === platform)
+      );
     }
     db.auditLogs.unshift({
       id: `aud_${Date.now()}`,
@@ -3612,6 +3831,22 @@ export const dbOperations = {
         }
       }
     }
+    if (db.communityConnections) {
+      for (const cc of db.communityConnections) {
+        if (cc.platform === input.platform && cc.externalChatId === target) {
+          cc.botInstalled = input.inGroup;
+          cc.permissions = input.permissions || [];
+          cc.lastCheckedAt = nowIso;
+          if (input.title) cc.externalChatTitle = input.title;
+          cc.connectionStatus = !input.inGroup
+            ? 'bot_not_installed'
+            : (input.platform === 'telegram' ? input.isAdmin : (input.missingPermissions || []).length === 0)
+              ? 'connected_and_verified'
+              : 'connected_with_restricted_permissions';
+          updatedCount = Math.max(updatedCount, 1);
+        }
+      }
+    }
     if (updatedCount > 0) saveDatabase(db);
     return updatedCount;
   },
@@ -4023,19 +4258,26 @@ export const dbOperations = {
   // Community Role Management (Part 3.1)
   updateCommunityMemberRole: (communityId: string, userId: string, role: UserRole, actorId = 'usr_sarah') => {
     const db = getDatabase();
+    const nowIso = new Date().toISOString();
     let membership = db.memberships.find(m => m.communityId === communityId && m.userId === userId);
     if (!membership) {
       membership = {
-        id: `mem_${Date.now()}`,
+        id: `mem_${Date.now()}_${userId}`,
         userId,
         communityId,
         role,
-        joinedAt: new Date().toISOString(),
-        onboardingStatus: 'first_action_completed'
+        status: 'verified',
+        verificationMethod: 'manual',
+        verifiedAt: nowIso,
+        lastVerifiedAt: nowIso,
+        joinedAt: nowIso,
+        onboardingStatus: 'first_action_completed',
+        moderationStatus: 'active'
       };
       db.memberships.push(membership);
     } else {
       membership.role = role;
+      if (!membership.status) membership.status = 'verified';
     }
     db.auditLogs.unshift({
       id: `aud_${Date.now()}`,
@@ -4043,10 +4285,58 @@ export const dbOperations = {
       actorId,
       action: 'role_updated',
       details: `Updated role for user ${userId} to ${role}`,
-      timestamp: new Date().toISOString()
+      timestamp: nowIso
     });
     saveDatabase(db);
     return membership;
+  },
+
+  setMembershipStatus: (input: {
+    communityId: string;
+    userId: string;
+    status: MembershipStatus;
+    actorId: string;
+    reason?: string;
+    verificationMethod?: VerificationMethod;
+  }) => {
+    const db = getDatabase();
+    const nowIso = new Date().toISOString();
+    const mem = db.memberships.find(m => m.communityId === input.communityId && m.userId === input.userId);
+    if (!mem) return null;
+    mem.status = input.status;
+    mem.lastVerifiedAt = nowIso;
+    if (input.verificationMethod) mem.verificationMethod = input.verificationMethod;
+    if (input.status === 'verified') {
+      mem.verifiedAt = mem.verifiedAt || nowIso;
+      mem.revokedAt = undefined;
+      mem.revocationReason = undefined;
+      mem.moderationStatus = 'active';
+    } else if (input.status === 'suspended') {
+      mem.moderationStatus = 'suspended';
+      mem.revokedAt = nowIso;
+      mem.revocationReason = input.reason || 'Suspended by community governance';
+    } else {
+      mem.revokedAt = input.status === 'pending' ? undefined : nowIso;
+      mem.revocationReason = input.reason || `Status changed to ${input.status}`;
+    }
+    if (db.externalMemberships) {
+      for (const em of db.externalMemberships) {
+        if (em.communityId === input.communityId && em.userId === input.userId) {
+          em.status = input.status;
+          em.lastVerifiedAt = nowIso;
+        }
+      }
+    }
+    db.auditLogs.unshift({
+      id: `aud_mstat_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.actorId,
+      action: `membership_${input.status}`,
+      details: `Set membership status for ${input.userId} to ${input.status}${input.reason ? `: ${input.reason}` : ''}`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return mem;
   },
 
   updateCommunityConfig: (communityId: string, updates: Partial<Community>) => {
@@ -4095,10 +4385,30 @@ export const dbOperations = {
       return { success: false, message: 'Associated community not found' };
     }
 
+    const cleanChatId = String(chatId).trim();
+    const conflictComm = db.communities.find(
+      c =>
+        c.id !== comm.id &&
+        ((c.telegramConfig?.connected && c.telegramConfig.groupId === cleanChatId) ||
+          (c.connectedTelegramGroups || []).some(g => g.groupId === cleanChatId))
+    ) || (() => {
+      const conn = (db.communityConnections || []).find(
+        cc => cc.platform === 'telegram' && cc.externalChatId === cleanChatId && cc.communityId !== comm.id && cc.connectionStatus !== 'disconnected'
+      );
+      return conn ? db.communities.find(c => c.id === conn.communityId) : undefined;
+    })();
+    if (conflictComm) {
+      return {
+        success: false,
+        conflict: true,
+        message: `Telegram group (${cleanChatId}) is already linked to another community ("${conflictComm.name}"). Disconnect it there before re-binding.`
+      };
+    }
+
     challenge.isUsed = true;
     comm.telegramConfig = {
       connected: true,
-      groupId: String(chatId),
+      groupId: cleanChatId,
       groupTitle: groupTitle || 'Verified Telegram Community',
       status: 'connected_and_verified',
       botMembership: true,
@@ -4108,12 +4418,40 @@ export const dbOperations = {
     };
 
     if (!comm.connectedTelegramGroups) comm.connectedTelegramGroups = [];
-    if (!comm.connectedTelegramGroups.find(g => g.groupId === String(chatId))) {
+    if (!comm.connectedTelegramGroups.find(g => g.groupId === cleanChatId)) {
       comm.connectedTelegramGroups.push({
-        groupId: String(chatId),
+        groupId: cleanChatId,
         groupTitle: groupTitle || 'Verified Telegram Community',
         status: 'connected_and_verified',
         connectedAt: now
+      });
+    }
+
+    if (!db.communityConnections) db.communityConnections = [];
+    const existingConn = db.communityConnections.find(
+      cc => cc.platform === 'telegram' && cc.externalChatId === cleanChatId
+    );
+    if (existingConn) {
+      existingConn.communityId = comm.id;
+      existingConn.externalChatName = groupTitle || 'Verified Telegram Community';
+      existingConn.connectionStatus = 'connected_and_verified';
+      existingConn.botInstalled = true;
+      existingConn.permissionsVerified = true;
+      existingConn.connectedBy = challenge.createdBy || senderId;
+      existingConn.lastVerifiedAt = now;
+    } else {
+      db.communityConnections.push({
+        id: `cc_tg_${cleanChatId}`,
+        communityId: comm.id,
+        platform: 'telegram',
+        externalChatId: cleanChatId,
+        externalChatName: groupTitle || 'Verified Telegram Community',
+        connectionStatus: 'connected_and_verified',
+        botInstalled: true,
+        permissionsVerified: true,
+        connectedBy: challenge.createdBy || senderId,
+        connectedAt: now,
+        lastVerifiedAt: now
       });
     }
 
@@ -4122,7 +4460,7 @@ export const dbOperations = {
       communityId: comm.id,
       actorId: challenge.createdBy || senderId,
       action: 'telegram_group_connected',
-      details: `Connected Telegram group "${groupTitle}" (ID: ${chatId}) by @${senderUsername} via challenge code`,
+      details: `Connected Telegram group "${groupTitle}" (ID: ${cleanChatId}) by @${senderUsername} via challenge code`,
       timestamp: now
     });
 
@@ -4130,15 +4468,42 @@ export const dbOperations = {
     return { success: true, community: comm };
   },
 
-  connectDiscordGuild: (communityId: string, serverId: string, serverName: string, channelId?: string, permissions?: string[]) => {
+  connectDiscordGuild: (
+    communityId: string,
+    serverId: string,
+    serverName: string,
+    channelId?: string,
+    permissions?: string[],
+    connectedBy?: string
+  ) => {
     const db = getDatabase();
     const comm = db.communities.find(c => c.id === communityId);
     if (!comm) return { success: false, message: 'Community not found' };
     const now = new Date().toISOString();
+    const cleanServerId = String(serverId).trim();
+
+    const conflictComm = db.communities.find(
+      c =>
+        c.id !== communityId &&
+        ((c.discordConfig?.connected && c.discordConfig.serverId === cleanServerId) ||
+          (c.connectedDiscordServers || []).some(s => s.serverId === cleanServerId))
+    ) || (() => {
+      const conn = (db.communityConnections || []).find(
+        cc => cc.platform === 'discord' && cc.externalChatId === cleanServerId && cc.communityId !== communityId && cc.connectionStatus !== 'disconnected'
+      );
+      return conn ? db.communities.find(c => c.id === conn.communityId) : undefined;
+    })();
+    if (conflictComm) {
+      return {
+        success: false,
+        conflict: true,
+        message: `Discord server (${cleanServerId}) is already linked to another community ("${conflictComm.name}"). Disconnect it there before re-binding.`
+      };
+    }
 
     comm.discordConfig = {
       connected: true,
-      serverId,
+      serverId: cleanServerId,
       serverName: serverName || 'Verified Discord Guild',
       channelId: channelId || 'default',
       status: 'connected_and_verified',
@@ -4149,9 +4514,9 @@ export const dbOperations = {
     };
 
     if (!comm.connectedDiscordServers) comm.connectedDiscordServers = [];
-    if (!comm.connectedDiscordServers.find(s => s.serverId === serverId)) {
+    if (!comm.connectedDiscordServers.find(s => s.serverId === cleanServerId)) {
       comm.connectedDiscordServers.push({
-        serverId,
+        serverId: cleanServerId,
         serverName: serverName || 'Verified Discord Guild',
         channelId,
         status: 'connected_and_verified',
@@ -4159,12 +4524,40 @@ export const dbOperations = {
       });
     }
 
+    if (!db.communityConnections) db.communityConnections = [];
+    const existingConn = db.communityConnections.find(
+      cc => cc.platform === 'discord' && cc.externalChatId === cleanServerId
+    );
+    if (existingConn) {
+      existingConn.communityId = comm.id;
+      existingConn.externalChatName = serverName || 'Verified Discord Guild';
+      existingConn.connectionStatus = 'connected_and_verified';
+      existingConn.botInstalled = true;
+      existingConn.permissionsVerified = true;
+      existingConn.connectedBy = connectedBy || comm.ownerId;
+      existingConn.lastVerifiedAt = now;
+    } else {
+      db.communityConnections.push({
+        id: `cc_dc_${cleanServerId}`,
+        communityId: comm.id,
+        platform: 'discord',
+        externalChatId: cleanServerId,
+        externalChatName: serverName || 'Verified Discord Guild',
+        connectionStatus: 'connected_and_verified',
+        botInstalled: true,
+        permissionsVerified: true,
+        connectedBy: connectedBy || comm.ownerId,
+        connectedAt: now,
+        lastVerifiedAt: now
+      });
+    }
+
     db.auditLogs.unshift({
       id: `aud_${Date.now()}`,
       communityId: comm.id,
-      actorId: comm.ownerId,
+      actorId: connectedBy || comm.ownerId,
       action: 'discord_server_connected',
-      details: `Connected Discord server "${serverName}" (ID: ${serverId}) with verified bot presence`,
+      details: `Connected Discord server "${serverName}" (ID: ${cleanServerId}) with verified bot presence`,
       timestamp: now
     });
 
@@ -4177,10 +4570,13 @@ export const dbOperations = {
     const comm = db.communities.find(c => c.id === communityId);
     if (!comm) return { success: false, message: 'Community not found' };
     const now = new Date().toISOString();
+    const removedIds: string[] = [];
 
     if (platform === 'discord') {
       const targetId = serverOrGroupId || comm.discordConfig?.serverId;
+      if (targetId) removedIds.push(targetId);
       if (comm.connectedDiscordServers) {
+        if (!targetId) removedIds.push(...comm.connectedDiscordServers.map(s => s.serverId));
         comm.connectedDiscordServers = targetId
           ? comm.connectedDiscordServers.filter(s => s.serverId !== targetId)
           : [];
@@ -4205,7 +4601,9 @@ export const dbOperations = {
           };
     } else {
       const targetId = serverOrGroupId || comm.telegramConfig?.groupId;
+      if (targetId) removedIds.push(targetId);
       if (comm.connectedTelegramGroups) {
+        if (!targetId) removedIds.push(...comm.connectedTelegramGroups.map(g => g.groupId));
         comm.connectedTelegramGroups = targetId
           ? comm.connectedTelegramGroups.filter(g => g.groupId !== targetId)
           : [];
@@ -4227,6 +4625,19 @@ export const dbOperations = {
             status: 'disconnected',
             lastChecked: now
           };
+    }
+
+    if (db.communityConnections && removedIds.length > 0) {
+      db.communityConnections = db.communityConnections.filter(
+        cc => !(cc.communityId === communityId && cc.platform === platform && removedIds.includes(cc.externalChatId))
+      );
+      if (isSupabaseConfigured()) {
+        for (const remId of removedIds) {
+          const p = deleteCommunityConnectionFromSupabase(platform, remId).catch(() => {});
+          const cfCtx = getCloudflareExecutionContext();
+          if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+        }
+      }
     }
 
     db.auditLogs.unshift({
@@ -4506,6 +4917,7 @@ export const dbOperations = {
       return { success: false, error: 'Invite code has reached its maximum uses.' };
     }
 
+    const nowIso = new Date().toISOString();
     let mem = db.memberships.find(m => m.communityId === invite.communityId && m.userId === userId);
     if (!mem) {
       mem = {
@@ -4513,13 +4925,28 @@ export const dbOperations = {
         userId,
         communityId: invite.communityId,
         role: invite.roleAssigned || 'member',
-        joinedAt: new Date().toISOString(),
+        status: 'verified',
+        verificationMethod: 'invite_code',
+        verifiedAt: nowIso,
+        lastVerifiedAt: nowIso,
+        joinedAt: nowIso,
         onboardingStatus: 'first_action_completed',
         moderationStatus: 'active'
       };
       db.memberships.push(mem);
-    } else if (invite.roleAssigned && invite.roleAssigned !== 'member') {
-      mem.role = invite.roleAssigned;
+    } else {
+      if (mem.moderationStatus === 'suspended' || mem.status === 'removed' || mem.status === 'suspended') {
+        return { success: false, error: 'Your membership in this community was suspended or removed by an administrator.' };
+      }
+      mem.status = 'verified';
+      mem.verificationMethod = 'invite_code';
+      mem.verifiedAt = mem.verifiedAt || nowIso;
+      mem.lastVerifiedAt = nowIso;
+      mem.revokedAt = undefined;
+      mem.revocationReason = undefined;
+      if (invite.roleAssigned && invite.roleAssigned !== 'member') {
+        mem.role = invite.roleAssigned;
+      }
     }
 
     invite.usesCount += 1;
@@ -4562,15 +4989,22 @@ export const dbOperations = {
     const db = getDatabase();
     if (!db.moderationActions) db.moderationActions = [];
     let mem = db.memberships.find(m => m.communityId === input.communityId && m.userId === input.targetUserId);
+    const nowIso = new Date().toISOString();
 
     if (input.action === 'remove') {
-      db.memberships = db.memberships.filter(
-        m => !(m.communityId === input.communityId && m.userId === input.targetUserId)
-      );
-      if (isSupabaseConfigured()) {
-        const p = deleteMembershipFromSupabase(input.communityId, input.targetUserId).catch(() => {});
-        const cfCtx = getCloudflareExecutionContext();
-        if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
+      // Preserve historical contribution/outcome links while revoking active access
+      if (mem) {
+        mem.status = 'removed';
+        mem.revokedAt = nowIso;
+        mem.revocationReason = input.reason || 'Removed by administrator';
+      }
+      if (db.externalMemberships) {
+        for (const em of db.externalMemberships) {
+          if (em.communityId === input.communityId && em.userId === input.targetUserId) {
+            em.status = 'removed';
+            em.lastVerifiedAt = nowIso;
+          }
+        }
       }
     } else {
       if (!mem) {
@@ -4579,7 +5013,11 @@ export const dbOperations = {
           userId: input.targetUserId,
           communityId: input.communityId,
           role: 'member',
-          joinedAt: new Date().toISOString(),
+          status: 'verified',
+          verificationMethod: 'manual',
+          verifiedAt: nowIso,
+          lastVerifiedAt: nowIso,
+          joinedAt: nowIso,
           onboardingStatus: 'first_action_completed',
           moderationStatus: 'active',
           warningsCount: 0
@@ -4592,9 +5030,16 @@ export const dbOperations = {
         mem.moderationNote = input.reason;
       } else if (input.action === 'suspend') {
         mem.moderationStatus = 'suspended';
+        mem.status = 'suspended';
+        mem.revokedAt = nowIso;
+        mem.revocationReason = input.reason;
         mem.moderationNote = input.reason;
       } else if (input.action === 'reinstate') {
         mem.moderationStatus = 'active';
+        mem.status = 'verified';
+        mem.revokedAt = undefined;
+        mem.revocationReason = undefined;
+        mem.lastVerifiedAt = nowIso;
         mem.moderationNote = input.reason || 'Reinstated by administrator';
       }
     }
@@ -4871,7 +5316,7 @@ export const dbOperations = {
     db.notifications.unshift({
       id: `ntf_end_${Date.now()}`,
       userId: targetUserId,
-      communityId: communityId || 'comm_devforge',
+      communityId: communityId || '',
       title: `Skill Endorsed: ${skill.name}`,
       message: `${endorser?.name || endorserId} endorsed your skill "${skill.name}".`,
       linkUrl: '/member',
@@ -5484,6 +5929,22 @@ export const dbOperations = {
       }
     });
 
+    if (db.communityConnections) {
+      db.communityConnections.forEach(cc => {
+        if (cc.platform === 'telegram' && cc.externalChatId === oldStr) {
+          cc.externalChatId = newStr;
+          cc.lastCheckedAt = nowIso;
+        }
+      });
+    }
+    if (db.externalMemberships) {
+      db.externalMemberships.forEach(em => {
+        if (em.platform === 'telegram' && em.externalChatId === oldStr) {
+          em.externalChatId = newStr;
+        }
+      });
+    }
+
     if (communityIds.length > 0) saveDatabase(db);
     return { migrated: communityIds.length, communityIds };
   },
@@ -5614,6 +6075,507 @@ export const dbOperations = {
     });
     saveDatabase(db);
     return att;
+  },
+
+  // --- Member Identity, Discovery, External Memberships & Entry Tickets ---
+  findUserByExternalIdentity: (platform: 'discord' | 'telegram', externalUserId: string): User | null => {
+    const db = getDatabase();
+    const cleanId = normalizeExternalUserId(platform, externalUserId);
+    if (!cleanId) return null;
+    const ext = (db.externalAuthAccounts || []).find(
+      a => a.provider === platform && a.providerUserId === cleanId
+    );
+    if (ext) {
+      const matched = db.users.find(u => u.id === ext.userId);
+      if (matched) return matched;
+    }
+    return (
+      db.users.find(u =>
+        platform === 'discord'
+          ? normalizeExternalUserId('discord', u.identities?.discordId) === cleanId
+          : normalizeExternalUserId('telegram', u.identities?.telegramId) === cleanId
+      ) || null
+    );
+  },
+
+  createMembershipEntryTicket: (input: {
+    platform: 'telegram' | 'discord';
+    externalUserId: string;
+    externalChatId: string;
+    communityId: string;
+    userId?: string;
+    ttlSeconds?: number;
+  }): { rawToken: string; ticket: MembershipEntryTicket } => {
+    const db = getDatabase();
+    if (!db.membershipEntryTickets) db.membershipEntryTickets = [];
+    const nowMs = Date.now();
+    const ttlMs = Math.max(30, input.ttlSeconds ?? 300) * 1000;
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    // Prune stale tickets
+    const staleCutoff = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+    db.membershipEntryTickets = db.membershipEntryTickets
+      .filter(t => t.createdAt > staleCutoff)
+      .slice(0, 240);
+
+    const ticket: MembershipEntryTicket = {
+      id: `tkt_${nowMs}_${crypto.randomBytes(4).toString('hex')}`,
+      tokenHash,
+      platform: input.platform,
+      externalUserId: normalizeExternalUserId(input.platform, input.externalUserId),
+      externalChatId: String(input.externalChatId).trim(),
+      communityId: input.communityId,
+      userId: input.userId,
+      status: 'active',
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + ttlMs).toISOString()
+    };
+
+    db.membershipEntryTickets.unshift(ticket);
+    saveDatabase(db);
+    return { rawToken, ticket };
+  },
+
+  inspectMembershipEntryTicket: (rawToken: string): {
+    valid: boolean;
+    ticket?: MembershipEntryTicket;
+    reason?: 'missing' | 'not_found' | 'already_used' | 'expired';
+  } => {
+    const cleanToken = String(rawToken || '').trim();
+    if (!cleanToken) return { valid: false, reason: 'missing' };
+    const db = getDatabase();
+    const tokenHash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+    const ticket = (db.membershipEntryTickets || []).find(t => t.tokenHash === tokenHash);
+    if (!ticket) return { valid: false, reason: 'not_found' };
+    if (ticket.usedAt || ticket.status !== 'active') {
+      return { valid: false, ticket, reason: 'already_used' };
+    }
+    if (ticket.expiresAt <= new Date().toISOString()) {
+      ticket.status = 'expired';
+      saveDatabase(db);
+      return { valid: false, ticket, reason: 'expired' };
+    }
+    return { valid: true, ticket };
+  },
+
+  consumeMembershipEntryTicket: async (
+    rawToken: string,
+    expectedExternalUserId: string,
+    explicitEnv?: CloudflareEnv
+  ): Promise<{
+    consumed: boolean;
+    ticket?: MembershipEntryTicket;
+    reason: 'ok' | 'missing' | 'not_found' | 'already_used' | 'expired' | 'external_user_mismatch';
+  }> => {
+    const cleanToken = String(rawToken || '').trim();
+    if (!cleanToken) return { consumed: false, reason: 'missing' };
+    const db = getDatabase();
+    const tokenHash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+    const ticket = (db.membershipEntryTickets || []).find(t => t.tokenHash === tokenHash);
+    if (!ticket) return { consumed: false, reason: 'not_found' };
+    if (ticket.usedAt || ticket.status !== 'active') {
+      return { consumed: false, ticket, reason: 'already_used' };
+    }
+    const nowIso = new Date().toISOString();
+    if (ticket.expiresAt <= nowIso) {
+      ticket.status = 'expired';
+      saveDatabase(db);
+      return { consumed: false, ticket, reason: 'expired' };
+    }
+    const cleanExpected = normalizeExternalUserId(ticket.platform, expectedExternalUserId);
+    const cleanTicketUid = normalizeExternalUserId(ticket.platform, ticket.externalUserId);
+    if (!cleanExpected || cleanExpected !== cleanTicketUid) {
+      return { consumed: false, ticket, reason: 'external_user_mismatch' };
+    }
+
+    if (isSupabaseConfigured(explicitEnv)) {
+      const remote = await consumeMembershipEntryTicketInSupabase(tokenHash, cleanExpected, explicitEnv);
+      if (remote && !remote.consumed) {
+        return {
+          consumed: false,
+          ticket,
+          reason: (remote.reason as any) || 'already_used'
+        };
+      }
+    }
+
+    ticket.status = 'used';
+    ticket.usedAt = nowIso;
+    saveDatabase(db);
+    return { consumed: true, ticket, reason: 'ok' };
+  },
+
+  upsertVerifiedGroupMembership: (input: {
+    userId: string;
+    communityId: string;
+    platform: 'discord' | 'telegram';
+    externalChatId: string;
+    externalUserId: string;
+    status: MembershipStatus;
+    verificationMethod: VerificationMethod;
+    reason?: string;
+  }): { membership?: CommunityMembership; externalMembership: ExternalMembership; denied?: boolean } => {
+    const db = getDatabase();
+    if (!db.memberships) db.memberships = [];
+    if (!db.externalMemberships) db.externalMemberships = [];
+    const nowIso = new Date().toISOString();
+    const cleanExtUid = normalizeExternalUserId(input.platform, input.externalUserId);
+    const cleanChatId = String(input.externalChatId).trim();
+
+    let extMem = db.externalMemberships.find(
+      em => em.platform === input.platform && em.externalChatId === cleanChatId && em.externalUserId === cleanExtUid
+    );
+    if (!extMem) {
+      extMem = {
+        id: `exm_${input.platform}_${cleanChatId}_${cleanExtUid}`,
+        platform: input.platform,
+        externalChatId: cleanChatId,
+        externalUserId: cleanExtUid,
+        communityId: input.communityId,
+        userId: input.userId,
+        status: input.status,
+        verificationMethod: input.verificationMethod,
+        lastVerifiedAt: nowIso
+      };
+      db.externalMemberships.push(extMem);
+    } else {
+      extMem.userId = input.userId;
+      extMem.status = input.status;
+      extMem.verificationMethod = input.verificationMethod;
+      extMem.lastVerifiedAt = nowIso;
+    }
+
+    let mem = db.memberships.find(m => m.communityId === input.communityId && m.userId === input.userId);
+    if (mem?.moderationStatus === 'suspended' || mem?.status === 'suspended' || mem?.status === 'removed') {
+      saveDatabase(db);
+      return { membership: mem, externalMembership: extMem, denied: true };
+    }
+
+    if (!mem) {
+      mem = {
+        id: `mem_${Date.now()}_${input.userId}`,
+        userId: input.userId,
+        communityId: input.communityId,
+        role: 'member',
+        status: input.status,
+        verificationMethod: input.verificationMethod,
+        verifiedAt: input.status === 'verified' ? nowIso : undefined,
+        lastVerifiedAt: nowIso,
+        revokedAt: ['left', 'removed', 'suspended', 'verification_expired'].includes(input.status) ? nowIso : undefined,
+        revocationReason: input.reason,
+        joinedAt: nowIso,
+        onboardingStatus: 'first_action_completed',
+        moderationStatus: 'active'
+      };
+      db.memberships.push(mem);
+    } else {
+      mem.status = input.status;
+      mem.verificationMethod = input.verificationMethod;
+      mem.lastVerifiedAt = nowIso;
+      if (input.status === 'verified') {
+        mem.verifiedAt = mem.verifiedAt || nowIso;
+        mem.revokedAt = undefined;
+        mem.revocationReason = undefined;
+      } else if (['left', 'removed', 'verification_expired', 'pending'].includes(input.status)) {
+        if (input.status !== 'pending') mem.revokedAt = nowIso;
+        if (input.reason) mem.revocationReason = input.reason;
+      }
+    }
+
+    db.auditLogs.unshift({
+      id: `aud_vmem_${Date.now()}`,
+      communityId: input.communityId,
+      actorId: input.userId,
+      action: `membership_${input.status}`,
+      details: `Membership status=${input.status} via ${input.verificationMethod} (${input.platform}:${cleanChatId})`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return { membership: mem, externalMembership: extMem };
+  },
+
+  syncDiscordUserGuildMemberships: (
+    userId: string,
+    discordUserId: string,
+    userGuilds: Array<{ id: string; name?: string; owner?: boolean; permissions?: string }>
+  ) => {
+    const db = getDatabase();
+    if (!db.memberships) db.memberships = [];
+    if (!db.externalMemberships) db.externalMemberships = [];
+    const nowIso = new Date().toISOString();
+    const cleanDcId = normalizeExternalUserId('discord', discordUserId);
+    const guildMap = new Map<string, { id: string; name?: string }>();
+    for (const g of userGuilds) {
+      if (g?.id) guildMap.set(String(g.id).trim(), { id: String(g.id).trim(), name: g.name });
+    }
+
+    const eligibleCommunities: Community[] = [];
+    const blockedOrRevoked: Array<{ community: Community; status: MembershipStatus; reason: string }> = [];
+    const unintegratedGuilds: Array<{
+      guildId: string;
+      guildName: string;
+      reason: 'not_linked' | 'bot_not_installed' | 'integration_inactive';
+    }> = [];
+
+    // 1. Inspect every active integrated Discord community vs user's real Discord guild list
+    const linkedGuildIds = new Set<string>();
+    for (const comm of db.communities) {
+      const guildCandidates = new Set<string>();
+      if (comm.discordConfig?.serverId) guildCandidates.add(String(comm.discordConfig.serverId).trim());
+      for (const s of comm.connectedDiscordServers || []) {
+        if (s.serverId) guildCandidates.add(String(s.serverId).trim());
+      }
+      for (const cc of db.communityConnections || []) {
+        if (cc.communityId === comm.id && cc.platform === 'discord' && cc.externalChatId) {
+          guildCandidates.add(String(cc.externalChatId).trim());
+        }
+      }
+
+      if (guildCandidates.size === 0) continue;
+
+      let matchedGuildId: string | null = null;
+      let integrationActive = false;
+      let botInstalled = false;
+
+      for (const gid of guildCandidates) {
+        linkedGuildIds.add(gid);
+        if (guildMap.has(gid)) {
+          matchedGuildId = gid;
+          const cc = (db.communityConnections || []).find(
+            c => c.communityId === comm.id && c.platform === 'discord' && c.externalChatId === gid
+          );
+          integrationActive = Boolean(
+            comm.discordConfig?.connected &&
+              (comm.discordConfig.serverId === gid || (comm.connectedDiscordServers || []).some(s => s.serverId === gid)) &&
+              comm.discordConfig.status !== 'disconnected'
+          );
+          botInstalled = Boolean(
+            cc ? cc.botInstalled && cc.connectionStatus !== 'bot_not_installed' : comm.discordConfig?.botPresence !== false
+          );
+          if (comm.discordConfig?.status === 'bot_not_installed') botInstalled = false;
+          break;
+        }
+      }
+
+      if (matchedGuildId) {
+        if (!integrationActive || !botInstalled) {
+          const gName = guildMap.get(matchedGuildId)?.name || comm.discordConfig?.serverName || comm.name;
+          unintegratedGuilds.push({
+            guildId: matchedGuildId,
+            guildName: gName,
+            reason: !botInstalled ? 'bot_not_installed' : 'integration_inactive'
+          });
+          continue;
+        }
+
+        // Verify membership & ensure suspended/removed users remain blocked
+        const res = dbOperations.upsertVerifiedGroupMembership({
+          userId,
+          communityId: comm.id,
+          platform: 'discord',
+          externalChatId: matchedGuildId,
+          externalUserId: cleanDcId,
+          status: 'verified',
+          verificationMethod: 'discord_oauth_guilds'
+        });
+
+        if (res.denied && res.membership) {
+          blockedOrRevoked.push({
+            community: comm,
+            status: res.membership.status || 'suspended',
+            reason: res.membership.revocationReason || 'Your membership in this community is suspended or removed.'
+          });
+        } else {
+          eligibleCommunities.push(comm);
+        }
+      } else {
+        // User is NOT in this community's Discord server anymore:
+        // If they previously had a Discord-derived membership, revoke/mark 'left'
+        const prevMem = db.memberships.find(
+          m =>
+            m.communityId === comm.id &&
+            m.userId === userId &&
+            (m.verificationMethod === 'discord_oauth_guilds' || m.verificationMethod === 'discord_guild_check')
+        );
+        if (prevMem && comm.ownerId !== userId && prevMem.status === 'verified') {
+          prevMem.status = 'left';
+          prevMem.revokedAt = nowIso;
+          prevMem.revocationReason = 'No longer a member of the linked Discord server';
+          prevMem.lastVerifiedAt = nowIso;
+        }
+        for (const gid of guildCandidates) {
+          const prevExt = db.externalMemberships.find(
+            em =>
+              em.platform === 'discord' &&
+              em.externalChatId === gid &&
+              em.externalUserId === cleanDcId &&
+              em.status === 'verified'
+          );
+          if (prevExt) {
+            prevExt.status = 'left';
+            prevExt.lastVerifiedAt = nowIso;
+          }
+        }
+      }
+    }
+
+    // Also include communities the user owns or holds active non-Discord verified memberships in (e.g. invite/TG)
+    for (const comm of db.communities) {
+      if (eligibleCommunities.some(c => c.id === comm.id)) continue;
+      if (blockedOrRevoked.some(b => b.community.id === comm.id)) continue;
+      if (comm.ownerId === userId) {
+        eligibleCommunities.push(comm);
+        continue;
+      }
+      const mem = db.memberships.find(m => m.communityId === comm.id && m.userId === userId);
+      if (mem && isMembershipActive(mem)) {
+        eligibleCommunities.push(comm);
+      }
+    }
+
+    // Record user's Discord guilds that have NO Community OS integration
+    for (const [gid, gInfo] of guildMap.entries()) {
+      if (!linkedGuildIds.has(gid)) {
+        unintegratedGuilds.push({
+          guildId: gid,
+          guildName: gInfo.name || `Discord Server (${gid})`,
+          reason: 'not_linked'
+        });
+      }
+    }
+
+    saveDatabase(db);
+    return {
+      eligibleCommunities,
+      blockedOrRevoked,
+      unintegratedGuilds
+    };
+  },
+
+  revokeExternalMembershipByChatUser: (
+    platform: 'discord' | 'telegram',
+    externalChatId: string,
+    externalUserId: string,
+    newStatus: 'left' | 'removed',
+    reason?: string
+  ): number => {
+    const db = getDatabase();
+    const nowIso = new Date().toISOString();
+    const cleanChatId = String(externalChatId).trim();
+    const cleanExtUid = normalizeExternalUserId(platform, externalUserId);
+    if (!cleanChatId || !cleanExtUid) return 0;
+
+    let updated = 0;
+    const matchedUser = dbOperations.findUserByExternalIdentity(platform, cleanExtUid);
+
+    for (const comm of db.communities) {
+      const matchesTg =
+        platform === 'telegram' &&
+        (comm.telegramConfig?.groupId === cleanChatId ||
+          (comm.connectedTelegramGroups || []).some(g => g.groupId === cleanChatId));
+      const matchesDc =
+        platform === 'discord' &&
+        (comm.discordConfig?.serverId === cleanChatId ||
+          (comm.connectedDiscordServers || []).some(s => s.serverId === cleanChatId));
+      if (!matchesTg && !matchesDc) continue;
+
+      if (!db.externalMemberships) db.externalMemberships = [];
+      let extMem = db.externalMemberships.find(
+        em => em.platform === platform && em.externalChatId === cleanChatId && em.externalUserId === cleanExtUid
+      );
+      if (!extMem) {
+        db.externalMemberships.push({
+          id: `exm_${platform}_${cleanChatId}_${cleanExtUid}`,
+          platform,
+          externalChatId: cleanChatId,
+          externalUserId: cleanExtUid,
+          communityId: comm.id,
+          userId: matchedUser?.id,
+          status: newStatus,
+          verificationMethod: platform === 'telegram' ? 'telegram_group_check' : 'discord_guild_check',
+          lastVerifiedAt: nowIso
+        });
+      } else {
+        extMem.status = newStatus;
+        extMem.lastVerifiedAt = nowIso;
+      }
+
+      if (matchedUser && comm.ownerId !== matchedUser.id) {
+        const mem = db.memberships.find(m => m.communityId === comm.id && m.userId === matchedUser.id);
+        if (mem) {
+          mem.status = newStatus;
+          mem.revokedAt = nowIso;
+          mem.revocationReason =
+            reason || (newStatus === 'removed' ? `Removed/kicked from ${platform} group` : `Left ${platform} group`);
+          mem.lastVerifiedAt = nowIso;
+          updated += 1;
+        }
+      }
+    }
+
+    if (updated > 0 || matchedUser) {
+      saveDatabase(db);
+    }
+    return updated;
+  },
+
+  getMemberDiscoveryContext: (userId: string) => {
+    const db = getDatabase();
+    const user = db.users.find(u => u.id === userId) || null;
+    const verifiedCommunities: Array<{
+      community: Community;
+      role: UserRole;
+      status: MembershipStatus;
+      verificationMethod: VerificationMethod;
+      verifiedAt?: string;
+      lastVerifiedAt?: string;
+      platforms: ('discord' | 'telegram' | 'web')[];
+    }> = [];
+    const inactiveMemberships: Array<{
+      communityId: string;
+      communityName: string;
+      status: MembershipStatus;
+      verificationMethod?: VerificationMethod;
+      revocationReason?: string;
+      lastVerifiedAt?: string;
+    }> = [];
+
+    for (const comm of db.communities) {
+      const mem = db.memberships.find(m => m.communityId === comm.id && m.userId === userId);
+      const isOwner = comm.ownerId === userId;
+      const platforms: ('discord' | 'telegram' | 'web')[] = [];
+      if (comm.discordConfig?.connected) platforms.push('discord');
+      if (comm.telegramConfig?.connected) platforms.push('telegram');
+      if (platforms.length === 0) platforms.push('web');
+
+      if (isOwner || (mem && isMembershipActive(mem))) {
+        verifiedCommunities.push({
+          community: comm,
+          role: isOwner ? 'community_owner' : mem!.role,
+          status: 'verified',
+          verificationMethod: mem?.verificationMethod || (isOwner ? 'owner_created' : 'manual'),
+          verifiedAt: mem?.verifiedAt || mem?.joinedAt || comm.createdAt,
+          lastVerifiedAt: mem?.lastVerifiedAt || mem?.joinedAt || comm.createdAt,
+          platforms
+        });
+      } else if (mem) {
+        inactiveMemberships.push({
+          communityId: comm.id,
+          communityName: comm.name,
+          status: mem.status || (mem.moderationStatus === 'suspended' ? 'suspended' : 'verification_expired'),
+          verificationMethod: mem.verificationMethod,
+          revocationReason: mem.revocationReason || mem.moderationNote,
+          lastVerifiedAt: mem.lastVerifiedAt
+        });
+      }
+    }
+
+    return {
+      user,
+      verifiedCommunities,
+      inactiveMemberships
+    };
   }
 };
 

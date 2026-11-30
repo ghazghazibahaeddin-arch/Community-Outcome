@@ -1,4 +1,5 @@
 // Community OS — Central Security Configuration & Origin Validation Service
+import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 import { getRuntimeEnv, CloudflareEnv } from '../env';
 
@@ -18,17 +19,62 @@ export const ALLOWED_APP_ORIGINS: readonly string[] = Object.freeze([
  */
 export const DEFAULT_PRODUCTION_APP_URL = 'https://community-outcome.ghazghazibahaeddin.workers.dev';
 export const DISCORD_OAUTH_COOKIE_NAME = 'community_os_dc_oauth_state';
+export const DISCORD_DISCOVERY_COOKIE_NAME = 'cos_dc_discovery';
+export const TELEGRAM_PENDING_TICKET_COOKIE_NAME = 'cos_tg_pending_ticket';
+
+function getCookieSigningKey(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  const raw =
+    env.SESSION_SIGNING_SECRET ||
+    env.DISCORD_CLIENT_SECRET ||
+    env.TELEGRAM_WEBHOOK_SECRET ||
+    env.TELEGRAM_BOT_TOKEN ||
+    'cos_ephemeral_fallback_cookie_hmac_key';
+  return crypto.createHash('sha256').update(`cos_cookie_hmac:${raw}`).digest('hex');
+}
+
+export function signCookiePayload(payload: unknown, explicitEnv?: CloudflareEnv): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getCookieSigningKey(explicitEnv)).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyCookiePayload<T = any>(token: string | undefined | null, explicitEnv?: CloudflareEnv): T | null {
+  if (!token || !token.includes('.')) return null;
+  const [encoded, sig] = token.split('.');
+  if (!encoded || !sig) return null;
+  const expected = crypto.createHmac('sha256', getCookieSigningKey(explicitEnv)).update(encoded).digest('base64url');
+  try {
+    const a = Buffer.from(sig, 'utf-8');
+    const b = Buffer.from(expected, 'utf-8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as T;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Validates a given URL string against the ALLOWED_APP_ORIGINS allowlist or valid Cloudflare workers domain.
  */
-export function isAllowedOrigin(urlStr: string): boolean {
+export function isAllowedOrigin(urlStr: string, explicitEnv?: CloudflareEnv): boolean {
   if (!urlStr) return false;
   try {
     const parsed = new URL(urlStr);
     const origin = parsed.origin.toLowerCase();
     if (ALLOWED_APP_ORIGINS.some((allowed) => allowed.toLowerCase() === origin)) {
       return true;
+    }
+    const env = getRuntimeEnv(explicitEnv);
+    const envAppUrl = env.APP_URL ? env.APP_URL.trim().replace(/\/$/, '') : '';
+    if ((parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') && envAppUrl) {
+      try {
+        if (new URL(envAppUrl).origin.toLowerCase() === origin) {
+          return true;
+        }
+      } catch {
+        // ignore invalid APP_URL
+      }
     }
     // Allow Cloudflare Workers/Pages and Cloud Run / preview domains
     if (
@@ -52,7 +98,7 @@ export function isAllowedOrigin(urlStr: string): boolean {
 export function getVerifiedAppUrl(explicitEnv?: CloudflareEnv): string {
   const env = getRuntimeEnv(explicitEnv);
   const envUrl = env.APP_URL ? env.APP_URL.trim().replace(/\/$/, '') : '';
-  if (envUrl && isAllowedOrigin(envUrl)) {
+  if (envUrl && isAllowedOrigin(envUrl, env)) {
     return envUrl;
   }
 
@@ -135,7 +181,7 @@ export function verifyCsrfProtection(req: NextRequest, explicitEnv?: CloudflareE
     return { valid: true };
   }
 
-  if (!isAllowedOrigin(checkOrigin)) {
+  if (!isAllowedOrigin(checkOrigin, env)) {
     return { valid: false, reason: `Untrusted request origin: ${checkOrigin}` };
   }
 

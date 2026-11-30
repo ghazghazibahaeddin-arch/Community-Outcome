@@ -61,7 +61,8 @@ import {
   Webhook,
   Palette,
   Clock,
-  Play
+  Play,
+  RefreshCw
 } from 'lucide-react';
 import { CommunityConnectionCenter } from './CommunityConnectionCenter';
 import { PricingPlansSection } from './PricingPlansSection';
@@ -188,7 +189,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   const [roleError, setRoleError] = useState<string | null>(null);
   const [roleSuccess, setRoleSuccess] = useState<string | null>(null);
   const [memberSearch, setMemberSearch] = useState<string>('');
-  const [memberFilter, setMemberFilter] = useState<'all' | 'in_community' | 'staff' | 'members' | 'linked' | 'moderated'>('all');
+  const [memberFilter, setMemberFilter] = useState<'in_community' | 'staff' | 'members' | 'linked' | 'moderated'>('in_community');
   const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
   const [moderationType, setModerationType] = useState<'warn' | 'suspend' | 'reinstate' | 'remove'>('warn');
   const [moderationReason, setModerationReason] = useState<string>('');
@@ -346,7 +347,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     if (user.id === community.ownerId) return 'community_owner';
     const mem = getMembershipForUser(user.id);
     if (mem) return mem.role;
-    return user.platformRole === 'platform_admin' ? 'platform_admin' : 'member';
+    return user.platformRole === 'platform_admin' ? 'platform_admin' : 'guest';
   };
 
   // Generic POST helper
@@ -404,6 +405,36 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       onRefresh();
     } catch (err: any) {
       setActionFeedback({ type: 'error', text: err?.message || 'Failed to moderate member.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleQuickMembershipStatus = async (
+    targetUserId: string,
+    apiAction: 'reverify_member' | 'revoke_member_access'
+  ) => {
+    setActionFeedback(null);
+    setIsSubmitting(true);
+    try {
+      await callApiAction(apiAction, {
+        communityId: community.id,
+        targetUserId,
+        reason:
+          apiAction === 'reverify_member'
+            ? 'Manually verified by community owner'
+            : 'Access revoked by community owner'
+      });
+      setActionFeedback({
+        type: 'success',
+        text:
+          apiAction === 'reverify_member'
+            ? 'Member re-verified and active access restored.'
+            : 'Member access revoked cleanly (historical records preserved).'
+      });
+      onRefresh();
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed updating membership status.' });
     } finally {
       setIsSubmitting(false);
     }
@@ -928,14 +959,14 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   };
 
   // Count members belonging specifically to this community
-  const communityMembersCount = users.filter(
+  const communityMembers = users.filter(
     (u) => u.id === community.ownerId || Boolean(getMembershipForUser(u.id))
-  ).length;
+  );
+  const communityMembersCount = communityMembers.length;
 
-  // Filtered Members for Member Directory
-  const filteredMembers = users.filter((u) => {
+  // Filtered Members strictly isolated to this community (zero cross-tenant platform directory leak)
+  const filteredMembers = communityMembers.filter((u) => {
     const mem = getMembershipForUser(u.id);
-    const inCommunity = u.id === community.ownerId || Boolean(mem);
     const role = getEffectiveRoleForUser(u);
     const matchesSearch =
       !memberSearch.trim() ||
@@ -944,11 +975,15 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       (u.identities?.discordUsername || '').toLowerCase().includes(memberSearch.toLowerCase()) ||
       (u.identities?.telegramUsername || '').toLowerCase().includes(memberSearch.toLowerCase());
     if (!matchesSearch) return false;
-    if (memberFilter === 'in_community') return inCommunity;
-    if (memberFilter === 'staff') return inCommunity && ['community_owner', 'admin', 'moderator', 'reviewer', 'task_manager'].includes(role);
-    if (memberFilter === 'members') return inCommunity && (role === 'member' || role === 'expert');
+    if (memberFilter === 'staff') return ['community_owner', 'admin', 'moderator', 'reviewer', 'task_manager'].includes(role);
+    if (memberFilter === 'members') return role === 'member' || role === 'expert';
     if (memberFilter === 'linked') return Boolean(u.identities?.discordId || u.identities?.telegramId);
-    if (memberFilter === 'moderated') return mem?.moderationStatus === 'warned' || mem?.moderationStatus === 'suspended';
+    if (memberFilter === 'moderated')
+      return (
+        mem?.moderationStatus === 'warned' ||
+        mem?.moderationStatus === 'suspended' ||
+        (mem?.status && mem.status !== 'verified')
+      );
     return true;
   });
 
@@ -1964,9 +1999,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   onChange={(e) => setSelectedUserForRole(e.target.value)}
                   className="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-white"
                 >
-                  {users.map((u) => (
+                  {communityMembers.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name} ({u.email})
+                      {u.name} ({u.email || u.id})
                     </option>
                   ))}
                 </select>
@@ -2067,78 +2102,123 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   onChange={(e) => setMemberFilter(e.target.value as any)}
                   className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
                 >
-                  <option value="all">All Accounts ({users.length})</option>
-                  <option value="in_community">In {community.name} ({communityMembersCount})</option>
-                  <option value="staff">Staff & Reviewers</option>
-                  <option value="members">Members & Experts</option>
+                  <option value="in_community">Community Roster ({communityMembersCount})</option>
+                  <option value="staff">Staff &amp; Reviewers</option>
+                  <option value="members">Members &amp; Experts</option>
                   <option value="linked">Discord/TG Linked</option>
-                  <option value="moderated">Warned / Suspended</option>
+                  <option value="moderated">Inactive / Revoked / Moderated</option>
                 </select>
               </div>
             </div>
 
             <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 overflow-hidden">
-              {filteredMembers.map((u) => {
-                const mem = getMembershipForUser(u.id);
-                const inCommunity = u.id === community.ownerId || Boolean(mem);
-                const role = getEffectiveRoleForUser(u);
-                const modStatus = mem?.moderationStatus || 'active';
-                return (
-                  <div key={u.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-slate-900/60 text-xs">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-white">{u.name}</span>
-                        <span className="font-mono text-[10px] uppercase bg-indigo-950 text-indigo-300 px-2 py-0.5 rounded border border-indigo-800/50">
-                          {role.replace('_', ' ')}
-                        </span>
-                        <span
-                          className={`font-mono text-[10px] uppercase px-2 py-0.5 rounded border ${
-                            inCommunity
-                              ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/50'
-                              : 'bg-slate-800 text-slate-400 border-slate-700'
-                          }`}
-                        >
-                          {inCommunity ? 'In Community' : 'Platform Directory'}
-                        </span>
-                        {modStatus !== 'active' && (
-                          <span className={`font-mono text-[10px] uppercase px-2 py-0.5 rounded ${
-                            modStatus === 'suspended' ? 'bg-rose-950 text-rose-300' : 'bg-amber-950 text-amber-300'
-                          }`}>
-                            {modStatus} ({mem?.warningsCount || 0} warn)
+              {filteredMembers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-400">
+                  No members match the selected filter in {community.name}.
+                </div>
+              ) : (
+                filteredMembers.map((u) => {
+                  const mem = getMembershipForUser(u.id);
+                  const role = getEffectiveRoleForUser(u);
+                  const modStatus = mem?.moderationStatus || 'active';
+                  const memStatus = u.id === community.ownerId ? 'verified' : mem?.status || 'verified';
+                  const isVerifiedActive = memStatus === 'verified' && modStatus !== 'suspended';
+                  return (
+                    <div key={u.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-slate-900/60 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-white">{u.name}</span>
+                          <span className="font-mono text-[10px] uppercase bg-indigo-950 text-indigo-300 px-2 py-0.5 rounded border border-indigo-800/50">
+                            {role.replace('_', ' ')}
                           </span>
+                          <span
+                            className={`font-mono text-[10px] uppercase px-2 py-0.5 rounded border ${
+                              isVerifiedActive
+                                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/50'
+                                : memStatus === 'pending'
+                                  ? 'bg-amber-950/60 text-amber-300 border-amber-700/50'
+                                  : 'bg-rose-950/60 text-rose-300 border-rose-800/50'
+                            }`}
+                          >
+                            {memStatus.replace('_', ' ')}
+                          </span>
+                          {mem?.verificationMethod && (
+                            <span className="font-mono text-[10px] text-slate-400 bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800">
+                              via {mem.verificationMethod}
+                            </span>
+                          )}
+                          {modStatus !== 'active' && (
+                            <span className={`font-mono text-[10px] uppercase px-2 py-0.5 rounded ${
+                              modStatus === 'suspended' ? 'bg-rose-950 text-rose-300' : 'bg-amber-950 text-amber-300'
+                            }`}>
+                              {modStatus} ({mem?.warningsCount || 0} warn)
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                          <span>{u.email}</span>
+                          <span>·</span>
+                          <span className={u.identities?.discordId ? 'text-indigo-300' : 'text-slate-500'}>
+                            Discord: {u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : 'Unlinked')}
+                          </span>
+                          <span>·</span>
+                          <span className={u.identities?.telegramId ? 'text-sky-300' : 'text-slate-500'}>
+                            Telegram: {u.identities?.telegramUsername ? `@${u.identities.telegramUsername}` : (u.identities?.telegramId ? 'Linked' : 'Unlinked')}
+                          </span>
+                          {mem?.lastVerifiedAt && (
+                            <>
+                              <span>·</span>
+                              <span className="text-slate-500">
+                                Verified {new Date(mem.lastVerifiedAt).toLocaleDateString()}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {u.id !== community.ownerId && (
+                          <>
+                            {!isVerifiedActive && (
+                              <button
+                                type="button"
+                                disabled={isSubmitting}
+                                onClick={() => handleQuickMembershipStatus(u.id, 'reverify_member')}
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-700/50 bg-emerald-950/40 hover:bg-emerald-900/50 px-2.5 py-1 text-[11px] text-emerald-300 whitespace-nowrap disabled:opacity-50"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                <span>Re-verify</span>
+                              </button>
+                            )}
+                            {isVerifiedActive && (
+                              <button
+                                type="button"
+                                disabled={isSubmitting}
+                                onClick={() => handleQuickMembershipStatus(u.id, 'revoke_member_access')}
+                                className="inline-flex items-center gap-1 rounded-md border border-rose-800/50 bg-rose-950/30 hover:bg-rose-900/40 px-2.5 py-1 text-[11px] text-rose-300 whitespace-nowrap disabled:opacity-50"
+                              >
+                                <XCircle className="h-3 w-3" />
+                                <span>Revoke</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModeratingUserId(u.id);
+                                setModerationType(modStatus === 'suspended' ? 'reinstate' : 'warn');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-200 whitespace-nowrap"
+                            >
+                              <Ban className="h-3 w-3 text-amber-400" />
+                              <span>Moderate</span>
+                            </button>
+                          </>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
-                        <span>{u.email}</span>
-                        <span>·</span>
-                        <span className={u.identities?.discordId ? 'text-indigo-300' : 'text-slate-500'}>
-                          Discord: {u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : 'Unlinked')}
-                        </span>
-                        <span>·</span>
-                        <span className={u.identities?.telegramId ? 'text-sky-300' : 'text-slate-500'}>
-                          Telegram: {u.identities?.telegramUsername ? `@${u.identities.telegramUsername}` : (u.identities?.telegramId ? 'Linked' : 'Unlinked')}
-                        </span>
-                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {u.id !== community.ownerId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModeratingUserId(u.id);
-                            setModerationType(modStatus === 'suspended' ? 'reinstate' : 'warn');
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-200 whitespace-nowrap"
-                        >
-                          <Ban className="h-3 w-3 text-amber-400" />
-                          <span>Moderate</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
 

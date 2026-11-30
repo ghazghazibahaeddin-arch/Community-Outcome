@@ -16,7 +16,8 @@ export async function GET(req: NextRequest, _context?: any) {
       }, { status: 400 });
     }
 
-    const res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+    const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+    const res = await fetch(`${tgBase}/bot${token}/getWebhookInfo`);
     const data = (await res.json()) as any;
 
     return NextResponse.json({
@@ -81,6 +82,7 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
+    const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
     const params = new URLSearchParams({
       url: webhookUrl,
       secret_token: sanitizedSecret,
@@ -89,12 +91,13 @@ export async function POST(req: NextRequest, _context?: any) {
         'edited_message',
         'channel_post',
         'callback_query',
-        'my_chat_member'
+        'my_chat_member',
+        'chat_member'
       ]),
       drop_pending_updates: body.dropPending ? 'true' : 'false'
     });
 
-    const setRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook?${params.toString()}`);
+    const setRes = await fetch(`${tgBase}/bot${token}/setWebhook?${params.toString()}`);
     const setResult = (await setRes.json()) as any;
 
     if (!setResult.ok) {
@@ -105,8 +108,8 @@ export async function POST(req: NextRequest, _context?: any) {
       }, { status: 400 });
     }
 
-    const commandsSync = await syncTelegramBotCommands(token);
-    const infoRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`).catch(() => null);
+    const commandsSync = await syncTelegramBotCommands(token, env);
+    const infoRes = await fetch(`${tgBase}/bot${token}/getWebhookInfo`).catch(() => null);
     const infoData = infoRes ? ((await infoRes.json()) as any) : null;
     const isWebhookActive = Boolean(infoData?.result?.url);
 

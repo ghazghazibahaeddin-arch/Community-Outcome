@@ -2,7 +2,14 @@
 // Single source of truth used by Telegram Webhook Processor, Discord Interactions Handler, and Owner Diagnostics.
 
 import { CloudflareEnv, getRuntimeEnv } from '../env';
-import { DatabaseSchema, dbOperations, getCommunityHubSlug, getDatabase, persistDatabaseNow } from '../db/store';
+import {
+  DatabaseSchema,
+  dbOperations,
+  getCommunityHubSlug,
+  getDatabase,
+  isMembershipActive,
+  persistDatabaseNow
+} from '../db/store';
 import { claimTaskAtomicInSupabase, isSupabaseConfigured } from '../db/supabase';
 import {
   BotReadinessChecklist,
@@ -94,18 +101,13 @@ export function findCommunityForExternalChat(
 }
 
 export function getUserCommunitiesForBot(db: DatabaseSchema, userId: string): Community[] {
-  const suspendedIds = new Set(
+  const activeMemberCommIds = new Set(
     db.memberships
-      .filter((m) => m.userId === userId && m.moderationStatus === 'suspended')
-      .map((m) => m.communityId)
-  );
-  const memberCommIds = new Set(
-    db.memberships
-      .filter((m) => m.userId === userId && m.moderationStatus !== 'suspended')
+      .filter((m) => m.userId === userId && isMembershipActive(m))
       .map((m) => m.communityId)
   );
   return db.communities.filter(
-    (c) => !suspendedIds.has(c.id) && (c.ownerId === userId || memberCommIds.has(c.id))
+    (c) => c.ownerId === userId || activeMemberCommIds.has(c.id)
   );
 }
 
@@ -113,7 +115,7 @@ export function resolveCommunityAccessForBot(
   db: DatabaseSchema,
   user: User,
   community: Community,
-  options?: { autoJoinIfExternalGroup?: boolean }
+  options?: { autoJoinIfExternalGroup?: boolean; platform?: 'discord' | 'telegram' }
 ):
   | { ok: true; membership?: CommunityMembership; role: UserRole; isStaff: boolean; isReviewer: boolean }
   | { ok: false; error: string } {
@@ -121,10 +123,11 @@ export function resolveCommunityAccessForBot(
     (m) => m.communityId === community.id && m.userId === user.id
   );
 
-  if (existingMembership?.moderationStatus === 'suspended') {
+  if (existingMembership && !isMembershipActive(existingMembership)) {
+    const statusLabel = existingMembership.status || existingMembership.moderationStatus || 'revoked';
     return {
       ok: false,
-      error: `Your membership in "${community.name}" is currently suspended.`
+      error: `Your membership in "${community.name}" is ${statusLabel}. Re-verify or request reinstatement from the web hub.`
     };
   }
 
@@ -149,8 +152,11 @@ export function resolveCommunityAccessForBot(
   }
 
   if (options?.autoJoinIfExternalGroup) {
-    const created = dbOperations.joinCommunity(community.id, user.id);
-    if (created) {
+    const method = options.platform === 'discord' ? 'discord_guild_check' : 'telegram_group_check';
+    const created = dbOperations.joinCommunity(community.id, user.id, {
+      verificationMethod: method
+    });
+    if (created && isMembershipActive(created)) {
       return {
         ok: true,
         membership: created,
@@ -163,7 +169,7 @@ export function resolveCommunityAccessForBot(
 
   return {
     ok: false,
-    error: `You are not a member of "${community.name}" yet. Join it from the web hub first.`
+    error: `You are not a verified member of "${community.name}" yet. Open /hub inside the community group or redeem an invite code.`
   };
 }
 
@@ -185,10 +191,13 @@ export function isBotServiceEnabled(
 export async function callTelegramBotApi(
   botToken: string,
   method: string,
-  body: Record<string, any>
+  body: Record<string, any>,
+  explicitEnv?: CloudflareEnv
 ): Promise<{ ok: boolean; result?: any; description?: string; error_code?: number }> {
+  const env = getRuntimeEnv(explicitEnv);
+  const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/$/, '');
   try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    const res = await fetch(`${tgBase}/bot${botToken}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -221,7 +230,7 @@ export async function sendTelegramDirectMessage(
   if (inlineKeyboard && inlineKeyboard.length > 0) {
     payload.reply_markup = { inline_keyboard: inlineKeyboard };
   }
-  const res = await callTelegramBotApi(botToken, 'sendMessage', payload);
+  const res = await callTelegramBotApi(botToken, 'sendMessage', payload, env);
   return { ok: Boolean(res.ok), error: res.description };
 }
 
@@ -232,11 +241,12 @@ export async function sendDiscordChannelMessage(
 ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
   const env = getRuntimeEnv(explicitEnv);
   const botToken = (env.DISCORD_BOT_TOKEN || '').trim();
+  const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
   if (!botToken || !channelId) {
     return { ok: false, error: 'Missing Discord bot token or target channelId.' };
   }
   try {
-    const res = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+    const res = await fetch(`${dcBase}/channels/${channelId}/messages`, {
       method: 'POST',
       headers: {
         Authorization: `Bot ${botToken}`,

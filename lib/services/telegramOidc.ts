@@ -10,8 +10,13 @@ export const TELEGRAM_OIDC_JWKS_ENDPOINT = 'https://oauth.telegram.org/.well-kno
 
 export const TELEGRAM_OIDC_COOKIE_NAME = 'community_os_tg_oidc_state';
 
-// In-memory / cached JWKS keys
-let cachedJwks: { keys: any[]; fetchedAt: number } | null = null;
+function getTelegramOidcBaseUrl(explicitEnv?: CloudflareEnv): string {
+  const raw = getRuntimeEnv(explicitEnv).TELEGRAM_OIDC_BASE_URL;
+  return raw && raw.trim() ? raw.trim().replace(/\/$/, '') : TELEGRAM_OIDC_ISSUER;
+}
+
+// In-memory / cached JWKS keys keyed by URL
+let cachedJwks: { url: string; keys: any[]; fetchedAt: number } | null = null;
 const JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 // Lazy Cryptographic Local Test Keypair for Verification Tests (never runs on Worker cold start)
@@ -134,7 +139,8 @@ export function buildTelegramOidcAuthorization(
     code_challenge_method: pkce.codeChallengeMethod
   });
 
-  const authUrl = `${TELEGRAM_OIDC_AUTH_ENDPOINT}?${params.toString()}`;
+  const oidcBase = getTelegramOidcBaseUrl(env);
+  const authUrl = `${oidcBase}/auth?${params.toString()}`;
 
   const sessionState: TelegramOidcSessionState = {
     state,
@@ -196,7 +202,8 @@ export async function exchangeTelegramAuthorizationCode(
       headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
     }
 
-    const tokenRes = await fetch(TELEGRAM_OIDC_TOKEN_ENDPOINT, {
+    const tokenEndpoint = `${getTelegramOidcBaseUrl(env)}/token`;
+    const tokenRes = await fetch(tokenEndpoint, {
       method: 'POST',
       headers,
       body: body.toString()
@@ -223,16 +230,17 @@ export async function exchangeTelegramAuthorizationCode(
  */
 export async function fetchTelegramJwks(explicitEnv?: CloudflareEnv): Promise<any[]> {
   const now = Date.now();
-  if (cachedJwks && now - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS) {
+  const jwksEndpoint = `${getTelegramOidcBaseUrl(explicitEnv)}/.well-known/jwks.json`;
+  if (cachedJwks && cachedJwks.url === jwksEndpoint && now - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS) {
     return cachedJwks.keys;
   }
 
   try {
-    const res = await fetch(TELEGRAM_OIDC_JWKS_ENDPOINT);
+    const res = await fetch(jwksEndpoint);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.keys)) {
-        cachedJwks = { keys: data.keys, fetchedAt: now };
+        cachedJwks = { url: jwksEndpoint, keys: data.keys, fetchedAt: now };
         return cachedJwks.keys;
       }
     }
@@ -343,8 +351,9 @@ export async function verifyTelegramIdToken(
     }
 
     // 4. Validate Issuer
-    if (payload.iss !== TELEGRAM_OIDC_ISSUER) {
-      return { valid: false, error: `Invalid issuer: expected ${TELEGRAM_OIDC_ISSUER}, got ${payload.iss}` };
+    const expectedIssuer = getTelegramOidcBaseUrl(env);
+    if (payload.iss !== expectedIssuer && payload.iss !== TELEGRAM_OIDC_ISSUER) {
+      return { valid: false, error: `Invalid issuer: expected ${expectedIssuer}, got ${payload.iss}` };
     }
 
     // 5. Validate Audience

@@ -2,7 +2,7 @@
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
-import { getDatabase, saveDatabase } from '@/lib/db/store';
+import { getDatabase, isMembershipActive, saveDatabase } from '@/lib/db/store';
 import {
   deleteSessionFromSupabase,
   deleteUserSessionsFromSupabase,
@@ -554,9 +554,12 @@ export function getUserRoleInCommunity(userId: string, communityId: string): Use
     return 'community_owner';
   }
 
-  // Check membership table
+  // Check membership table (must be active & verified; left/removed/suspended/expired return 'guest')
   const membership = db.memberships.find((m) => m.communityId === communityId && m.userId === userId);
   if (membership) {
+    if (!isMembershipActive(membership)) {
+      return 'guest';
+    }
     return membership.role;
   }
 
@@ -593,7 +596,7 @@ export function isUserAuthorized(
     case 'create_request':
     case 'submit_offer':
     case 'view_community':
-      return role !== 'guest' || communityId !== '';
+      return role !== 'guest';
     default:
       return false;
   }
@@ -633,6 +636,12 @@ export function deleteUserAccount(
   }
   if (db.memberships) {
     db.memberships = db.memberships.filter((m) => m.userId !== userId);
+  }
+  if (db.externalAuthAccounts) {
+    db.externalAuthAccounts = db.externalAuthAccounts.filter((a) => a.userId !== userId);
+  }
+  if (db.externalMemberships) {
+    db.externalMemberships = db.externalMemberships.filter((em) => em.userId !== userId);
   }
 
   db.users.splice(userIndex, 1);

@@ -8,7 +8,7 @@ import {
   PaymentWebhookEvent,
   ReferralRecord
 } from '@/lib/types';
-import { getDatabase, saveDatabase } from '@/lib/db/store';
+import { getDatabase, isMembershipActive, saveDatabase } from '@/lib/db/store';
 
 import {
   WHOP_PRO_CHECKOUT_URL,
@@ -82,7 +82,7 @@ export function getCommunityEntitlements(communityId: string): PlanEntitlements 
 
   const db = getDatabase();
   const comm = db.communities?.find((c) => c.id === communityId);
-  const membersCount = (db.memberships || []).filter((m) => m.communityId === communityId).length;
+  const membersCount = (db.memberships || []).filter((m) => m.communityId === communityId && isMembershipActive(m)).length;
   const discordServersCount =
     comm?.connectedDiscordServers?.length ||
     (comm?.discordConfig?.connected || Boolean(comm?.discordConfig?.serverId) ? 1 : 0);

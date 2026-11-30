@@ -193,17 +193,101 @@ export interface Community {
   };
 }
 
+export type MembershipStatus =
+  | 'verified'
+  | 'pending'
+  | 'left'
+  | 'removed'
+  | 'suspended'
+  | 'verification_expired';
+
+export type VerificationMethod =
+  | 'discord_oauth_guilds'
+  | 'discord_guild_check'
+  | 'telegram_group_check'
+  | 'invite_code'
+  | 'owner_created'
+  | 'manual';
+
 export interface CommunityMembership {
   id: string;
   userId: string;
   communityId: string;
   role: UserRole;
+  status?: MembershipStatus;
+  verificationMethod?: VerificationMethod;
+  verifiedAt?: string;
+  lastVerifiedAt?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  statusReason?: string;
   joinedAt: string;
   firstMeaningfulActionAt?: string;
   onboardingStatus: 'started' | 'interests_selected' | 'first_action_completed';
   moderationStatus?: 'active' | 'warned' | 'suspended';
   warningsCount?: number;
   moderationNote?: string;
+}
+
+export interface ExternalAuthAccount {
+  id: string;
+  userId: string;
+  provider: 'discord' | 'telegram';
+  providerUserId: string;
+  providerUsername?: string;
+  providerEmail?: string;
+  verifiedEmail?: boolean;
+  linkedAt: string;
+  lastAuthenticatedAt?: string;
+}
+
+export interface CommunityConnection {
+  id: string;
+  communityId: string;
+  platform: 'discord' | 'telegram';
+  externalChatId: string;
+  externalChatName: string;
+  externalChatTitle?: string;
+  connectionStatus: string;
+  botInstalled: boolean;
+  permissionsVerified: boolean;
+  permissions?: string[];
+  connectedBy?: string;
+  connectedAt: string;
+  lastVerifiedAt?: string;
+  lastCheckedAt?: string;
+}
+
+export interface ExternalMembership {
+  id: string;
+  platform: 'discord' | 'telegram';
+  externalChatId: string;
+  externalUserId: string;
+  communityId: string;
+  userId?: string;
+  status: MembershipStatus;
+  verificationMethod?: VerificationMethod;
+  lastVerifiedAt: string;
+}
+
+export interface MembershipEntryTicket {
+  id: string;
+  tokenHash: string;
+  platform: 'telegram' | 'discord';
+  externalUserId: string;
+  externalChatId: string;
+  communityId: string;
+  userId?: string;
+  status: 'active' | 'used' | 'revoked' | 'expired';
+  createdAt: string;
+  expiresAt: string;
+  usedAt?: string;
+}
+
+export interface DiscoveredUnintegratedGuild {
+  guildId: string;
+  guildName: string;
+  reason: 'not_linked' | 'bot_not_installed' | 'integration_inactive';
 }
 
 export type RequestStatus =

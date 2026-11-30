@@ -17,7 +17,8 @@ const SUPPORTED_UPDATE_KEYS = new Set([
   'edited_message',
   'channel_post',
   'callback_query',
-  'my_chat_member'
+  'my_chat_member',
+  'chat_member'
 ]);
 
 export async function POST(req: NextRequest, _context?: any) {
@@ -91,13 +92,14 @@ export async function POST(req: NextRequest, _context?: any) {
       (reply.method === 'sendMessage' || reply.method === 'editMessageText') &&
       !reply.duplicate
     ) {
-      const dispatched = await dispatchTelegramReply(token, reply);
+      const dispatched = await dispatchTelegramReply(token, reply, env);
       if (!dispatched.sent) {
         console.error('[Telegram Webhook] reply dispatch failed:', dispatched.error || 'unknown error');
         return NextResponse.json({
           ok: true,
           dispatched: false,
           method: reply.method,
+          reply_markup: reply.reply_markup,
           error: dispatched.error || 'dispatch_failed'
         });
       }
@@ -105,7 +107,8 @@ export async function POST(req: NextRequest, _context?: any) {
         ok: true,
         dispatched: true,
         method: reply.method,
-        messageId: dispatched.messageId
+        messageId: dispatched.messageId,
+        reply_markup: reply.reply_markup
       });
     }
 

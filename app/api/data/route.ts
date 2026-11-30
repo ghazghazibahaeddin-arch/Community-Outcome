@@ -1,6 +1,6 @@
 // Community OS — Central Data & Actions API Route with Server-Side Authorization
 import { NextRequest, NextResponse } from 'next/server';
-import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
 import { computeCommunityAnalytics } from '@/lib/services/analytics';
 import { runAllJourneyVerifications } from '@/lib/services/testingSuite';
 import {
@@ -171,18 +171,67 @@ export async function GET(req: NextRequest, _context?: any) {
       });
     }
 
-    // Multi-tenant scope enforcement for communityId=all
-    if (requestedCommunityId === 'all') {
-      if (!authUser) {
-        return NextResponse.json(
-          { success: false, error: 'Authentication required for cross-community queries.' },
-          { status: 401 }
-        );
-      }
+    const communities = dbOperations.getCommunities();
+
+    // Unauthenticated callers never receive private tenant data, member rosters, or emails
+    if (!authUser) {
+      return NextResponse.json({
+        success: true,
+        data: {
+          authUser: null,
+          currentUserRole: 'guest',
+          communities: [],
+          memberships: [],
+          currentCommunity: null,
+          requests: [],
+          offers: [],
+          tasks: [],
+          contributions: [],
+          expertProfiles: [],
+          polls: [],
+          links: [],
+          knowledge: [],
+          disputes: [],
+          agentKits: [],
+          users: [],
+          auditLogs: [],
+          analytics: computeCommunityAnalytics(''),
+          recoveryCandidates: [],
+          discordTests: [],
+          miniAppTests: [],
+          commitments: [],
+          handoffs: [],
+          intents: [],
+          attestations: [],
+          outcomes: [],
+          portfolioItems: [],
+          events: [],
+          announcements: [],
+          inviteCodes: [],
+          moderationActions: [],
+          notifications: [],
+          ownerActionItems: [],
+          dataMode: dbOperations.getDataMode(),
+          identityChallenges: [],
+          subscription: null,
+          entitlements: null,
+          referrals: [],
+          scheduledPosts: [],
+          communityApiKeys: [],
+          outboundWebhooks: [],
+          webhookDeliveries: [],
+          plans: [],
+          appointments: []
+        }
+      });
     }
 
-    const communities = dbOperations.getCommunities();
-    const communityId = requestedCommunityId || communities[0]?.id || 'comm_devforge';
+    // Strict Multi-Tenant Membership Boundary: only communities owned or holding an active verified membership
+    const userActiveTenantIds = new Set<string>([
+      ...db.communities.filter((c) => c.ownerId === authUser.id).map((c) => c.id),
+      ...db.memberships.filter((m) => m.userId === authUser.id && isMembershipActive(m)).map((m) => m.communityId)
+    ]);
+    const accessibleCommunities = communities.filter((c) => userActiveTenantIds.has(c.id));
 
     if (requestedCommunityId && requestedCommunityId !== 'all') {
       const exists = dbOperations.getCommunityById(requestedCommunityId);
@@ -192,63 +241,86 @@ export async function GET(req: NextRequest, _context?: any) {
           { status: 404 }
         );
       }
+      if (!userActiveTenantIds.has(requestedCommunityId)) {
+        const memRecord = db.memberships.find(
+          (m) => m.communityId === requestedCommunityId && m.userId === authUser.id
+        );
+        return NextResponse.json(
+          {
+            success: false,
+            error: memRecord
+              ? `Access denied: your membership in "${exists.name}" is ${memRecord.status || memRecord.moderationStatus || 'inactive'}.`
+              : `Access denied: you do not hold a verified membership in "${exists.name}".`,
+            membershipStatus: memRecord?.status || (memRecord?.moderationStatus === 'suspended' ? 'suspended' : 'none')
+          },
+          { status: 403 }
+        );
+      }
     }
 
-    const isPlatformAdmin = authUser?.platformRole === 'platform_admin';
-    const userTenantIds = authUser
-      ? new Set([
-          ...db.communities.filter((c) => c.ownerId === authUser.id).map((c) => c.id),
-          ...db.memberships.filter((m) => m.userId === authUser.id).map((m) => m.communityId)
-        ])
-      : new Set<string>();
+    // Never guess or silently fall back to 'comm_devforge' or communities[0] for unjoined/multi-community users
+    const communityId =
+      requestedCommunityId === 'all'
+        ? 'all'
+        : requestedCommunityId
+          ? requestedCommunityId
+          : accessibleCommunities.length === 1
+            ? accessibleCommunities[0].id
+            : '';
 
     const inTenantScope = (cId: string) => {
-      if (communityId !== 'all') return cId === communityId;
-      if (isPlatformAdmin) return true;
-      return userTenantIds.has(cId);
+      if (!communityId) return false;
+      if (communityId === 'all') return userActiveTenantIds.has(cId);
+      return cId === communityId && userActiveTenantIds.has(cId);
     };
 
-    const analytics = computeCommunityAnalytics(communityId);
     const currentCommunity =
-      (communityId === 'all' ? communities[0] : dbOperations.getCommunityById(communityId)) || communities[0];
+      communityId && communityId !== 'all' ? dbOperations.getCommunityById(communityId) || null : null;
+    const analytics = computeCommunityAnalytics(currentCommunity ? currentCommunity.id : '');
 
-    const currentUserRole = authUser ? getUserRoleInCommunity(authUser.id, communityId) : 'guest';
+    const currentUserRole =
+      communityId && communityId !== 'all' ? getUserRoleInCommunity(authUser.id, communityId) : 'guest';
     const isStaffViewer = Boolean(
-      authUser &&
-        (isPlatformAdmin ||
-          ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(currentUserRole))
+      communityId &&
+        communityId !== 'all' &&
+        ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(currentUserRole)
     );
     const isAdminOrOwner = Boolean(
-      authUser &&
-        (isPlatformAdmin || ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole))
+      communityId &&
+        communityId !== 'all' &&
+        ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole)
     );
 
-    const scopedMemberships = (db.memberships || []).filter((m) => inTenantScope(m.communityId));
-    const scopedUserIds = new Set<string>(scopedMemberships.map((m) => m.userId));
-    if (currentCommunity?.ownerId && communityId !== 'all') scopedUserIds.add(currentCommunity.ownerId);
-    if (authUser) scopedUserIds.add(authUser.id);
+    const scopedMemberships = !communityId
+      ? (db.memberships || []).filter((m) => m.userId === authUser.id)
+      : isStaffViewer
+        ? (db.memberships || []).filter((m) => inTenantScope(m.communityId))
+        : (db.memberships || []).filter((m) => inTenantScope(m.communityId) && isMembershipActive(m));
 
-    const rawUsers = dbOperations.getUsers().filter((u) => {
-      if (communityId === 'all' && isPlatformAdmin) return true;
-      return scopedUserIds.has(u.id);
-    });
+    const scopedUserIds = new Set<string>([authUser.id]);
+    if (communityId) {
+      scopedMemberships.forEach((m) => scopedUserIds.add(m.userId));
+      if (currentCommunity?.ownerId) scopedUserIds.add(currentCommunity.ownerId);
+    }
+
+    const rawUsers = dbOperations.getUsers().filter((u) => scopedUserIds.has(u.id));
     const users = rawUsers.map((u) => redactUserForViewer(u, authUser, isStaffViewer));
 
-    const requests = dbOperations.getRequests(communityId).filter((r) => inTenantScope(r.communityId));
-    const offers = dbOperations.getOffers(undefined, communityId).filter((o) => inTenantScope(o.communityId));
-    const tasks = dbOperations.getTasks(communityId).filter((t) => inTenantScope(t.communityId));
-    const contributions = dbOperations.getContributions(communityId).filter((c) => inTenantScope(c.communityId));
-    const expertProfiles = dbOperations.getExpertProfiles(communityId).filter((e) => inTenantScope(e.communityId));
-    const polls = dbOperations.getPolls(communityId).filter((p) => inTenantScope(p.communityId));
-    const links = dbOperations
-      .getLinks(communityId)
-      .filter((l) => inTenantScope(l.communityId) && (isStaffViewer || l.audience === 'public' || Boolean(authUser)));
-    const knowledge = dbOperations.getKnowledge(communityId).filter((k) => inTenantScope(k.communityId));
-    const disputes = dbOperations.getDisputes(communityId).filter((d) => inTenantScope(d.communityId));
-    const agentKits = dbOperations.getAgentKits(communityId).filter((a) => inTenantScope(a.communityId));
+    const requests = communityId ? dbOperations.getRequests(communityId).filter((r) => inTenantScope(r.communityId)) : [];
+    const offers = communityId ? dbOperations.getOffers(undefined, communityId).filter((o) => inTenantScope(o.communityId)) : [];
+    const tasks = communityId ? dbOperations.getTasks(communityId).filter((t) => inTenantScope(t.communityId)) : [];
+    const contributions = communityId ? dbOperations.getContributions(communityId).filter((c) => inTenantScope(c.communityId)) : [];
+    const expertProfiles = communityId ? dbOperations.getExpertProfiles(communityId).filter((e) => inTenantScope(e.communityId)) : [];
+    const polls = communityId ? dbOperations.getPolls(communityId).filter((p) => inTenantScope(p.communityId)) : [];
+    const links = communityId
+      ? dbOperations.getLinks(communityId).filter((l) => inTenantScope(l.communityId) && (isStaffViewer || l.audience === 'public' || Boolean(authUser)))
+      : [];
+    const knowledge = communityId ? dbOperations.getKnowledge(communityId).filter((k) => inTenantScope(k.communityId)) : [];
+    const disputes = communityId ? dbOperations.getDisputes(communityId).filter((d) => inTenantScope(d.communityId)) : [];
+    const agentKits = communityId ? dbOperations.getAgentKits(communityId).filter((a) => inTenantScope(a.communityId)) : [];
 
     const auditLogs = isStaffViewer
-      ? dbOperations.getAuditLogs(communityId).filter((a) => a.communityId === 'all' || inTenantScope(a.communityId))
+      ? dbOperations.getAuditLogs(communityId).filter((a) => inTenantScope(a.communityId))
       : [];
     const recoveryCandidates = isStaffViewer && communityId !== 'all' ? dbOperations.getMemberRecoveryCandidates(communityId) : [];
     const inviteCodes = isAdminOrOwner
@@ -258,15 +330,13 @@ export async function GET(req: NextRequest, _context?: any) {
       ? (db.moderationActions || []).filter((m) => inTenantScope(m.communityId))
       : [];
     const ownerActionItems = isStaffViewer ? dbOperations.getOwnerActionItems(communityId) : [];
-    const notifications = authUser ? dbOperations.getNotifications(authUser.id) : [];
-    const identityChallenges = authUser
-      ? (db.identityChallenges || []).filter((c) => c.userId === authUser.id)
-      : [];
-    const referrals = !authUser
+    const notifications = dbOperations.getNotifications(authUser.id);
+    const identityChallenges = (db.identityChallenges || []).filter((c) => c.userId === authUser.id);
+    const referrals = !communityId
       ? []
       : isStaffViewer
-      ? (db.referrals || []).filter((r) => inTenantScope(r.communityId))
-      : (db.referrals || []).filter((r) => r.referrerUserId === authUser.id);
+        ? (db.referrals || []).filter((r) => inTenantScope(r.communityId))
+        : (db.referrals || []).filter((r) => inTenantScope(r.communityId) && r.referrerUserId === authUser.id);
 
     const scheduledPosts = isAdminOrOwner && communityId !== 'all' ? dbOperations.getScheduledPosts(communityId) : [];
     const communityApiKeys = isAdminOrOwner && communityId !== 'all' ? dbOperations.getCommunityApiKeys(communityId) : [];
@@ -281,7 +351,7 @@ export async function GET(req: NextRequest, _context?: any) {
       data: {
         authUser,
         currentUserRole,
-        communities,
+        communities: accessibleCommunities,
         memberships: scopedMemberships,
         currentCommunity,
         requests,
@@ -305,9 +375,11 @@ export async function GET(req: NextRequest, _context?: any) {
         intents: db.intents.filter((i) => inTenantScope(i.communityId)),
         attestations: db.attestations.filter((a) => inTenantScope(a.communityId)),
         outcomes: db.outcomes.filter((o) => inTenantScope(o.communityId)),
-        portfolioItems: db.portfolioItems,
+        portfolioItems: (db.portfolioItems || []).filter(
+          (p) => scopedUserIds.has(p.userId) && (p.userId === authUser.id || p.isPublic)
+        ),
         events: db.events.filter((e) => inTenantScope(e.communityId)),
-        announcements: dbOperations.getAnnouncements(communityId).filter((a) => inTenantScope(a.communityId)),
+        announcements: communityId ? dbOperations.getAnnouncements(communityId).filter((a) => inTenantScope(a.communityId)) : [],
         inviteCodes,
         moderationActions,
         notifications,
@@ -322,15 +394,13 @@ export async function GET(req: NextRequest, _context?: any) {
         outboundWebhooks,
         webhookDeliveries,
         plans: (db.plans || []).filter((p) => inTenantScope(p.communityId)),
-        appointments: authUser
-          ? (db.appointments || []).filter(
-              (a) =>
-                inTenantScope(a.communityId) &&
-                (isStaffViewer ||
-                  a.memberId === authUser.id ||
-                  expertProfiles.some((ep) => ep.id === a.expertProfileId && ep.memberId === authUser.id))
-            )
-          : []
+        appointments: (db.appointments || []).filter(
+          (a) =>
+            inTenantScope(a.communityId) &&
+            (isStaffViewer ||
+              a.memberId === authUser.id ||
+              expertProfiles.some((ep) => ep.id === a.expertProfileId && ep.memberId === authUser.id))
+        )
       }
     });
   } catch (err: unknown) {
@@ -380,7 +450,46 @@ export async function POST(req: NextRequest, _context?: any) {
       const mem = (db.memberships || []).find(
         (m) => m.communityId === commId && m.userId === userId
       );
-      return mem?.moderationStatus === 'suspended';
+      return mem?.moderationStatus === 'suspended' || mem?.status === 'suspended' || mem?.status === 'removed';
+    };
+
+    const requireActiveMember = (
+      rawCommunityId: unknown
+    ): { ok: true; communityId: string; role: UserRole } | { ok: false; res: NextResponse } => {
+      const cid = String(rawCommunityId || '').trim();
+      if (!cid) {
+        return {
+          ok: false,
+          res: NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 })
+        };
+      }
+      const comm = db.communities.find((c) => c.id === cid);
+      if (!comm) {
+        return {
+          ok: false,
+          res: NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 })
+        };
+      }
+      if (isUserSuspendedInCommunity(authUser!.id, cid)) {
+        return {
+          ok: false,
+          res: NextResponse.json(
+            { success: false, error: 'Your membership in this community is suspended or removed.' },
+            { status: 403 }
+          )
+        };
+      }
+      const role = getUserRoleInCommunity(authUser!.id, cid);
+      if (role === 'guest') {
+        return {
+          ok: false,
+          res: NextResponse.json(
+            { success: false, error: 'Active verified membership in this community is required.' },
+            { status: 403 }
+          )
+        };
+      }
+      return { ok: true, communityId: cid, role };
     };
 
     let result: any = null;
@@ -461,12 +570,22 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'join_community': {
         const userId = authUser!.id;
-        if (!db.communities.some((c) => c.id === payload.communityId)) {
+        const targetComm = db.communities.find((c) => c.id === payload.communityId);
+        if (!targetComm) {
           return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+        }
+        if (targetComm.settings?.requireInviteCode) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'This community requires an invite code or verified Discord/Telegram group entry.'
+            },
+            { status: 403 }
+          );
         }
         if (isUserSuspendedInCommunity(userId, payload.communityId)) {
           return NextResponse.json(
-            { success: false, error: 'Your membership in this community is currently suspended.' },
+            { success: false, error: 'Your membership in this community is currently suspended or removed.' },
             { status: 403 }
           );
         }
@@ -483,7 +602,9 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
 
-        result = dbOperations.joinCommunity(payload.communityId, userId);
+        result = dbOperations.joinCommunity(payload.communityId, userId, {
+          verificationMethod: 'manual'
+        });
 
         if (payload.referralCode) {
           trackReferralEvent(payload.referralCode, 'conversion', userId);
@@ -502,16 +623,12 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_request': {
         const creatorId = authUser!.id;
-        if (isUserSuspendedInCommunity(creatorId, payload.communityId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot post requests in this community.' },
-            { status: 403 }
-          );
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         if (!String(payload.title || '').trim()) {
           return NextResponse.json({ success: false, error: 'Request title is required' }, { status: 400 });
         }
-        result = dbOperations.createRequest({ ...payload, creatorId });
+        result = dbOperations.createRequest({ ...payload, communityId: guard.communityId, creatorId });
         {
           const reqComm = db.communities.find((c) => c.id === result.communityId);
           if (reqComm) {
@@ -538,9 +655,10 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         const role = getUserRoleInCommunity(actorId, targetReq.communityId);
         const canUpdate =
-          targetReq.creatorId === actorId ||
-          targetReq.assignedMemberId === actorId ||
-          ['platform_admin', 'community_owner', 'admin', 'moderator', 'task_manager'].includes(role);
+          role !== 'guest' &&
+          (targetReq.creatorId === actorId ||
+            targetReq.assignedMemberId === actorId ||
+            ['platform_admin', 'community_owner', 'admin', 'moderator', 'task_manager'].includes(role));
         if (!canUpdate) {
           return NextResponse.json({ success: false, error: 'Unauthorized to update request status' }, { status: 403 });
         }
@@ -555,12 +673,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'create_offer':
       case 'submit_offer': {
         const memberId = authUser!.id;
-        if (isUserSuspendedInCommunity(memberId, payload.communityId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot submit offers in this community.' },
-            { status: 403 }
-          );
-        }
+        const targetReqForOffer = db.requests.find((r) => r.id === payload.requestId);
+        const targetCommId = targetReqForOffer?.communityId || payload.communityId;
+        const guard = requireActiveMember(targetCommId);
+        if (!guard.ok) return guard.res;
         if (payload.portfolioLinks) {
           const urlCheck = sanitizeUrlList(payload.portfolioLinks);
           if (!urlCheck.valid) {
@@ -568,7 +684,7 @@ export async function POST(req: NextRequest, _context?: any) {
           }
           payload.portfolioLinks = urlCheck.sanitized;
         }
-        result = dbOperations.createOffer({ ...payload, memberId });
+        result = dbOperations.createOffer({ ...payload, communityId: guard.communityId, memberId });
         break;
       }
 
@@ -639,13 +755,13 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 409 }
           );
         }
-        if (isUserSuspendedInCommunity(memberId, targetTask.communityId)) {
+        const role = getUserRoleInCommunity(memberId, targetTask.communityId);
+        if (role === 'guest') {
           return NextResponse.json(
-            { success: false, error: 'Suspended members cannot submit deliverables in this community.' },
+            { success: false, error: 'Active verified membership in this community is required.' },
             { status: 403 }
           );
         }
-        const role = getUserRoleInCommunity(memberId, targetTask.communityId);
         const isStaff = ['platform_admin', 'community_owner', 'admin', 'task_manager'].includes(role);
         if (targetTask.assigneeId && targetTask.assigneeId !== memberId && !isStaff) {
           return NextResponse.json(
@@ -672,14 +788,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'submit_contribution': {
         const memberId = authUser!.id;
-        if (isUserSuspendedInCommunity(memberId, payload.communityId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot submit contributions in this community.' },
-            { status: 403 }
-          );
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         try {
-          result = dbOperations.submitContribution({ ...payload, memberId });
+          result = dbOperations.submitContribution({ ...payload, communityId: guard.communityId, memberId });
           const cComm = db.communities.find((c) => c.id === result.communityId);
           if (cComm) {
             await broadcastCommunityAlert({
@@ -700,6 +812,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'resubmit_contribution': {
+        const targetContrib = db.contributions.find((c) => c.id === payload.contributionId);
+        if (targetContrib && getUserRoleInCommunity(authUser!.id, targetContrib.communityId) === 'guest') {
+          return NextResponse.json({ success: false, error: 'Active membership required.' }, { status: 403 });
+        }
         const resub = dbOperations.resubmitContribution(
           String(payload.contributionId || ''),
           authUser!.id,
@@ -719,8 +835,8 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!contrib) {
           return NextResponse.json({ success: false, error: 'Contribution not found' }, { status: 404 });
         }
-        if (isUserSuspendedInCommunity(actorId, contrib.communityId)) {
-          return NextResponse.json({ success: false, error: 'Suspended members cannot attest contributions.' }, { status: 403 });
+        if (getUserRoleInCommunity(actorId, contrib.communityId) === 'guest') {
+          return NextResponse.json({ success: false, error: 'Active verified membership required to attest contributions.' }, { status: 403 });
         }
         const confRes = dbOperations.confirmContributionSecondParty(contrib.id, actorId, payload.note);
         if (!confRes.success) {
@@ -780,12 +896,8 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'file_dispute': {
         const filedById = authUser!.id;
-        if (isUserSuspendedInCommunity(filedById, payload.communityId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot file disputes in this community.' },
-            { status: 403 }
-          );
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         if (payload.evidenceLinks) {
           const urlCheck = sanitizeUrlList(payload.evidenceLinks);
           if (!urlCheck.valid) {
@@ -793,11 +905,15 @@ export async function POST(req: NextRequest, _context?: any) {
           }
           payload.evidenceLinks = urlCheck.sanitized;
         }
-        result = dbOperations.fileDispute({ ...payload, filedById });
+        result = dbOperations.fileDispute({ ...payload, communityId: guard.communityId, filedById });
         break;
       }
 
       case 'appeal_dispute': {
+        const targetDisp = db.disputes.find((d) => d.id === payload.disputeId);
+        if (targetDisp && getUserRoleInCommunity(authUser!.id, targetDisp.communityId) === 'guest') {
+          return NextResponse.json({ success: false, error: 'Active membership required.' }, { status: 403 });
+        }
         const appealRes = dbOperations.appealDispute(
           String(payload.disputeId || ''),
           authUser!.id,
@@ -830,33 +946,25 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_poll': {
         const creatorId = authUser!.id;
-        if (isUserSuspendedInCommunity(creatorId, payload.communityId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot create polls in this community.' },
-            { status: 403 }
-          );
-        }
-        result = dbOperations.createPoll({ ...payload, creatorId });
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        result = dbOperations.createPoll({ ...payload, communityId: guard.communityId, creatorId });
         break;
       }
 
       case 'create_commitment': {
         const committedById = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
-        if (isUserSuspendedInCommunity(committedById, commId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot create commitments in this community.' },
-            { status: 403 }
-          );
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         if (!String(payload.agreedWhat || '').trim()) {
           return NextResponse.json({ success: false, error: 'Commitment agreement description is required.' }, { status: 400 });
         }
+        const commObj = db.communities.find((c) => c.id === guard.communityId);
         result = dbOperations.createCommitment({
-          communityId: commId,
+          communityId: guard.communityId,
           agreedWhat: String(payload.agreedWhat),
           committedById,
-          expectingDeliveryId: payload.expectingDeliveryId || 'usr_sarah',
+          expectingDeliveryId: payload.expectingDeliveryId || commObj?.ownerId || committedById,
           deadline: payload.deadline,
           relatedRequestId: payload.relatedRequestId
         });
@@ -869,9 +977,9 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!poll) {
           return NextResponse.json({ success: false, error: 'Poll not found' }, { status: 404 });
         }
-        if (isUserSuspendedInCommunity(voterId, poll.communityId)) {
+        if (getUserRoleInCommunity(voterId, poll.communityId) === 'guest') {
           return NextResponse.json(
-            { success: false, error: 'Suspended members cannot vote in this community.' },
+            { success: false, error: 'Active verified membership required to vote in this community.' },
             { status: 403 }
           );
         }
@@ -882,7 +990,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'convert_poll_to_plan': {
         const leadOwnerId = authUser!.id;
         const poll = db.polls.find((p) => p.id === payload.pollId);
-        const role = getUserRoleInCommunity(leadOwnerId, poll?.communityId || 'comm_devforge');
+        if (!poll) {
+          return NextResponse.json({ success: false, error: 'Poll not found' }, { status: 404 });
+        }
+        const role = getUserRoleInCommunity(leadOwnerId, poll.communityId);
         if (!['platform_admin', 'community_owner', 'admin', 'task_manager'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community staff can convert polls to execution plans' },
@@ -895,7 +1006,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_link': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -924,7 +1038,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'revoke_link': {
         const actorId = authUser!.id;
         const targetLink = db.links.find((l) => l.id === payload.linkId);
-        const role = getUserRoleInCommunity(actorId, targetLink?.communityId || 'comm_devforge');
+        if (!targetLink) {
+          return NextResponse.json({ success: false, error: 'Action link not found' }, { status: 404 });
+        }
+        const role = getUserRoleInCommunity(actorId, targetLink.communityId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners or staff can revoke action links' },
@@ -937,12 +1054,8 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'publish_knowledge': {
         const authorId = authUser!.id;
-        if (isUserSuspendedInCommunity(authorId, payload.communityId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot publish knowledge articles.' },
-            { status: 403 }
-          );
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         if (Array.isArray(payload.sources)) {
           for (const src of payload.sources) {
             if (src?.url) {
@@ -953,18 +1066,20 @@ export async function POST(req: NextRequest, _context?: any) {
             }
           }
         }
-        result = dbOperations.publishKnowledge({ ...payload, authorId });
+        result = dbOperations.publishKnowledge({ ...payload, communityId: guard.communityId, authorId });
         break;
       }
 
       case 'supersede_knowledge': {
         const authorId = authUser!.id;
         const oldArt = db.knowledge.find((k) => k.id === payload.oldArticleId);
-        const role = getUserRoleInCommunity(authorId, oldArt?.communityId || 'comm_devforge');
+        if (!oldArt) {
+          return NextResponse.json({ success: false, error: 'Knowledge article not found' }, { status: 404 });
+        }
+        const role = getUserRoleInCommunity(authorId, oldArt.communityId);
         if (
-          oldArt &&
-          oldArt.authorId !== authorId &&
-          !['platform_admin', 'community_owner', 'admin', 'reviewer'].includes(role)
+          role === 'guest' ||
+          (oldArt.authorId !== authorId && !['platform_admin', 'community_owner', 'admin', 'reviewer'].includes(role))
         ) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only the author or community staff can supersede knowledge articles' },
@@ -1050,9 +1165,12 @@ export async function POST(req: NextRequest, _context?: any) {
         break;
       }
 
-      case 'create_handoff':
-        result = dbOperations.createHandoff({ ...payload, previousOwnerId: authUser!.id });
+      case 'create_handoff': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        result = dbOperations.createHandoff({ ...payload, communityId: guard.communityId, previousOwnerId: authUser!.id });
         break;
+      }
 
       case 'accept_handoff': {
         const actorId = authUser!.id;
@@ -1062,7 +1180,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         const role = getUserRoleInCommunity(actorId, handoff.communityId);
         const isStaff = ['platform_admin', 'community_owner', 'admin', 'task_manager'].includes(role);
-        if (actorId !== handoff.nextOwnerId && !isStaff) {
+        if (role === 'guest' || (actorId !== handoff.nextOwnerId && !isStaff)) {
           return NextResponse.json(
             {
               success: false,
@@ -1077,27 +1195,24 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'declare_intent': {
         const memberId = authUser!.id;
-        result = dbOperations.declareIntent({ ...payload, memberId });
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        result = dbOperations.declareIntent({ ...payload, communityId: guard.communityId, memberId });
         break;
       }
 
       case 'book_appointment': {
-        const commId = payload.communityId || 'comm_devforge';
-        if (isUserSuspendedInCommunity(authUser!.id, commId)) {
-          return NextResponse.json(
-            { success: false, error: 'Suspended members cannot book office hours in this community.' },
-            { status: 403 }
-          );
-        }
         const expert = (db.expertProfiles || []).find((e) => e.id === payload.expertProfileId);
         if (!expert) {
           return NextResponse.json({ success: false, error: 'Expert profile not found' }, { status: 404 });
         }
+        const guard = requireActiveMember(expert.communityId || payload.communityId);
+        if (!guard.ok) return guard.res;
         if (!String(payload.requestedSlot || '').trim() || !String(payload.topic || '').trim()) {
           return NextResponse.json({ success: false, error: 'Slot and session topic are required' }, { status: 400 });
         }
         result = dbOperations.bookAppointment({
-          communityId: expert.communityId || commId,
+          communityId: guard.communityId,
           expertProfileId: expert.id,
           requestedSlot: String(payload.requestedSlot).trim(),
           topic: String(payload.topic).trim(),
@@ -1107,10 +1222,8 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'upsert_expert_profile': {
-        const commId = payload.communityId || 'comm_devforge';
-        if (isUserSuspendedInCommunity(authUser!.id, commId)) {
-          return NextResponse.json({ success: false, error: 'Suspended members cannot publish expert profiles' }, { status: 403 });
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         const skillsArr = Array.isArray(payload.declaredSkills)
           ? payload.declaredSkills
           : String(payload.declaredSkills || '')
@@ -1130,7 +1243,7 @@ export async function POST(req: NextRequest, _context?: any) {
               .map((s) => s.trim())
               .filter(Boolean);
         result = dbOperations.upsertExpertProfile({
-          communityId: commId,
+          communityId: guard.communityId,
           memberId: authUser!.id,
           declaredSkills: skillsArr,
           experienceBio: String(payload.experienceBio || '').trim(),
@@ -1186,7 +1299,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'send_recovery_prompt': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -1205,7 +1321,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'export_audit_logs': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -1246,7 +1365,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'simulate_discord_command': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: staff role required' }, { status: 403 });
@@ -1271,9 +1393,9 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: 'Demo sandbox switching is disabled in production' }, { status: 403 });
         }
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
-        const role = getUserRoleInCommunity(actorId, commId);
-        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId);
+        const commId = String(payload.communityId || '').trim();
+        const role = commId ? getUserRoleInCommunity(actorId, commId) : 'guest';
+        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId) || authUser!.platformRole === 'platform_admin';
         if (!isAnyOwner && !['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners or admins can change platform data mode' },
@@ -1286,9 +1408,9 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'reset_to_clean_production': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
-        const role = getUserRoleInCommunity(actorId, commId);
-        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId);
+        const commId = String(payload.communityId || '').trim();
+        const role = commId ? getUserRoleInCommunity(actorId, commId) : 'guest';
+        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId) || authUser!.platformRole === 'platform_admin';
         if (!isAnyOwner && !['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners or admins can reset workspace data' },
@@ -1304,9 +1426,9 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: 'Restricted in production environment' }, { status: 403 });
         }
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
-        const role = getUserRoleInCommunity(actorId, commId);
-        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId);
+        const commId = String(payload.communityId || '').trim();
+        const role = commId ? getUserRoleInCommunity(actorId, commId) : 'guest';
+        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId) || authUser!.platformRole === 'platform_admin';
         if (!isAnyOwner && !['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners or admins can restore demo seed' },
@@ -1329,14 +1451,60 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'update_member_role': {
         const actorId = authUser!.id;
-        const role = getUserRoleInCommunity(actorId, payload.communityId);
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
+        const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners can manage member roles' },
             { status: 403 }
           );
         }
-        result = dbOperations.updateCommunityMemberRole(payload.communityId, payload.userId, payload.role, actorId);
+        if ((payload.role === 'platform_admin' || payload.role === 'community_owner') && role !== 'platform_admin' && role !== 'community_owner') {
+          return NextResponse.json({ success: false, error: 'Only community owner can assign owner role.' }, { status: 403 });
+        }
+        if (payload.userId === actorId && role === 'member') {
+          return NextResponse.json({ success: false, error: 'Cannot elevate your own role.' }, { status: 403 });
+        }
+        result = dbOperations.updateCommunityMemberRole(commId, payload.userId, payload.role, actorId);
+        break;
+      }
+
+      case 'revoke_member_access':
+      case 'reverify_member':
+      case 'set_membership_status': {
+        const actorId = authUser!.id;
+        const commId = String(payload.communityId || '').trim();
+        if (!commId || !payload.targetUserId) {
+          return NextResponse.json({ success: false, error: 'communityId and targetUserId are required' }, { status: 400 });
+        }
+        const role = getUserRoleInCommunity(actorId, commId);
+        if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
+          return NextResponse.json({ success: false, error: 'Unauthorized: owner or moderator required' }, { status: 403 });
+        }
+        const targetStatus =
+          action === 'reverify_member'
+            ? 'verified'
+            : action === 'revoke_member_access'
+              ? (payload.status || 'removed')
+              : payload.status;
+        if (!['verified', 'pending', 'left', 'removed', 'suspended', 'verification_expired'].includes(targetStatus)) {
+          return NextResponse.json({ success: false, error: 'Invalid membership status' }, { status: 400 });
+        }
+        const updatedMem = dbOperations.setMembershipStatus({
+          communityId: commId,
+          userId: String(payload.targetUserId),
+          status: targetStatus,
+          actorId,
+          reason: payload.reason ? String(payload.reason) : undefined,
+          verificationMethod: action === 'reverify_member' ? 'manual' : undefined
+        });
+        if (!updatedMem) {
+          return NextResponse.json({ success: false, error: 'Membership record not found in this community' }, { status: 404 });
+        }
+        result = updatedMem;
         break;
       }
 
@@ -1368,38 +1536,57 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'connect_discord_guild': {
         const actorId = authUser!.id;
-        const role = getUserRoleInCommunity(actorId, payload.communityId);
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
+        const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners can connect Discord servers' },
             { status: 403 }
           );
         }
-        result = dbOperations.connectDiscordGuild(
-          payload.communityId,
+        const dcConnectRes = dbOperations.connectDiscordGuild(
+          commId,
           payload.serverId,
           payload.serverName,
           payload.channelId,
           payload.permissions
         );
+        if (!dcConnectRes.success) {
+          return NextResponse.json(
+            { success: false, error: dcConnectRes.message || 'Failed to connect Discord server' },
+            { status: dcConnectRes.conflict ? 409 : 400 }
+          );
+        }
+        result = dcConnectRes;
         break;
       }
 
       case 'verify_telegram_group': {
         const actorId = authUser!.id;
-        if (payload.communityId) {
-          const role = getUserRoleInCommunity(actorId, payload.communityId);
-          if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
-            return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 });
-          }
+        if (!payload.communityId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
         }
-        result = dbOperations.verifyTelegramGroupConnection(
+        const role = getUserRoleInCommunity(actorId, payload.communityId);
+        if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
+          return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 });
+        }
+        const tgVerifyRes = dbOperations.verifyTelegramGroupConnection(
           payload.code,
           payload.chatId,
           payload.groupTitle,
           payload.senderId || actorId,
           payload.senderUsername || authUser!.name
         );
+        if (!tgVerifyRes.success) {
+          return NextResponse.json(
+            { success: false, error: tgVerifyRes.message },
+            { status: tgVerifyRes.conflict ? 409 : 400 }
+          );
+        }
+        result = tgVerifyRes;
         break;
       }
 
@@ -1450,7 +1637,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_announcement': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -1479,7 +1669,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'toggle_announcement_pin': {
         const actorId = authUser!.id;
         const ann = (db.announcements || []).find((a) => a.id === payload.announcementId);
-        const role = getUserRoleInCommunity(actorId, ann?.communityId || payload.communityId || 'comm_devforge');
+        if (!ann) {
+          return NextResponse.json({ success: false, error: 'Announcement not found' }, { status: 404 });
+        }
+        const role = getUserRoleInCommunity(actorId, ann.communityId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community staff can pin announcements' },
@@ -1492,7 +1685,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_invite_code': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
@@ -1513,7 +1709,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'revoke_invite_code': {
         const actorId = authUser!.id;
         const inv = (db.inviteCodes || []).find((i) => i.id === payload.inviteId);
-        const role = getUserRoleInCommunity(actorId, inv?.communityId || payload.communityId || 'comm_devforge');
+        if (!inv) {
+          return NextResponse.json({ success: false, error: 'Invite code not found' }, { status: 404 });
+        }
+        const role = getUserRoleInCommunity(actorId, inv.communityId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners or admins can revoke invite codes' },
@@ -1531,11 +1730,13 @@ export async function POST(req: NextRequest, _context?: any) {
         if (inv) {
           if (isUserSuspendedInCommunity(userId, inv.communityId)) {
             return NextResponse.json(
-              { success: false, error: 'Your membership in this community is currently suspended.' },
+              { success: false, error: 'Your membership in this community is currently suspended or removed.' },
               { status: 403 }
             );
           }
-          const alreadyMember = db.memberships?.some((m) => m.communityId === inv.communityId && m.userId === userId);
+          const alreadyMember = db.memberships?.some(
+            (m) => m.communityId === inv.communityId && m.userId === userId && isMembershipActive(m)
+          );
           if (!alreadyMember) {
             const limitCheck = verifyCommunityEntitlement(inv.communityId, 'member_limit');
             if (!limitCheck.allowed) {
@@ -1572,7 +1773,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'moderate_member': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -1602,7 +1806,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_task': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'task_manager', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -1646,9 +1853,12 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'claim_task': {
         const userId = authUser!.id;
         const taskForCheck = db.tasks.find((t) => t.id === payload.taskId);
-        if (taskForCheck && isUserSuspendedInCommunity(userId, taskForCheck.communityId)) {
+        if (!taskForCheck) {
+          return NextResponse.json({ success: false, error: 'Task not found' }, { status: 404 });
+        }
+        if (getUserRoleInCommunity(userId, taskForCheck.communityId) === 'guest') {
           return NextResponse.json(
-            { success: false, error: 'Suspended members cannot claim tasks in this community.' },
+            { success: false, error: 'Active verified membership required to claim tasks in this community.' },
             { status: 403 }
           );
         }
@@ -1691,7 +1901,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_event': {
         const actorId = authUser!.id;
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'event_organizer', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -1719,9 +1932,9 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!evtForCheck) {
           return NextResponse.json({ success: false, error: 'Event not found' }, { status: 404 });
         }
-        if (isUserSuspendedInCommunity(userId, evtForCheck.communityId)) {
+        if (getUserRoleInCommunity(userId, evtForCheck.communityId) === 'guest') {
           return NextResponse.json(
-            { success: false, error: 'Suspended members cannot RSVP to community events.' },
+            { success: false, error: 'Active verified membership required to RSVP to events.' },
             { status: 403 }
           );
         }
@@ -1732,7 +1945,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'confirm_event_attendance': {
         const actorId = authUser!.id;
         const evt = db.events.find((e) => e.id === payload.eventId);
-        const role = getUserRoleInCommunity(actorId, evt?.communityId || payload.communityId || 'comm_devforge');
+        if (!evt) {
+          return NextResponse.json({ success: false, error: 'Event not found' }, { status: 404 });
+        }
+        const role = getUserRoleInCommunity(actorId, evt.communityId);
         if (!['platform_admin', 'community_owner', 'admin', 'event_organizer', 'moderator'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only event organizers or admins can confirm attendance' },
@@ -1747,6 +1963,9 @@ export async function POST(req: NextRequest, _context?: any) {
         const actorId = authUser!.id;
         if (actorId === payload.targetUserId) {
           return NextResponse.json({ success: false, error: 'You cannot endorse your own skill' }, { status: 400 });
+        }
+        if (payload.communityId && getUserRoleInCommunity(actorId, String(payload.communityId)) === 'guest') {
+          return NextResponse.json({ success: false, error: 'Active verified membership required.' }, { status: 403 });
         }
         result = dbOperations.endorseMemberSkill(payload.targetUserId, payload.skillName, actorId, payload.communityId);
         break;
@@ -1772,7 +1991,10 @@ export async function POST(req: NextRequest, _context?: any) {
 
       // --- PRO FEATURE ACTIONS ---
       case 'update_community_branding': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
@@ -1792,7 +2014,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'create_scheduled_post': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: staff role required' }, { status: 403 });
@@ -1835,7 +2060,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'run_scheduled_posts': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 });
@@ -1852,7 +2080,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'create_api_key': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
@@ -1890,7 +2121,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'create_outbound_webhook': {
-        const commId = payload.communityId || 'comm_devforge';
+        const commId = String(payload.communityId || '').trim();
+        if (!commId) {
+          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        }
         const role = getUserRoleInCommunity(authUser!.id, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
@@ -1942,7 +2176,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         const role = getUserRoleInCommunity(authUser!.id, com.communityId);
         const isStaff = ['platform_admin', 'community_owner', 'admin', 'moderator', 'task_manager'].includes(role);
-        if (authUser!.id !== com.committedById && authUser!.id !== com.expectingDeliveryId && !isStaff) {
+        if (role === 'guest' || (authUser!.id !== com.committedById && authUser!.id !== com.expectingDeliveryId && !isStaff)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only commitment participants or community staff can update status' },
             { status: 403 }
@@ -1957,10 +2191,8 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'create_attestation': {
-        const commId = payload.communityId || 'comm_devforge';
-        if (isUserSuspendedInCommunity(authUser!.id, commId)) {
-          return NextResponse.json({ success: false, error: 'Suspended members cannot create attestations' }, { status: 403 });
-        }
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
         const objective = String(payload.relatedObjective || '').trim();
         const statement = String(payload.partyOneStatement || '').trim();
         const partyTwoId = String(payload.partyTwoId || '').trim();
@@ -1991,7 +2223,7 @@ export async function POST(req: NextRequest, _context?: any) {
           safeEvidenceLinks = evCheck.sanitized;
         }
         result = dbOperations.createMutualAttestation({
-          communityId: commId,
+          communityId: guard.communityId,
           relatedObjective: objective,
           partyOneId: authUser!.id,
           partyOneStatement: statement,
@@ -2008,7 +2240,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         const role = getUserRoleInCommunity(authUser!.id, att.communityId);
         const isStaff = ['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role);
-        if (authUser!.id !== att.partyTwoId && authUser!.id !== att.partyOneId && !isStaff) {
+        if (role === 'guest' || (authUser!.id !== att.partyTwoId && authUser!.id !== att.partyOneId && !isStaff)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only attestation parties or community moderators can sign' },
             { status: 403 }

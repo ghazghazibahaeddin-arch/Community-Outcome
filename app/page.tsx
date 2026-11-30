@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Header, WorkspaceMode } from '@/components/Header';
 import { CommunityHero } from '@/components/CommunityHero';
 import { OwnerWorkspace } from '@/components/OwnerWorkspace';
-import { MemberWorkspace } from '@/components/MemberWorkspace';
+import { MemberWorkspace, MemberDiscoveryData } from '@/components/MemberWorkspace';
 import { CreateCommunityModal } from '@/components/CreateCommunityModal';
 import { NeedSignalSection } from '@/components/NeedSignalSection';
 import { QuestLoopSection } from '@/components/QuestLoopSection';
@@ -103,15 +103,22 @@ export default function HomePage() {
   >('inbox');
   const explicitTabRef = React.useRef<boolean>(false);
   const explicitWorkspaceIntentRef = React.useRef<'owner' | 'member' | null>(null);
+  const explicitDiscoveryRef = React.useRef<'auto' | 'select' | 'none' | null>(null);
   const hasAppliedInitialRoleRef = React.useRef<boolean>(false);
   const fetchSeqRef = React.useRef<number>(0);
   const [dataMode, setDataMode] = useState<DataMode>('demo');
-  const [currentCommunityId, setCurrentCommunityId] = useState<string>('comm_devforge');
+  const [currentCommunityId, setCurrentCommunityId] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isCreateCommunityOpen, setIsCreateCommunityOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
+  const [discoveryData, setDiscoveryData] = useState<MemberDiscoveryData | null>(null);
+  const [discoveryNotice, setDiscoveryNotice] = useState<{
+    status: string;
+    provider?: string;
+    communityName?: string;
+  } | null>(null);
 
   // Real Authenticated User State
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -224,6 +231,10 @@ export default function HomePage() {
       const section = urlParams.get('section');
       const onboarding = urlParams.get('onboarding');
       const subtab = urlParams.get('subtab');
+      const communityIdParam = urlParams.get('communityId') || '';
+      const discoveryParam = urlParams.get('discovery') as 'auto' | 'select' | 'none' | null;
+      const entryStatusParam = urlParams.get('entry_status');
+      const communityNameParam = urlParams.get('community_name');
       const inviteParam = urlParams.get('invite');
       const savedInvite = sessionStorage.getItem('cos_pending_invite');
       const effectiveInvite = inviteParam || savedInvite || '';
@@ -234,7 +245,7 @@ export default function HomePage() {
       const provider = urlParams.get('provider');
       const accountUpdated = urlParams.get('account_updated');
       const connected = urlParams.get('connected');
-      const oauthError = urlParams.get('discord_error') || urlParams.get('auth_error');
+      const oauthError = urlParams.get('discord_error') || urlParams.get('auth_error') || urlParams.get('error');
 
       if (inviteParam) {
         try {
@@ -242,6 +253,10 @@ export default function HomePage() {
         } catch (err) {
           console.warn('[Home] failed saving pending invite:', err);
         }
+      }
+
+      if (discoveryParam === 'auto' || discoveryParam === 'select' || discoveryParam === 'none') {
+        explicitDiscoveryRef.current = discoveryParam;
       }
 
       const isDiscordGuildConnected = connectedPlatform === 'discord' && Boolean(guildId);
@@ -274,11 +289,23 @@ export default function HomePage() {
         tab === 'privacy' ||
         isModuleTab;
 
-      if (isKnownTab || isDiscordGuildConnected || isIdentityLinkedRedirect || Boolean(effectiveInvite)) {
+      if (
+        isKnownTab ||
+        isDiscordGuildConnected ||
+        isIdentityLinkedRedirect ||
+        Boolean(effectiveInvite) ||
+        Boolean(discoveryParam) ||
+        Boolean(entryStatusParam)
+      ) {
         explicitTabRef.current = true;
         if (tab === 'owner' || isDiscordGuildConnected) {
           explicitWorkspaceIntentRef.current = 'owner';
-        } else if (tab === 'member' || Boolean(effectiveInvite)) {
+        } else if (
+          tab === 'member' ||
+          Boolean(effectiveInvite) ||
+          Boolean(discoveryParam) ||
+          Boolean(entryStatusParam)
+        ) {
           explicitWorkspaceIntentRef.current = 'member';
         }
       }
@@ -301,7 +328,11 @@ export default function HomePage() {
         'connected',
         'discord_status',
         'discord_error',
-        'auth_error'
+        'auth_error',
+        'discovery',
+        'entry_status',
+        'community_name',
+        'error'
       ];
       let urlChanged = false;
       for (const k of transientKeys) {
@@ -325,12 +356,27 @@ export default function HomePage() {
         accountUpdated ||
         connected ||
         subtab === 'identity' ||
+        Boolean(communityIdParam) ||
+        Boolean(discoveryParam) ||
+        Boolean(entryStatusParam) ||
         Boolean(effectiveInvite)
       ) {
         const timer = setTimeout(() => {
+          if (communityIdParam && discoveryParam !== 'select' && discoveryParam !== 'none') {
+            setCurrentCommunityId(communityIdParam);
+          } else if (discoveryParam === 'select' || discoveryParam === 'none') {
+            setCurrentCommunityId('');
+          }
+
           if (tab === 'owner' || isDiscordGuildConnected) {
             setWorkspaceMode('owner');
-          } else if (tab === 'member' || isIdentityLinkedRedirect || Boolean(effectiveInvite)) {
+          } else if (
+            tab === 'member' ||
+            isIdentityLinkedRedirect ||
+            Boolean(effectiveInvite) ||
+            Boolean(discoveryParam) ||
+            Boolean(entryStatusParam)
+          ) {
             setWorkspaceMode('member');
           } else if (tab === 'modules' || isModuleTab) {
             setWorkspaceMode('modules');
@@ -353,9 +399,29 @@ export default function HomePage() {
 
           if (isIdentityLinkedRedirect) {
             setMemberSubTab('identity');
-          } else if (effectiveInvite) {
-            setInitialInviteCode(effectiveInvite);
+          } else if (
+            effectiveInvite ||
+            discoveryParam === 'select' ||
+            discoveryParam === 'none' ||
+            (entryStatusParam && entryStatusParam !== 'verified')
+          ) {
+            if (effectiveInvite) setInitialInviteCode(effectiveInvite);
             setMemberSubTab('communities');
+          } else if (entryStatusParam === 'verified' || discoveryParam === 'auto') {
+            setMemberSubTab('feed');
+          }
+
+          if (entryStatusParam && entryStatusParam !== 'verified') {
+            setDiscoveryNotice({
+              status: entryStatusParam,
+              provider: provider || 'telegram',
+              communityName: communityNameParam || undefined
+            });
+          } else if (discoveryParam === 'none') {
+            setDiscoveryNotice({
+              status: 'none',
+              provider: provider || undefined
+            });
           }
 
           if (onboarding === 'owner') {
@@ -370,6 +436,27 @@ export default function HomePage() {
                 ? `Discord server "${guildName}" linked to your community successfully!`
                 : 'Discord server linked to your community successfully!'
             });
+          } else if (entryStatusParam === 'verified') {
+            setStatusBanner({
+              type: 'success',
+              text: communityNameParam
+                ? `Verified live Telegram group membership for "${communityNameParam}".`
+                : 'Verified live Telegram group membership!'
+            });
+          } else if (entryStatusParam && entryStatusParam !== 'verified') {
+            setStatusBanner({
+              type: 'error',
+              text:
+                entryStatusParam === 'pending'
+                  ? 'Telegram group verification is pending admin bot permissions.'
+                  : entryStatusParam === 'left'
+                    ? 'You are not currently a member of that Telegram group.'
+                    : entryStatusParam === 'removed'
+                      ? 'Your membership in that community is removed or suspended.'
+                      : entryStatusParam === 'mismatch'
+                        ? 'Telegram account mismatch for this group entry ticket.'
+                        : 'Group entry verification link expired or already used. Run /hub inside the group again.'
+            });
           } else if (oauthError) {
             setStatusBanner({ type: 'error', text: oauthError });
           } else if (accountUpdated === 'discord_linked') {
@@ -379,9 +466,14 @@ export default function HomePage() {
           } else if (loginSuccess === 'true') {
             setStatusBanner({
               type: 'success',
-              text: provider === 'telegram'
-                ? 'Signed in cleanly with Telegram OpenID Connect.'
-                : 'Signed in cleanly with Discord.'
+              text:
+                discoveryParam === 'select'
+                  ? 'Signed in! Multiple verified communities matched — choose which community to open.'
+                  : discoveryParam === 'none'
+                    ? 'Signed in cleanly. No verified communities discovered yet — use /hub in a Telegram group, sync Discord, or redeem an invite code.'
+                    : provider === 'telegram'
+                      ? 'Signed in cleanly with Telegram OpenID Connect.'
+                      : 'Signed in cleanly with Discord.'
             });
           }
         }, 0);
@@ -397,19 +489,57 @@ export default function HomePage() {
     if (!silent) setIsRefreshing(true);
     try {
       // Credentials: 'include' sends the HttpOnly, Secure SameSite=Lax cookie automatically
-      const res = await fetch(`/api/data?communityId=${commId}`, {
-        credentials: 'include',
-        cache: 'no-store'
-      });
+      const [res, discoveryRes] = await Promise.all([
+        fetch(`/api/data?communityId=${encodeURIComponent(commId)}`, {
+          credentials: 'include',
+          cache: 'no-store'
+        }),
+        fetch('/api/member/discovery', {
+          credentials: 'include',
+          cache: 'no-store'
+        }).catch(() => null)
+      ]);
       const json = (await res.json()) as any;
+      const discoveryJson = discoveryRes && discoveryRes.ok ? ((await discoveryRes.json().catch(() => null)) as any) : null;
       if (seq !== fetchSeqRef.current) return;
+
+      if (discoveryJson?.success && discoveryJson.discovery) {
+        setDiscoveryData(discoveryJson.discovery);
+      } else if (discoveryRes && discoveryRes.status === 401) {
+        setDiscoveryData(null);
+      }
+
+      if (!res.ok) {
+        if (res.status === 403 && commId) {
+          setStatusBanner({
+            type: 'error',
+            text: json?.error || 'Access denied: you do not hold an active verified membership in this community.'
+          });
+          setCurrentCommunity(null);
+          setCurrentCommunityId('');
+          setCurrentUserRole('guest');
+          setWorkspaceMode('member');
+          setMemberSubTab('communities');
+          return;
+        }
+        setStatusBanner({ type: 'error', text: json?.error || 'Failed to load Community OS state.' });
+        return;
+      }
+
       if (json.success && json.data) {
         const d = json.data;
-        setCommunities(d.communities || []);
-        const foundComm = d.communities?.find((c: Community) => c.id === commId) || d.currentCommunity || d.communities?.[0] || null;
+        const accessibleComms: Community[] = d.communities || [];
+        setCommunities(accessibleComms);
+        const foundComm = commId
+          ? accessibleComms.find((c: Community) => c.id === commId) || d.currentCommunity || null
+          : explicitDiscoveryRef.current === 'select' || explicitDiscoveryRef.current === 'none'
+            ? null
+            : d.currentCommunity || null;
         setCurrentCommunity(foundComm);
         if (foundComm && foundComm.id !== commId) {
           setCurrentCommunityId(foundComm.id);
+        } else if (!foundComm && commId) {
+          setCurrentCommunityId('');
         }
         setUsers(d.users || []);
         setRequests(d.requests || []);
@@ -445,19 +575,19 @@ export default function HomePage() {
         setWebhookDeliveries(d.webhookDeliveries || []);
         setExpertProfiles(d.expertProfiles || []);
         setAppointments(d.appointments || []);
-        if (d.subscription) setSubscription(d.subscription);
-        if (d.entitlements) setEntitlements(d.entitlements);
+        setSubscription(d.subscription || undefined);
+        setEntitlements(d.entitlements || undefined);
         if (d.dataMode) setDataMode(d.dataMode);
         if (d.analytics) setAnalytics(d.analytics);
 
         // Authenticated user resolution via server session cookie
         if (d.authUser) {
-          const resolvedRole: UserRole = d.currentUserRole || 'member';
+          const resolvedRole: UserRole = d.currentUserRole || 'guest';
           setAuthUser(d.authUser);
           setCurrentUserRole(resolvedRole);
           if (!hasAppliedInitialRoleRef.current) {
             hasAppliedInitialRoleRef.current = true;
-            const firstOwned = (d.communities || []).find((c: Community) => c.ownerId === d.authUser.id);
+            const firstOwned = accessibleComms.find((c: Community) => c.ownerId === d.authUser.id);
             const wantsOwner = explicitWorkspaceIntentRef.current === 'owner';
 
             if (
@@ -470,6 +600,9 @@ export default function HomePage() {
               setWorkspaceMode('owner');
             } else if (!explicitTabRef.current && !['platform_admin', 'community_owner', 'admin'].includes(resolvedRole)) {
               setWorkspaceMode('member');
+              if (!foundComm && (accessibleComms.length === 0 || accessibleComms.length > 1)) {
+                setMemberSubTab('communities');
+              }
             }
           }
         } else {
@@ -478,7 +611,7 @@ export default function HomePage() {
             const meJson = (await meRes.json()) as any;
             if (meJson.authenticated && meJson.user) {
               setAuthUser(meJson.user);
-              setCurrentUserRole('member');
+              setCurrentUserRole('guest');
               if (!hasAppliedInitialRoleRef.current) {
                 hasAppliedInitialRoleRef.current = true;
                 if (!explicitTabRef.current) {
@@ -495,17 +628,16 @@ export default function HomePage() {
           }
         }
 
-        // Use real persisted notifications first; supplement with fallback derived alerts if empty
-        const activeUserId = d.authUser?.id || d.users?.[0]?.id || 'usr_sarah';
+        const activeUserId = d.authUser?.id || '';
         const persistedNotifs: NotificationItem[] = Array.isArray(d.notifications) ? d.notifications : [];
-        if (persistedNotifs.length > 0) {
+        if (persistedNotifs.length > 0 || !activeUserId || !foundComm) {
           setNotifications(persistedNotifs);
         } else {
           const fallbackNotifs: NotificationItem[] = [
             ...((d.requests || []).slice(0, 2).map((r: NeedSignalRequest): NotificationItem => ({
               id: `ntf_req_${r.id}`,
               userId: activeUserId,
-              communityId: r.communityId || commId,
+              communityId: r.communityId || foundComm.id,
               title: `New NeedSignal Request: ${r.title}`,
               message: `Priority: ${r.priority}. Match category: ${r.category}`,
               type: 'request',
@@ -517,7 +649,7 @@ export default function HomePage() {
             ...((d.contributions || []).filter((c: Contribution) => c.reviewStatus === 'verified').slice(0, 2).map((c: Contribution): NotificationItem => ({
               id: `ntf_cnt_${c.id}`,
               userId: activeUserId,
-              communityId: c.communityId || commId,
+              communityId: c.communityId || foundComm.id,
               title: `Outcome Verified: ${c.title}`,
               message: `Verified and minted to the Trust Ledger`,
               type: 'review',
@@ -562,7 +694,13 @@ export default function HomePage() {
   }, [authUser?.id, currentCommunityId, fetchData]);
 
   const handleSelectCommunity = (id: string) => {
+    explicitDiscoveryRef.current = null;
     setCurrentCommunityId(id);
+    if (!id) {
+      setCurrentCommunity(null);
+      setCurrentUserRole('guest');
+      return;
+    }
     const targetComm = communities.find((c) => c.id === id);
     if (targetComm && authUser) {
       const mem = memberships.find((m) => m.communityId === id && m.userId === authUser.id);
@@ -572,7 +710,7 @@ export default function HomePage() {
         ? 'platform_admin'
         : targetComm.ownerId === authUser.id
         ? 'community_owner'
-        : mem?.role || 'member';
+        : mem?.role || 'guest';
       setCurrentUserRole(newRole);
       // Auto-switch away from Owner Workspace if user has no governance role in this community
       const hasGovernanceAccess = isOwner || ['admin', 'moderator', 'reviewer', 'task_manager'].includes(newRole);
@@ -808,20 +946,20 @@ export default function HomePage() {
           setAuthUser(user);
           setWorkspaceMode(defaultWorkspace);
           const ownedByUser = communities.filter((c) => c.ownerId === user.id);
-          const memberOf = memberships.filter((m) => m.userId === user.id);
 
           if (defaultWorkspace === 'owner' && ownedByUser.length > 0) {
             setCurrentCommunityId(ownedByUser[0].id);
             setCurrentUserRole('community_owner');
             setOnboardingInitialPath(undefined);
             setIsOnboardingOpen(Boolean(isNewSignup));
-          } else if (isNewSignup || (defaultWorkspace === 'owner' && ownedByUser.length === 0) || (ownedByUser.length === 0 && memberOf.length === 0)) {
+          } else if (isNewSignup || (defaultWorkspace === 'owner' && ownedByUser.length === 0)) {
             setOnboardingInitialPath(defaultWorkspace);
             setIsOnboardingOpen(true);
           } else {
             setIsOnboardingOpen(false);
+            setCurrentCommunityId('');
           }
-          fetchData(ownedByUser[0]?.id && defaultWorkspace === 'owner' ? ownedByUser[0].id : currentCommunityId);
+          fetchData(ownedByUser[0]?.id && defaultWorkspace === 'owner' ? ownedByUser[0].id : '');
         }}
       />
     );
@@ -1010,6 +1148,9 @@ export default function HomePage() {
                 onOpenAccountSettings={() => setIsAccountSettingsOpen(true)}
                 onRefresh={() => fetchData(currentCommunityId)}
                 onSelectUser={() => {}}
+                discoveryData={discoveryData}
+                discoveryNotice={discoveryNotice}
+                onDismissDiscoveryNotice={() => setDiscoveryNotice(null)}
                 onSelectTab={(tab) => {
                   setWorkspaceMode('modules');
                   setActiveTab(tab);
@@ -1407,16 +1548,19 @@ export default function HomePage() {
               <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
                 <PricingPlansSection
                   community={
-                    currentCommunity ||
-                    communities[0] || {
+                    currentCommunity || {
                       id: 'comm_preview',
                       name: lang === 'ar' ? 'معاينة خطط المنصة' : 'Platform Billing Overview',
                       slug: 'preview',
                       description: 'Free for members forever; owners upgrade at scale.',
+                      category: 'Development',
+                      avatar: '',
+                      coverImage: '',
                       ownerId: currentUser.id,
-                      themeColor: '#6366f1',
-                      categories: ['Development'],
-                      privacyPolicy: 'Consent-first ledger',
+                      rules: [],
+                      discordConfig: { connected: false, status: 'not_configured' },
+                      telegramConfig: { connected: false, status: 'not_configured' },
+                      contributionCategories: [],
                       createdAt: new Date().toISOString()
                     }
                   }

@@ -56,8 +56,64 @@ import {
   Terminal,
   Search,
   CalendarClock,
-  Clock
+  Clock,
+  AlertTriangle,
+  RefreshCw,
+  ArrowRight,
+  Lock
 } from 'lucide-react';
+
+export interface MemberDiscoveryData {
+  userId: string;
+  identities: {
+    discordId: string | null;
+    discordUsername: string | null;
+    telegramId: string | null;
+    telegramUsername: string | null;
+  };
+  routingHint: 'single_community' | 'select_community' | 'no_community';
+  activeCommunityId: string | null;
+  verifiedCommunities: Array<{
+    community: {
+      id: string;
+      name: string;
+      slug: string;
+      category: string;
+      description: string;
+      avatar?: string;
+      ownerId: string;
+      discordConnected?: boolean;
+      discordServerName?: string;
+      telegramConnected?: boolean;
+      telegramGroupTitle?: string;
+    };
+    role: string;
+    status: string;
+    verificationMethod: string;
+    verifiedAt?: string;
+    lastVerifiedAt?: string;
+    platforms: Array<'discord' | 'telegram' | 'web'>;
+  }>;
+  inactiveMemberships: Array<{
+    communityId: string;
+    communityName: string;
+    status: string;
+    statusReason?: string;
+    verificationMethod?: string;
+    lastVerifiedAt?: string;
+  }>;
+  unintegratedDiscordGuilds: Array<{
+    guildId: string;
+    guildName: string;
+    reason: 'not_linked' | 'bot_not_installed' | 'integration_inactive';
+  }>;
+  blockedOrRevokedNotices: Array<{
+    communityId: string;
+    communityName: string;
+    status: string;
+    reason: string;
+  }>;
+}
 
 interface MemberWorkspaceProps {
   currentUser: User;
@@ -89,6 +145,9 @@ interface MemberWorkspaceProps {
   initialInviteCode?: string;
   onClearInitialInvite?: () => void;
   onOpenAccountSettings?: () => void;
+  discoveryData?: MemberDiscoveryData | null;
+  discoveryNotice?: { status: string; provider?: string; communityName?: string } | null;
+  onDismissDiscoveryNotice?: () => void;
 }
 
 export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
@@ -117,7 +176,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   initialSubTab,
   initialInviteCode,
   onClearInitialInvite,
-  onOpenAccountSettings
+  onOpenAccountSettings,
+  discoveryData = null,
+  discoveryNotice = null,
+  onDismissDiscoveryNotice
 }) => {
   const _t = translations[lang];
   const isRtl = lang === 'ar';
@@ -148,7 +210,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const [optimisticRsvps, setOptimisticRsvps] = useState<Record<string, boolean>>({});
   const [optimisticChecklist, setOptimisticChecklist] = useState<Record<string, boolean>>({});
   const [feedSearch, setFeedSearch] = useState<string>('');
-  const [scopeFilter, setScopeFilter] = useState<'current' | 'all'>('all');
+  const [scopeFilter, setScopeFilter] = useState<'current' | 'all'>('current');
 
   // New Member Commitment state
   const [isCreatingCommitment, setIsCreatingCommitment] = useState<boolean>(false);
@@ -227,10 +289,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const [revisionUrl, setRevisionUrl] = useState<string>('');
   const [revisionNotes, setRevisionNotes] = useState<string>('');
 
-  // Derived collections
+  // Derived collections (strict tenant scope when 'current' is selected)
   const activeSearch = feedSearch.trim().toLowerCase();
   const inScopeComm = (commId?: string) =>
-    scopeFilter === 'all' || !currentCommunityId || !commId || commId === currentCommunityId;
+    scopeFilter === 'all' ? true : Boolean(currentCommunityId && commId === currentCommunityId);
   const userSkillNames = currentUser.passport.skills.map((s) => s.name.toLowerCase());
   const opportunityFeed = requests.filter((r) => {
     if (!inScopeComm(r.communityId)) return false;
@@ -280,8 +342,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const unreadCount = myNotifications.filter((n) => !n.read).length;
   const visibleNotifications = inboxFilter === 'unread' ? myNotifications.filter((n) => !n.read) : myNotifications;
 
+  const isMemActiveClient = (m: CommunityMembership) =>
+    m.moderationStatus !== 'suspended' && (!m.status || m.status === 'verified');
+
   const joinedCommunityIds = new Set(
-    memberships.filter((m) => m.userId === currentUser.id).map((m) => m.communityId)
+    memberships
+      .filter((m) => m.userId === currentUser.id && isMemActiveClient(m))
+      .map((m) => m.communityId)
   );
 
   // Real Leaderboard Calculation (strictly derived from verified work & tasks, zero fabricated scores)
@@ -344,12 +411,17 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     e.preventDefault();
     if (!offeringRequestId || !offerProposal.trim()) return;
     const req = requests.find((r) => r.id === offeringRequestId);
+    const targetCommId = req?.communityId || currentCommunityId;
+    if (!targetCommId) {
+      setActionFeedback({ type: 'error', text: 'Select a verified community first before submitting an offer.' });
+      return;
+    }
     setIsSubmitting(true);
     setActionFeedback(null);
     try {
       await callApiAction('submit_offer', {
         requestId: offeringRequestId,
-        communityId: req?.communityId || communities[0]?.id || 'comm_devforge',
+        communityId: targetCommId,
         memberId: currentUser.id,
         proposedHelp: offerProposal.trim(),
         skills: currentUser.passport.skills.map((s) => s.name),
@@ -379,20 +451,6 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       onRefresh();
     } catch (err: any) {
       setActionFeedback({ type: 'error', text: err?.message || 'Failed to claim open bounty.' });
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleJoinCommunity = async (communityId: string) => {
-    setActionFeedback(null);
-    setIsSubmitting(true);
-    try {
-      await callApiAction('join_community', { communityId, userId: currentUser.id });
-      setActionFeedback({ type: 'success', text: isRtl ? 'تم الانضمام للمجتمع بنجاح!' : 'Joined community successfully!' });
-      onRefresh();
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', text: err?.message || 'Failed to join community.' });
     } finally {
       setIsSubmitting(false);
     }
@@ -490,11 +548,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     e.preventDefault();
     if (!handoffTaskId || !handoffTargetUserId) return;
     const tsk = myTasks.find((t) => t.id === handoffTaskId);
+    const targetCommId = tsk?.communityId || currentCommunityId;
+    if (!targetCommId) {
+      setActionFeedback({ type: 'error', text: 'Select a verified community first.' });
+      return;
+    }
     setIsSubmitting(true);
     setActionFeedback(null);
     try {
       await callApiAction('create_handoff', {
-        communityId: tsk?.communityId || communities[0]?.id || 'comm_devforge',
+        communityId: targetCommId,
         taskId: handoffTaskId,
         previousOwnerId: currentUser.id,
         nextOwnerId: handoffTargetUserId,
@@ -538,13 +601,17 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   };
 
   const handleEndorsePeer = async (targetUserId: string, skillName: string) => {
+    if (!currentCommunityId) {
+      setActionFeedback({ type: 'error', text: 'Select a verified community first before endorsing a peer.' });
+      return;
+    }
     setActionFeedback(null);
     try {
       await callApiAction('endorse_member_skill', {
         targetUserId,
         skillName,
         endorserId: currentUser.id,
-        communityId: currentCommunityId || communities[0]?.id || 'comm_devforge'
+        communityId: currentCommunityId
       });
       setActionFeedback({ type: 'success', text: `Endorsed "${skillName}"!` });
       onRefresh();
@@ -679,11 +746,15 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const handleCreateMemberCommitment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCommitmentText.trim() || isSubmitting) return;
+    if (!currentCommunityId) {
+      setActionFeedback({ type: 'error', text: 'Select a verified community first before logging a commitment.' });
+      return;
+    }
     setActionFeedback(null);
     setIsSubmitting(true);
     try {
       await callApiAction('create_commitment', {
-        communityId: currentCommunityId || communities[0]?.id || 'comm_devforge',
+        communityId: currentCommunityId,
         agreedWhat: newCommitmentText.trim(),
         committedById: currentUser.id,
         expectingDeliveryId: newCommitmentCounterparty || currentUser.id,
@@ -831,10 +902,15 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           {communities.length > 0 && onSelectCommunity && (
             <select
               aria-label={isRtl ? 'المجتمع الحالي' : 'Active Community'}
-              value={currentCommunityId || communities[0]?.id || ''}
+              value={currentCommunityId || ''}
               onChange={(e) => onSelectCommunity(e.target.value)}
               className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 focus:border-indigo-500 focus:outline-none max-w-[175px]"
             >
+              {!currentCommunityId && (
+                <option value="" disabled>
+                  {isRtl ? 'اختر مجتمعاً موثقاً...' : 'Select verified community...'}
+                </option>
+              )}
               {communities.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -1272,118 +1348,380 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
         </div>
       )}
 
-      {/* SUBTAB: COMMUNITIES DISCOVERY & INVITE CODE REDEMPTION */}
-      {activeSubTab === 'communities' && (
-        <div className="space-y-6">
-          <form onSubmit={handleRedeemInvite} className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-3">
-            <div className="flex items-center gap-2">
-              <Ticket className="h-4 w-4 text-emerald-400" />
-              <h3 className="text-sm font-bold text-white">Redeem Community Invite Code</h3>
-            </div>
-            <p className="text-xs text-slate-400">
-              Have an invite code from a group owner or Discord/Telegram admin? Enter it below to join immediately.
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2 max-w-lg">
-              <input
-                type="text"
-                required
-                value={inviteCodeInput}
-                onChange={(e) => setInviteCodeInput(e.target.value)}
-                placeholder="e.g., DEVFORGE-2026"
-                className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono uppercase"
-              />
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
-              >
-                Redeem & Join
-              </button>
-            </div>
-          </form>
+      {/* SUBTAB: VERIFIED COMMUNITY SELECTOR, DISCOVERY & INVITE REDEMPTION */}
+      {activeSubTab === 'communities' && (() => {
+        const verifiedEntries = discoveryData?.verifiedCommunities?.length
+          ? discoveryData.verifiedCommunities
+          : communities
+              .filter((c) => c.ownerId === currentUser.id || joinedCommunityIds.has(c.id))
+              .map((c) => {
+                const mem = memberships.find((m) => m.communityId === c.id && m.userId === currentUser.id);
+                const platforms: Array<'discord' | 'telegram' | 'web'> = [];
+                if (c.discordConfig?.connected) platforms.push('discord');
+                if (c.telegramConfig?.connected) platforms.push('telegram');
+                return {
+                  community: {
+                    id: c.id,
+                    name: c.name,
+                    slug: c.slug,
+                    category: c.category,
+                    description: c.description,
+                    avatar: c.avatar,
+                    ownerId: c.ownerId,
+                    discordConnected: Boolean(c.discordConfig?.connected),
+                    discordServerName: c.discordConfig?.serverName,
+                    telegramConnected: Boolean(c.telegramConfig?.connected),
+                    telegramGroupTitle: c.telegramConfig?.groupTitle
+                  },
+                  role: c.ownerId === currentUser.id ? 'community_owner' : mem?.role || 'member',
+                  status: mem?.status || 'verified',
+                  verificationMethod: mem?.verificationMethod || (c.ownerId === currentUser.id ? 'owner' : 'manual'),
+                  verifiedAt: mem?.verifiedAt || mem?.joinedAt,
+                  lastVerifiedAt: mem?.lastVerifiedAt || mem?.joinedAt,
+                  platforms
+                };
+              });
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {communities.map((comm) => {
-              const isJoined = joinedCommunityIds.has(comm.id) || comm.ownerId === currentUser.id;
-              const myMem = memberships.find((m) => m.communityId === comm.id && m.userId === currentUser.id);
-              return (
-                <div key={comm.id} className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-sm font-bold text-white">{comm.name}</h4>
-                      {isJoined ? (
-                        <span className="text-[10px] font-mono bg-emerald-950 text-emerald-300 px-2 py-0.5 rounded border border-emerald-700/40">
-                          {comm.ownerId === currentUser.id ? 'OWNER' : (myMem?.role || 'MEMBER').toUpperCase()}
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-mono bg-slate-800 text-slate-400 px-2 py-0.5 rounded">
-                          OPEN
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">{comm.description}</p>
-                    <div className="text-[11px] text-slate-400 flex flex-wrap gap-2 pt-1">
-                      <span>Category: {comm.category}</span>
-                      <span>·</span>
-                      <span>Discord: {comm.discordConfig?.connected ? 'Connected' : 'Off'}</span>
-                      <span>·</span>
-                      <span>Telegram: {comm.telegramConfig?.connected ? 'Connected' : 'Off'}</span>
-                    </div>
-                  </div>
+        const inactiveEntries =
+          discoveryData?.inactiveMemberships ||
+          memberships
+            .filter((m) => m.userId === currentUser.id && !isMemActiveClient(m))
+            .map((m) => {
+              const comm = communities.find((c) => c.id === m.communityId);
+              return {
+                communityId: m.communityId,
+                communityName: comm?.name || m.communityId,
+                status: m.moderationStatus === 'suspended' ? 'suspended' : m.status || 'left',
+                statusReason: m.statusReason,
+                verificationMethod: m.verificationMethod,
+                lastVerifiedAt: m.lastVerifiedAt
+              };
+            });
 
-                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                    {isJoined ? (
-                      <>
-                        <span className="text-xs font-mono text-emerald-400 flex items-center gap-1">
-                          <CheckCircle2 className="h-3.5 w-3.5" /> {isRtl ? 'عضو نشط' : 'Active Member'}
-                        </span>
-                        {comm.ownerId !== currentUser.id && (
-                          confirmLeaveCommId === comm.id ? (
-                            <div className="inline-flex items-center gap-1.5 text-[11px]">
-                              <button
-                                type="button"
-                                disabled={leavingCommId === comm.id}
-                                onClick={() => handleLeaveCommunity(comm.id)}
-                                className="rounded bg-rose-600 px-2 py-0.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-                              >
-                                {leavingCommId === comm.id ? '...' : (isRtl ? 'تأكيد المغادرة' : 'Confirm Leave')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmLeaveCommId(null)}
-                                className="rounded bg-slate-800 px-2 py-0.5 text-slate-300"
-                              >
-                                {isRtl ? 'إلغاء' : 'Cancel'}
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmLeaveCommId(comm.id)}
-                              className="rounded-md border border-rose-800/40 bg-rose-950/20 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-950/50"
-                            >
-                              {isRtl ? 'مغادرة' : 'Leave'}
-                            </button>
-                          )
-                        )}
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={() => handleJoinCommunity(comm.id)}
-                        className="ms-auto rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                      >
-                        {isRtl ? 'انضمام للمجتمع' : 'Join Community'}
-                      </button>
-                    )}
+        const unintegratedGuilds = discoveryData?.unintegratedDiscordGuilds || [];
+        const blockedNotices = discoveryData?.blockedOrRevokedNotices || [];
+
+        return (
+          <div className="space-y-6">
+            {/* Contextual Entry / Discovery Notice */}
+            {discoveryNotice && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-xs text-amber-200 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-bold text-white">
+                      {discoveryNotice.status === 'pending' && 'Group Bot Verification Pending Admin Permission'}
+                      {discoveryNotice.status === 'left' && 'Group Membership Not Active (Left Group)'}
+                      {discoveryNotice.status === 'removed' && 'Community Access Removed / Suspended'}
+                      {discoveryNotice.status === 'mismatch' && 'Telegram Account Mismatch'}
+                      {(discoveryNotice.status === 'expired' || discoveryNotice.status === 'already_used') && 'Group Entry Link Expired or Already Used'}
+                      {discoveryNotice.status === 'none' && 'No Verified Communities Discovered Yet'}
+                      {!['pending', 'left', 'removed', 'mismatch', 'expired', 'already_used', 'none'].includes(discoveryNotice.status) &&
+                        'Community Verification Status'}
+                    </div>
+                    <p className="text-amber-200/90 leading-relaxed">
+                      {discoveryNotice.status === 'pending' &&
+                        `Your verification request${discoveryNotice.communityName ? ` for "${discoveryNotice.communityName}"` : ''} is pending because the bot needs group admin/read-member permission in Telegram. Ask the group owner to grant bot permissions and run /hub again.`}
+                      {discoveryNotice.status === 'left' &&
+                        `Live Telegram check showed you are no longer a member of${discoveryNotice.communityName ? ` "${discoveryNotice.communityName}"` : ' this group'}. Rejoin the Telegram group and run /hub inside it to verify again.`}
+                      {discoveryNotice.status === 'removed' &&
+                        `Your membership in${discoveryNotice.communityName ? ` "${discoveryNotice.communityName}"` : ' this community'} was revoked or suspended. Contact the community owner to reinstate your access.`}
+                      {discoveryNotice.status === 'mismatch' &&
+                        'This one-time /hub entry link belongs to a different Telegram account. Sign in with the exact Telegram account that requested /hub inside the group.'}
+                      {(discoveryNotice.status === 'expired' || discoveryNotice.status === 'already_used') &&
+                        'Group entry links are single-use and expire quickly for security. Return to your Telegram group and send /hub to get a fresh link.'}
+                      {discoveryNotice.status === 'none' &&
+                        'Direct Telegram login proves your personal identity, but Telegram OpenID does not list which groups you belong to. To enter a Telegram community, open that group and run /hub — or sign in with Discord to discover linked Discord servers, or redeem an invite code below.'}
+                    </p>
                   </div>
                 </div>
-              );
-            })}
+                {onDismissDiscoveryNotice && (
+                  <button
+                    type="button"
+                    onClick={onDismissDiscoveryNotice}
+                    className="text-amber-300 hover:text-white px-1"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Verified Communities Selector */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-emerald-400" />
+                    <span>
+                      {isRtl
+                        ? `مجتمعاتك الموثقة (${verifiedEntries.length})`
+                        : `Your Verified Communities (${verifiedEntries.length})`}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {isRtl
+                      ? 'تظهر هنا فقط المجتمعات التي تم التحقق من عضويتك فيها فعلياً عبر Discord OAuth أو Telegram Bot أو دعوة مفعّلة.'
+                      : 'Only communities verified via Discord OAuth guild check, live Telegram group verification, or valid invite appear here.'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
+                    target="_top"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-3 py-1.5 text-xs font-semibold text-[#a5b2ff]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{isRtl ? 'مزامنة خوادم Discord' : 'Sync Discord Servers'}</span>
+                  </a>
+                </div>
+              </div>
+
+              {verifiedEntries.length === 0 ? (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <Lock className="h-5 w-5 text-indigo-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1.5">
+                      <h4 className="text-sm font-bold text-white">
+                        {isRtl ? 'لا توجد مجتمعات موثقة لحسابك بعد' : 'No Verified Communities Available Yet'}
+                      </h4>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {isRtl
+                          ? 'لحماية خصوصية المجتمعات، لا تخمن المنصة مجموعتك. يمكنك الوصول عبر إحدى الطرق الثلاث التالية:'
+                          : 'To protect multi-tenant communities, Community OS never guesses your group. Enter a community via one of these verified paths:'}
+                      </p>
+                      <ul className="text-xs text-slate-400 space-y-1 pt-1 list-disc ps-4">
+                        <li>
+                          <strong className="text-sky-300">Telegram Groups:</strong> Open your linked Telegram group and run{' '}
+                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">/hub</code> to receive a single-use verified entry link.
+                        </li>
+                        <li>
+                          <strong className="text-indigo-300">Discord Servers:</strong> Sign in or sync with Discord (with{' '}
+                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-indigo-300">guilds</code> permission) to unlock linked servers where you are a member.
+                        </li>
+                        <li>
+                          <strong className="text-emerald-300">Invite Code:</strong> Redeem an invite code from your community owner below.
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {verifiedEntries.map((entry) => {
+                    const comm = entry.community;
+                    const isActiveSelected = currentCommunityId === comm.id;
+                    const isOwner = entry.role === 'community_owner' || comm.ownerId === currentUser.id;
+                    return (
+                      <div
+                        key={comm.id}
+                        className={`rounded-xl border p-5 flex flex-col justify-between gap-4 transition-colors ${
+                          isActiveSelected
+                            ? 'border-indigo-500/70 bg-indigo-950/20'
+                            : 'border-slate-800 bg-slate-900/40'
+                        }`}
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <h4 className="text-sm font-bold text-white">{comm.name}</h4>
+                            <span className="text-[10px] font-mono bg-emerald-950 text-emerald-300 px-2 py-0.5 rounded border border-emerald-700/40 shrink-0">
+                              {isOwner ? 'OWNER' : entry.role.toUpperCase()}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-300 leading-relaxed">{comm.description}</p>
+                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 pt-1">
+                            <span>{comm.category}</span>
+                            {comm.discordConnected && (
+                              <>
+                                <span>·</span>
+                                <span className="text-indigo-300">
+                                  Discord{comm.discordServerName ? `: ${comm.discordServerName}` : ''}
+                                </span>
+                              </>
+                            )}
+                            {comm.telegramConnected && (
+                              <>
+                                <span>·</span>
+                                <span className="text-sky-300">
+                                  Telegram{comm.telegramGroupTitle ? `: ${comm.telegramGroupTitle}` : ''}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5">
+                            <span>Verified via {entry.verificationMethod}</span>
+                            {entry.lastVerifiedAt && (
+                              <span>· {new Date(entry.lastVerifiedAt).toLocaleDateString()}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectCommunity?.(comm.id);
+                              setActiveSubTab('feed');
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              isActiveSelected
+                                ? 'bg-emerald-600/20 border border-emerald-500/40 text-emerald-300'
+                                : 'bg-indigo-600 text-white hover:bg-indigo-500'
+                            }`}
+                          >
+                            <span>{isActiveSelected ? (isRtl ? 'المجتمع النشط' : 'Active Workspace') : (isRtl ? 'فتح المجتمع' : 'Open Community')}</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+
+                          {!isOwner && (
+                            confirmLeaveCommId === comm.id ? (
+                              <div className="inline-flex items-center gap-1.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  disabled={leavingCommId === comm.id}
+                                  onClick={() => handleLeaveCommunity(comm.id)}
+                                  className="rounded bg-rose-600 px-2 py-0.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                                >
+                                  {leavingCommId === comm.id ? '...' : (isRtl ? 'تأكيد' : 'Confirm')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmLeaveCommId(null)}
+                                  className="rounded bg-slate-800 px-2 py-0.5 text-slate-300"
+                                >
+                                  {isRtl ? 'إلغاء' : 'Cancel'}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmLeaveCommId(comm.id)}
+                                className="rounded-md border border-rose-800/40 bg-rose-950/20 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-950/50"
+                              >
+                                {isRtl ? 'مغادرة' : 'Leave'}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Inactive / Revoked / Pending Memberships Notice */}
+            {(inactiveEntries.length > 0 || blockedNotices.length > 0) && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4" />
+                  <span>Inactive, Pending or Revoked Memberships</span>
+                </h4>
+                <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 overflow-hidden">
+                  {inactiveEntries.map((item) => (
+                    <div key={item.communityId} className="p-3.5 bg-slate-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">{item.communityName}</span>
+                          <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded border border-rose-800/50 bg-rose-950/40 text-rose-300">
+                            {item.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          {item.statusReason ||
+                            (item.status === 'pending'
+                              ? 'Awaiting live bot admin verification in the Telegram group.'
+                              : item.status === 'left'
+                                ? 'You left the linked Discord server or Telegram group.'
+                                : item.status === 'removed' || item.status === 'suspended'
+                                  ? 'Access revoked or suspended by community moderation.'
+                                  : 'Verification expired — please re-verify membership.')}
+                        </p>
+                      </div>
+                      {(item.status === 'left' || item.status === 'verification_expired') && (
+                        <a
+                          href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
+                          target="_top"
+                          className="rounded-md border border-indigo-600/40 bg-indigo-950/40 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-900/40 whitespace-nowrap"
+                        >
+                          Re-verify via Discord / Group /hub
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                  {blockedNotices
+                    .filter((b) => !inactiveEntries.some((i) => i.communityId === b.communityId))
+                    .map((notice) => (
+                      <div key={notice.communityId} className="p-3.5 bg-slate-950/50 text-xs space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">{notice.communityName}</span>
+                          <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded border border-rose-800/50 bg-rose-950/40 text-rose-300">
+                            {notice.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">{notice.reason}</p>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {/* Unintegrated Discord Guilds Discovery Notice */}
+            {unintegratedGuilds.length > 0 && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-2">
+                  <Bot className="h-4 w-4" />
+                  <span>Your Discord Servers Without Active Community OS Integration ({unintegratedGuilds.length})</span>
+                </h4>
+                <p className="text-xs text-slate-400">
+                  We detected these Discord servers on your account, but they cannot be opened until their owner links the server and ensures the Community OS bot is active:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {unintegratedGuilds.map((g) => (
+                    <div key={g.guildId} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs space-y-1">
+                      <div className="font-semibold text-slate-200 truncate">{g.guildName}</div>
+                      <div className="text-[10px] font-mono text-slate-400">
+                        {g.reason === 'not_linked' && 'Not linked to any Community OS workspace'}
+                        {g.reason === 'bot_not_installed' && 'Bot not installed or disconnected in server'}
+                        {g.reason === 'integration_inactive' && 'Integration paused / inactive'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Invite Code Redemption */}
+            <form onSubmit={handleRedeemInvite} className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-3">
+              <div className="flex items-center gap-2">
+                <Ticket className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-bold text-white">Redeem Community Invite Code</h3>
+              </div>
+              <p className="text-xs text-slate-400">
+                Have an invite code from a group owner or Discord/Telegram admin? Enter it below to join immediately.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 max-w-lg">
+                <input
+                  type="text"
+                  required
+                  value={inviteCodeInput}
+                  onChange={(e) => setInviteCodeInput(e.target.value)}
+                  placeholder="e.g., DEVFORGE-2026"
+                  className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono uppercase"
+                />
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
+                >
+                  Redeem &amp; Join
+                </button>
+              </div>
+            </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* SUBTAB: EVENTS RSVP & LIVE POLLS VOTING HUB */}
       {activeSubTab === 'events' && (

@@ -12,6 +12,8 @@ export interface CloudflareEnv {
   DISCORD_CLIENT_SECRET?: string;
   DISCORD_PUBLIC_KEY?: string;
   DISCORD_REDIRECT_URI?: string;
+  DISCORD_API_BASE_URL?: string;
+  DISCORD_OAUTH_BASE_URL?: string;
 
   // Telegram
   TELEGRAM_BOT_TOKEN?: string;
@@ -20,6 +22,8 @@ export interface CloudflareEnv {
   TELEGRAM_OIDC_CLIENT_ID?: string;
   TELEGRAM_OIDC_CLIENT_SECRET?: string;
   TELEGRAM_REDIRECT_URI?: string;
+  TELEGRAM_API_BASE_URL?: string;
+  TELEGRAM_OIDC_BASE_URL?: string;
 
   // Supabase
   SUPABASE_URL?: string;
