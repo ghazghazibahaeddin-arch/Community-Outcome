@@ -13,6 +13,7 @@ import { sanitizeReturnTo } from '@/lib/services/validation';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { User } from '@/lib/types';
 import { getRuntimeEnv } from '@/lib/env';
+import { getClientIp } from '@/lib/services/rateLimit';
 
 interface DiscordUserGuild {
   id: string;
@@ -86,7 +87,7 @@ export async function GET(req: NextRequest, _context?: any) {
   const intent: 'owner' | 'member' =
     storedStateObj?.intent === 'owner' || state.includes('_owner_') ? 'owner' : 'member';
   await ensureDatabaseHydrated(env);
-  const existingUser = await getAuthenticatedUserFromRequest(req);
+  const existingUser = await getAuthenticatedUserFromRequest(req, env);
   const db = getDatabase();
 
   const clearStateCookie = (res: NextResponse) => {
@@ -330,7 +331,11 @@ export async function GET(req: NextRequest, _context?: any) {
 
     // Reconcile verified guild memberships against active Community OS Discord servers
     const sync = dbOperations.syncDiscordUserGuildMemberships(user.id, discordUser.id, userGuilds);
-    const session = createSession(user.id, req.headers.get('user-agent') || undefined);
+    const session = createSession(user.id, req.headers.get('user-agent') || undefined, getClientIp(req), {
+      provider: 'discord',
+      externalUserId: discordUser.id,
+      env
+    });
     await persistDatabaseNow(env);
 
     const ownsAnyCommunity = (db.communities || []).some((c) => c.ownerId === user!.id);
@@ -352,7 +357,7 @@ export async function GET(req: NextRequest, _context?: any) {
     }
 
     const res = NextResponse.redirect(destination);
-    setSessionCookie(res, session.token, { isCrossSite: false, req });
+    setSessionCookie(res, session.rawToken, { isCrossSite: false, req, expiresAt: session.expiresAt });
     setDiscoveryCookie(res, user.id, sync);
     return clearStateCookie(res);
   }

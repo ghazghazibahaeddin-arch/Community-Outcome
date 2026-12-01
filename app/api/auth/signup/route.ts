@@ -41,19 +41,23 @@ export async function POST(req: NextRequest, _context?: any) {
 
     // Auto-create session on successful registration
     const userAgent = req.headers.get('user-agent') || undefined;
-    const session = createSession(regResult.user.id, userAgent, clientIp);
+    const session = createSession(regResult.user.id, userAgent, clientIp, {
+      provider: 'email',
+      externalUserId: regResult.user.email,
+      env
+    });
     await persistDatabaseNow(env);
 
     const res = NextResponse.json(
       {
         success: true,
         user: regResult.user,
-        sessionToken: session.token
+        sessionToken: session.rawToken
       },
       { status: 201 }
     );
 
-    setSessionCookie(res, session.token, { req });
+    setSessionCookie(res, session.rawToken, { req, expiresAt: session.expiresAt });
 
     return res;
   } catch (err: unknown) {

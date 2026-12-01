@@ -25,7 +25,7 @@ export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json(
         { success: false, error: 'Authentication required for community discovery.' },

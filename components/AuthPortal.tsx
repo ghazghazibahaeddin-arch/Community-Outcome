@@ -26,14 +26,22 @@ import {
 } from 'lucide-react';
 
 import { sanitizeReturnTo } from '@/lib/services/validation';
+import { TelegramLoginButton } from './TelegramLoginButton';
 
 interface AuthPortalProps {
   lang: Language;
   onToggleLang: () => void;
-  onAuthenticated: (user: User, defaultWorkspace: 'owner' | 'member', isNewSignup?: boolean) => void;
+  onAuthenticated: (
+    user: User,
+    defaultWorkspace: 'owner' | 'member',
+    isNewSignup?: boolean,
+    details?: { communityName?: string; inviteCode?: string }
+  ) => void;
   discordInstallUrl?: string;
   initialMode?: 'login' | 'signup';
   returnTo?: string;
+  entryTicket?: string;
+  inviteCode?: string;
   externalError?: string | null;
   onDismissExternalError?: () => void;
 }
@@ -44,6 +52,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   onAuthenticated,
   initialMode = 'login',
   returnTo: returnToProp,
+  entryTicket,
+  inviteCode,
   externalError,
   onDismissExternalError
 }) => {
@@ -94,7 +104,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       if (data.success) {
         setTelegramConfig(data);
       } else {
-        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيلغرام' : 'Could not load Telegram OIDC configuration.'));
+        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram Login Widget configuration.'));
       }
     } catch (err) {
       console.warn('[AuthPortal] Failed to fetch Telegram config:', err);
@@ -292,7 +302,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   };
 
   const returnToSuffix = resolvedReturnTo ? `&returnTo=${encodeURIComponent(resolvedReturnTo)}` : '';
-  const telegramAuthHref = `/api/auth/telegram/authorize?redirect=true&intent=${selectedIntent}${returnToSuffix}`;
   const discordAuthHref = `/api/discord/connect?mode=user&redirect=true&intent=${selectedIntent}${returnToSuffix}`;
 
   return (
@@ -392,8 +401,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               </div>
               <p className="text-xs text-slate-400 leading-normal">
                 {isRtl
-                  ? 'تسجيل دخول رسمي OIDC وأوامر تفاعلية وقوائم مثبتة داخل مجموعات تيلغرام.'
-                  : 'Official OIDC sign-in, interactive inline menus, and real-time bot webhook commands.'}
+                  ? 'تسجيل دخول رسمي عبر أداة Telegram Widget وأوامر تفاعلية وقوائم مثبتة داخل مجموعات تيلغرام.'
+                  : 'Official Telegram Login Widget, interactive inline menus, and real-time bot commands.'}
               </p>
             </div>
 
@@ -606,42 +615,38 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       <span>
                         {isRtl
                           ? `الدخول السريع عبر تيلغرام (${selectedIntent === 'owner' ? 'كصاحب جروب' : 'كعضو'})`
-                          : `Continue with Telegram Only (${selectedIntent === 'owner' ? 'Group Owner' : 'Member'})`}
+                          : `Sign in with Telegram (${selectedIntent === 'owner' ? 'Group Owner' : 'Member'})`}
                       </span>
                     </h3>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      {isRtl
-                        ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيلغرام تلقائياً عبر OpenID Connect.'
-                        : 'Sign in or create your account and automatically bind your Telegram identity via official OpenID Connect.'}
+                      {entryTicket
+                        ? isRtl
+                          ? 'سجّل الدخول عبر زر تيليغرام أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
+                          : 'Sign in with Telegram below to verify your group membership and enter the exact community.'
+                        : isRtl
+                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر أداة تيليغرام الرسمية.'
+                          : 'Sign in or create your account and verify your Telegram identity via the official Telegram Login Widget.'}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={openTelegramSetupInfo}
-                    title={isRtl ? 'إعدادات BotFather OIDC' : 'Telegram BotFather OIDC Setup'}
+                    title={isRtl ? 'إعدادات BotFather للويب' : 'Telegram BotFather Domain Setup'}
                     className="rounded-lg border border-[#229ED9]/30 bg-slate-950/70 hover:bg-slate-900 p-2 text-[#5dc5f7] shrink-0"
                   >
                     <Shield className="h-4 w-4" />
                   </button>
                 </div>
 
-                <a
-                  href={telegramAuthHref}
-                  target="_top"
-                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] py-3 text-xs font-bold text-white shadow-lg shadow-sky-900/30 transition-all"
-                >
-                  <Send className="h-4 w-4" />
-                  <span>
-                    {selectedIntent === 'owner'
-                      ? isRtl
-                        ? 'متابعة بتيلغرام كصاحب جروب'
-                        : 'Continue with Telegram as Owner'
-                      : isRtl
-                      ? 'متابعة بتيلغرام كعضو'
-                      : 'Continue with Telegram as Member'}
-                  </span>
-                  <ArrowRight className="h-4 w-4" />
-                </a>
+                <TelegramLoginButton
+                  intent={selectedIntent}
+                  returnTo={resolvedReturnTo || undefined}
+                  entryTicket={entryTicket}
+                  inviteCode={inviteCode}
+                  size="large"
+                  isRtl={isRtl}
+                  onError={(err) => setErrorMessage(err)}
+                />
 
                 <div className="flex items-center gap-2 text-[11px] text-slate-400 border-t border-[#229ED9]/20 pt-3">
                   <Layers className="h-3.5 w-3.5 text-slate-500 shrink-0" />
@@ -1042,7 +1047,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         </div>
       </footer>
 
-      {/* Telegram OIDC & BotFather Config Info Modal */}
+      {/* Telegram Login Widget & BotFather Domain Setup Modal */}
       {showTelegramModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-sky-950/50 space-y-5">
@@ -1050,7 +1055,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="flex items-center gap-2 text-sky-400">
                 <Send className="h-5 w-5" />
                 <h3 className="text-sm font-bold text-white">
-                  {isRtl ? 'إعدادات Telegram OIDC' : 'Telegram OpenID Connect Setup'}
+                  {isRtl ? 'إعدادات Telegram Login Widget' : 'Telegram Login Widget Setup'}
                 </h3>
               </div>
               <button
@@ -1071,8 +1076,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                   <div className="text-[11px] text-sky-300/80">
                     {telegramConfig?.isConfigured
-                      ? 'Official Telegram bot credentials active on server.'
-                      : 'Server bot token configured. Domain registration required in BotFather.'}
+                      ? 'Official Telegram Bot Token active on server (HMAC-SHA256 verified).'
+                      : 'TELEGRAM_BOT_TOKEN must be configured on the server and domain linked in BotFather.'}
                   </div>
                 </div>
               </div>
@@ -1080,41 +1085,35 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-300">
-                    {isRtl ? 'رابط إعادة التوجيه المصرح به في @BotFather:' : 'BotFather Allowed Redirect URL (OIDC):'}
+                    {isRtl ? 'النطاق المصرح به في @BotFather (/setdomain):' : 'BotFather Authorized Domain (/setdomain):'}
                   </span>
                   <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                    PKCE S256
+                    HMAC-SHA256
                   </span>
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] font-mono text-sky-300 break-all select-all">
-                  {telegramConfig?.allowedRedirectUrl ||
-                    (typeof window !== 'undefined'
-                      ? `${window.location.origin}/api/auth/telegram/callback`
-                      : 'https://.../api/auth/telegram/callback')}
+                  {telegramConfig?.domain ||
+                    (typeof window !== 'undefined' ? window.location.host : 'community-outcome.ghazghazibahaeddin.workers.dev')}
                 </div>
                 <div className="text-[11px] text-slate-400 space-y-1 font-mono">
                   <div>1. Message <span className="text-sky-300">@BotFather</span> on Telegram</div>
                   <div>
-                    2. Send <span className="text-amber-300">/mybots</span> &amp; select{' '}
+                    2. Send <span className="text-amber-300">/setdomain</span> &amp; select{' '}
                     <span className="text-sky-300">@{telegramConfig?.botUsername || 'CommunityOutcomeBot'}</span>
                   </div>
-                  <div>
-                    3. Choose <span className="text-sky-300">Bot Settings</span> &rarr;{' '}
-                    <span className="text-sky-300">OpenID Connect Login</span>
-                  </div>
-                  <div>
-                    4. Select <span className="text-amber-300">Allowed Redirect URLs</span> &amp; add the URL above
-                  </div>
+                  <div>3. Enter the exact domain host shown above</div>
                 </div>
               </div>
 
-              <a
-                href={telegramAuthHref}
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#229ED9] hover:bg-[#1f8ec4] py-2.5 text-xs font-semibold text-white shadow-lg shadow-sky-600/30 transition-all"
-              >
-                <Send className="h-4 w-4" />
-                <span>{isRtl ? 'فتح نافذة تفويض Telegram الرسمية' : 'Launch Official Telegram OIDC Login'}</span>
-              </a>
+              <TelegramLoginButton
+                intent={selectedIntent}
+                returnTo={resolvedReturnTo || undefined}
+                entryTicket={entryTicket}
+                inviteCode={inviteCode}
+                size="large"
+                isRtl={isRtl}
+                onError={(err) => setErrorMessage(err)}
+              />
             </div>
           </div>
         </div>

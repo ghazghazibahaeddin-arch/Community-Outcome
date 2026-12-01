@@ -62,6 +62,7 @@ import {
   ArrowRight,
   Lock
 } from 'lucide-react';
+import { TelegramLoginButton } from './TelegramLoginButton';
 
 export interface MemberDiscoveryData {
   userId: string;
@@ -148,6 +149,7 @@ interface MemberWorkspaceProps {
   discoveryData?: MemberDiscoveryData | null;
   discoveryNotice?: { status: string; provider?: string; communityName?: string } | null;
   onDismissDiscoveryNotice?: () => void;
+  entryTicket?: string;
 }
 
 export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
@@ -179,7 +181,8 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   onOpenAccountSettings,
   discoveryData = null,
   discoveryNotice = null,
-  onDismissDiscoveryNotice
+  onDismissDiscoveryNotice,
+  entryTicket
 }) => {
   const _t = translations[lang];
   const isRtl = lang === 'ar';
@@ -233,6 +236,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
   // Invite Code Redemption state
   const [inviteCodeInput, setInviteCodeInput] = useState<string>(initialInviteCode || '');
+  const inviteInputRef = React.useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!initialInviteCode) return;
@@ -887,14 +891,14 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
               <span>Telegram: @{currentUser.identities.telegramUsername || 'Connected'}</span>
             </span>
           ) : (
-            <a
-              href={`/api/auth/telegram/authorize?redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
-              target="_top"
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('identity')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2.5 py-1 text-xs font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{isRtl ? '+ إضافة Telegram' : '+ Add Telegram'}</span>
-            </a>
+            </button>
           )}
         </div>
 
@@ -1429,9 +1433,9 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       {discoveryNotice.status === 'mismatch' &&
                         'This one-time /hub entry link belongs to a different Telegram account. Sign in with the exact Telegram account that requested /hub inside the group.'}
                       {(discoveryNotice.status === 'expired' || discoveryNotice.status === 'already_used') &&
-                        'Group entry links are single-use and expire quickly for security. Return to your Telegram group and send /hub to get a fresh link.'}
+                        'Group entry links are single-use and expire after 10 minutes for security. Return to your Telegram group and send /hub or /community to get a fresh link.'}
                       {discoveryNotice.status === 'none' &&
-                        'Direct Telegram login proves your personal identity, but Telegram OpenID does not list which groups you belong to. To enter a Telegram community, open that group and run /hub — or sign in with Discord to discover linked Discord servers, or redeem an invite code below.'}
+                        'Direct Telegram login verifies your personal Telegram identity. To verify membership in a Telegram group, open that group and run /hub or /community — or sign in with Discord to discover linked Discord servers, or redeem an invite code below.'}
                     </p>
                   </div>
                 </div>
@@ -1451,22 +1455,30 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Shield className="h-4 w-4 text-emerald-400" />
                     <span>
                       {isRtl
-                        ? `مجتمعاتك الموثقة (${verifiedEntries.length})`
-                        : `Your Verified Communities (${verifiedEntries.length})`}
+                        ? `اختر المجتمع الذي تريد الدخول إليه (${verifiedEntries.length})`
+                        : `Choose the Community You Want to Enter (${verifiedEntries.length})`}
                     </span>
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     {isRtl
-                      ? 'تظهر هنا فقط المجتمعات التي تم التحقق من عضويتك فيها فعلياً عبر Discord OAuth أو Telegram Bot أو دعوة مفعّلة.'
-                      : 'Only communities verified via Discord OAuth guild check, live Telegram group verification, or valid invite appear here.'}
+                      ? 'تظهر هنا فقط المجتمعات التي تم التحقق من عضويتك فيها فعلياً عبر Telegram أو Discord أو رمز دعوة صالح.'
+                      : 'Only communities verified via Discord OAuth guild check, live Telegram group verification, or a valid invite appear here.'}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => inviteInputRef.current?.focus()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-300"
+                  >
+                    <Ticket className="h-3.5 w-3.5" />
+                    <span>{isRtl ? 'انضم إلى مجتمع' : 'Join a Community'}</span>
+                  </button>
                   <a
                     href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
                     target="_top"
@@ -1482,28 +1494,39 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
                   <div className="flex items-start gap-3">
                     <Lock className="h-5 w-5 text-indigo-400 shrink-0 mt-0.5" />
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <h4 className="text-sm font-bold text-white">
                         {isRtl ? 'لا توجد مجتمعات موثقة لحسابك بعد' : 'No Verified Communities Available Yet'}
                       </h4>
                       <p className="text-xs text-slate-300 leading-relaxed">
                         {isRtl
-                          ? 'لحماية خصوصية المجتمعات، لا تخمن المنصة مجموعتك. يمكنك الوصول عبر إحدى الطرق الثلاث التالية:'
+                          ? 'لحماية خصوصية المجتمعات، لا تخمن المنصة مجموعتك. يمكنك الانضمام والدخول عبر إحدى الطرق الموثقة التالية:'
                           : 'To protect multi-tenant communities, Community OS never guesses your group. Enter a community via one of these verified paths:'}
                       </p>
-                      <ul className="text-xs text-slate-400 space-y-1 pt-1 list-disc ps-4">
+                      <ul className="text-xs text-slate-400 space-y-1.5 pt-1 list-disc ps-4">
                         <li>
                           <strong className="text-sky-300">Telegram Groups:</strong> Open your linked Telegram group and run{' '}
-                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">/hub</code> to receive a single-use verified entry link.
+                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">/hub</code> or{' '}
+                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">/community</code> to receive a single-use 10m verified entry link.
                         </li>
                         <li>
                           <strong className="text-indigo-300">Discord Servers:</strong> Sign in or sync with Discord (with{' '}
                           <code className="rounded bg-slate-950 px-1.5 py-0.5 text-indigo-300">guilds</code> permission) to unlock linked servers where you are a member.
                         </li>
                         <li>
-                          <strong className="text-emerald-300">Invite Code:</strong> Redeem an invite code from your community owner below.
+                          <strong className="text-emerald-300">Invite Code:</strong> Redeem an invite code or link from your community owner below.
                         </li>
                       </ul>
+                      <div className="pt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => inviteInputRef.current?.focus()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-white"
+                        >
+                          <Ticket className="h-3.5 w-3.5" />
+                          <span>{isRtl ? 'انضم إلى مجتمع برمز دعوة' : 'Join a Community'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1513,42 +1536,79 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                     const comm = entry.community;
                     const isActiveSelected = currentCommunityId === comm.id;
                     const isOwner = entry.role === 'community_owner' || comm.ownerId === currentUser.id;
+                    const canUseNextImage = Boolean(
+                      comm.avatar &&
+                        (comm.avatar.startsWith('/') ||
+                          comm.avatar.startsWith('https://picsum.photos/') ||
+                          comm.avatar.startsWith('https://images.unsplash.com/'))
+                    );
+                    const platformBadges = entry.platforms?.length
+                      ? entry.platforms
+                      : (['web'] as Array<'discord' | 'telegram' | 'web'>);
                     return (
                       <div
                         key={comm.id}
+                        data-testid={`community-selector-card-${comm.id}`}
                         className={`rounded-xl border p-5 flex flex-col justify-between gap-4 transition-colors ${
                           isActiveSelected
                             ? 'border-indigo-500/70 bg-indigo-950/20'
                             : 'border-slate-800 bg-slate-900/40'
                         }`}
                       >
-                        <div className="space-y-2.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <h4 className="text-sm font-bold text-white">{comm.name}</h4>
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-center gap-3 min-w-0">
+                              {canUseNextImage && comm.avatar ? (
+                                <Image
+                                  src={comm.avatar}
+                                  alt={comm.name}
+                                  width={40}
+                                  height={40}
+                                  referrerPolicy="no-referrer"
+                                  className="h-10 w-10 rounded-lg object-cover border border-slate-700 shrink-0"
+                                />
+                              ) : (
+                                <div className="h-10 w-10 rounded-lg border border-slate-700 bg-slate-800/80 flex items-center justify-center text-xs font-bold text-indigo-300 shrink-0">
+                                  {comm.name.slice(0, 2).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <h4 className="text-sm font-bold text-white truncate">{comm.name}</h4>
+                                <div className="text-[11px] text-slate-400 truncate">{comm.category}</div>
+                              </div>
+                            </div>
                             <span className="text-[10px] font-mono bg-emerald-950 text-emerald-300 px-2 py-0.5 rounded border border-emerald-700/40 shrink-0">
                               {isOwner ? 'OWNER' : entry.role.toUpperCase()}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-300 leading-relaxed">{comm.description}</p>
-                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 pt-1">
-                            <span>{comm.category}</span>
-                            {comm.discordConnected && (
-                              <>
-                                <span>·</span>
-                                <span className="text-indigo-300">
-                                  Discord{comm.discordServerName ? `: ${comm.discordServerName}` : ''}
-                                </span>
-                              </>
-                            )}
-                            {comm.telegramConnected && (
-                              <>
-                                <span>·</span>
-                                <span className="text-sky-300">
-                                  Telegram{comm.telegramGroupTitle ? `: ${comm.telegramGroupTitle}` : ''}
-                                </span>
-                              </>
-                            )}
+                          <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">{comm.description}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded">
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>{isRtl ? 'موثق' : 'Verified'}</span>
+                            </span>
+                            {platformBadges.map((plat) => (
+                              <span
+                                key={plat}
+                                className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                  plat === 'telegram'
+                                    ? 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                                    : plat === 'discord'
+                                      ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/30'
+                                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                                }`}
+                              >
+                                {plat === 'telegram' ? 'Telegram' : plat === 'discord' ? 'Discord' : 'Web'}
+                              </span>
+                            ))}
                           </div>
+                          {(comm.discordServerName || comm.telegramGroupTitle) && (
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {comm.telegramGroupTitle && <span>TG: {comm.telegramGroupTitle}</span>}
+                              {comm.telegramGroupTitle && comm.discordServerName && <span> · </span>}
+                              {comm.discordServerName && <span>DC: {comm.discordServerName}</span>}
+                            </div>
+                          )}
                           <div className="text-[10px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5">
                             <span>Verified via {entry.verificationMethod}</span>
                             {entry.lastVerifiedAt && (
@@ -1570,7 +1630,15 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                                 : 'bg-indigo-600 text-white hover:bg-indigo-500'
                             }`}
                           >
-                            <span>{isActiveSelected ? (isRtl ? 'المجتمع النشط' : 'Active Workspace') : (isRtl ? 'فتح المجتمع' : 'Open Community')}</span>
+                            <span>
+                              {isActiveSelected
+                                ? isRtl
+                                  ? 'المجتمع النشط'
+                                  : 'Active Community'
+                                : isRtl
+                                  ? 'دخول المجتمع'
+                                  : 'Enter Community'}
+                            </span>
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
 
@@ -1703,6 +1771,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
               </p>
               <div className="flex flex-col sm:flex-row gap-2 max-w-lg">
                 <input
+                  ref={inviteInputRef}
                   type="text"
                   required
                   value={inviteCodeInput}
@@ -2723,7 +2792,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             {/* ============================================================== */}
             {/* TELEGRAM MEMBER SECTION                                        */}
             {/* ============================================================== */}
-            <div className="rounded-2xl border border-[#229ED9]/35 bg-slate-900/50 p-5 space-y-5">
+            <div id="telegram-connect" className="rounded-2xl border border-[#229ED9]/35 bg-slate-900/50 p-5 space-y-5">
               <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-4">
                 <div className="flex items-center gap-3">
                   <div className="h-10 w-10 rounded-xl bg-[#229ED9]/20 border border-[#229ED9]/40 flex items-center justify-center text-[#5dc5f7]">
@@ -2734,7 +2803,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       {isRtl ? 'قسم تيلغرام للعضو' : 'Telegram Member Account'}
                     </h4>
                     <span className="text-[11px] text-slate-400 font-mono">
-                      OIDC & @CommunityOutcomeBot
+                      Login Widget &amp; @CommunityOutcomeBot
                     </span>
                   </div>
                 </div>
@@ -2750,22 +2819,23 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 )}
               </div>
 
-              {/* Linked Identity or OIDC CTA */}
+              {/* Linked Identity or Login Widget CTA */}
               {currentUser.identities?.telegramId ? (
                 <div className="space-y-3">
                   <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1 text-xs font-mono">
                     <div className="text-white font-semibold">@{currentUser.identities.telegramUsername || 'telegram_user'}</div>
                     <div className="text-[11px] text-slate-500">Telegram ID: {currentUser.identities.telegramId}</div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={`/api/auth/telegram/authorize?redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member&subtab=identity')}`}
-                      target="_top"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/40 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-3 py-1.5 text-xs font-semibold text-[#5dc5f7] transition-all"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      <span>{isRtl ? 'تبديل / إعادة ربط Telegram' : 'Re-link / Switch Telegram'}</span>
-                    </a>
+                  <div className="space-y-2.5">
+                    <TelegramLoginButton
+                      mode="link"
+                      size="medium"
+                      intent="member"
+                      entryTicket={entryTicket}
+                      returnTo="/?tab=member&subtab=identity"
+                      isRtl={isRtl}
+                      onSuccess={() => onRefresh()}
+                    />
 
                     {confirmUnlinkPlatform === 'telegram' ? (
                       <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1 text-xs">
@@ -2802,18 +2872,19 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 <div className="space-y-3">
                   <p className="text-xs text-slate-400 leading-relaxed">
                     {isRtl
-                      ? 'اربط حسابك في تيلغرام لاستعلام مهامك وجواز سفرك واستلام التنبيهات مباشرة عبر البوت.'
-                      : 'Link your Telegram account to query your tasks, check your passport, and receive group alerts.'}
+                      ? 'اربط حسابك في تيليغرام عبر أداة الدخول الرسمية لاستعلام مهامك والتحقق من مجموعاتك واستلام التنبيهات.'
+                      : 'Link your Telegram account via the official Telegram Login Widget to verify group memberships, query tasks, and receive alerts.'}
                   </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={`/api/auth/telegram/authorize?redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member&subtab=identity')}`}
-                      target="_top"
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] px-4 py-2 text-xs font-bold text-white transition-all shadow"
-                    >
-                      <Send className="h-4 w-4" />
-                      <span>{isRtl ? 'ربط تيلغرام عبر OIDC' : 'Connect via Telegram OIDC'}</span>
-                    </a>
+                  <div className="space-y-2">
+                    <TelegramLoginButton
+                      mode="link"
+                      size="medium"
+                      intent="member"
+                      entryTicket={entryTicket}
+                      returnTo="/?tab=member&subtab=identity"
+                      isRtl={isRtl}
+                      onSuccess={() => onRefresh()}
+                    />
                     <a
                       href="https://t.me/CommunityOutcomeBot?start=connect"
                       target="_blank"

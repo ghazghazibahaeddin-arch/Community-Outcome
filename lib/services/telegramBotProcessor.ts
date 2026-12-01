@@ -296,24 +296,24 @@ function buildLinkAccountReply(
   isAr: boolean,
   featureLabel?: string
 ): TelegramReplyPayload {
-  const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
+  const widgetUrl = `${appUrl}/?tab=member&subtab=identity#telegram-connect`;
   return {
     method: 'sendMessage',
     chat_id: chatId,
     text: isAr
       ? `🔒 <b>يلزم ربط حسابك أولاً${featureLabel ? ` (${escapeHtml(featureLabel)})` : ''}</b>\n\n` +
-        `اربط حساب تيليغرام الخاص بك بملف Community OS للوصول لبيانات مجتمعاتك فقط بأمان:\n` +
-        `1. اضغط زر <b>ربط تيليغرام</b> بالأسفل للدخول بنقرة واحدة.\n` +
-        `2. أو انسخ رمز الربط من مساحة العضو وأرسل: <code>/connect OS-XXXX</code>`
+        `سجّل الدخول عبر زر <b>تيليغرام الرسمي</b> في المنصة أو اربط حسابك:\n` +
+        `1. افتح صفحة تسجيل الدخول عبر تيليغرام بالأسفل.\n` +
+        `2. أو انسخ رمز الربط <code>OS-XXXX</code> من مساحة العضو وأرسل: <code>/connect OS-XXXX</code>`
       : `🔒 <b>Account Link Required${featureLabel ? ` (${escapeHtml(featureLabel)})` : ''}</b>\n\n` +
-        `Link your Telegram profile to your Community OS account first so you can access your communities safely:\n` +
-        `1. Tap <b>One-Click Telegram Link</b> below.\n` +
+        `Sign in with the official <b>Telegram Login Widget</b> or link your Telegram profile:\n` +
+        `1. Tap <b>Sign in with Telegram</b> below.\n` +
         `2. Or generate an <code>OS-XXXX</code> code in <b>Member Space &rarr; Connected Accounts</b> and send: <code>/connect OS-XXXX</code>`,
     parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [
-        ...(authUrl.startsWith('https://')
-          ? [[{ text: isAr ? '⚡ ربط تيليغرام بنقرة واحدة' : '⚡ One-Click Telegram Link', url: authUrl }]]
+        ...(widgetUrl.startsWith('https://')
+          ? [[{ text: isAr ? '⚡ تسجيل الدخول عبر تيليغرام' : '⚡ Sign in with Telegram', url: widgetUrl }]]
           : []),
         [{ text: isAr ? 'ℹ️ تعليمات الربط' : 'ℹ️ Connection Instructions', callback_data: 'menu_connect' }]
       ]
@@ -369,7 +369,7 @@ function renderHubView(
       externalChatId: String(chatId),
       communityId: community.id,
       userId: linkedUser?.id,
-      ttlSeconds: 300
+      ttlSeconds: 600
     });
     hubLink = `${appUrl}/api/auth/telegram/entry?ticket=${encodeURIComponent(rawToken)}`;
     entryTicketGenerated = true;
@@ -395,7 +395,7 @@ function renderHubView(
         `• <b>مساهمات بانتظار المراجعة</b>: ${pendingReviews.length}\n` +
         `• <b>الفعاليات القادمة</b>: ${upcomingEvents.length}\n` +
         `• <b>ملفك الشخصي</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ غير مربوط (/connect)'}\n` +
-        (entryTicketGenerated ? `• <b>دخول موثق لمرة واحدة</b>: صالح لمدة 5 دقائق لهذه المجموعة فقط.\n\n` : '\n') +
+        (entryTicketGenerated ? `• <b>دخول موثق لمرة واحدة</b>: صالح لمدة 10 دقائق لهذه المجموعة فقط.\n\n` : '\n') +
         `اختر الإجراء من الأزرار أدناه:`
       : `🌐 <b>${escapeHtml(community.name)} — Community Action Hub</b>\n\n` +
         `• <b>Open Requests</b>: ${openRequests.length}\n` +
@@ -403,7 +403,7 @@ function renderHubView(
         `• <b>Pending Reviews</b>: ${pendingReviews.length}\n` +
         `• <b>Events</b>: ${upcomingEvents.length}\n` +
         `• <b>Your Profile</b>: ${linkedUser ? `✅ ${escapeHtml(linkedUser.name)}` : '⚠️ Not linked (/connect)'}\n` +
-        (entryTicketGenerated ? `• <b>Verified Entry Ticket</b>: Single-use 5m link bound to your Telegram group membership.\n\n` : '\n') +
+        (entryTicketGenerated ? `• <b>Verified Entry Ticket</b>: Single-use 10m link bound to your Telegram group membership.\n\n` : '\n') +
         `Use the interactive controls below:`,
     parse_mode: 'HTML',
     reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount)
@@ -832,7 +832,7 @@ export async function processTelegramUpdate(
     // Navigation & Connect Actions
     if (cbData === 'menu_connect') {
       await answerCallback(token, cb.id, 'Connection guide opened');
-      const authUrl = `${appUrl}/api/auth/telegram/authorize?redirect=true`;
+      const widgetUrl = `${appUrl}/?tab=member&subtab=identity#telegram-connect`;
       logCallback('ok');
       return {
         method: 'sendMessage',
@@ -840,11 +840,11 @@ export async function processTelegramUpdate(
         text: linkedUser
           ? `✅ Your Telegram ID (<code>${escapeHtml(telegramUserId)}</code>) is already linked to <b>${escapeHtml(linkedUser.name)}</b>.`
           : `<b>Link Your Telegram Profile</b>\n\n` +
-            `Option 1: <a href="${escapeHtml(authUrl)}">One-Click Telegram Sign-In / Link</a>\n` +
+            `Option 1: <a href="${escapeHtml(widgetUrl)}">Sign in with Telegram Login Widget</a>\n` +
             `Option 2: Copy code <code>OS-XXXX</code> from Member Space and reply <code>/connect OS-XXXX</code>`,
         parse_mode: 'HTML',
-        reply_markup: authUrl.startsWith('https://') && !linkedUser
-          ? { inline_keyboard: [[{ text: '⚡ One-Click Telegram Link', url: authUrl }]] }
+        reply_markup: widgetUrl.startsWith('https://') && !linkedUser
+          ? { inline_keyboard: [[{ text: '⚡ Sign in with Telegram', url: widgetUrl }]] }
           : undefined
       };
     }
@@ -1928,7 +1928,7 @@ export async function processTelegramUpdate(
         chat_id: chatId,
         text:
           `🤖 <b>Community OS Bot Commands (${escapeHtml(community.name)})</b>\n\n` +
-          `• /hub — Interactive community hub\n` +
+          `• /hub (or /community) — Interactive community hub\n` +
           `• /requests — Browse requests & offer help\n` +
           `• /help_request — Guided help request wizard\n` +
           `• /tasks — Browse tasks, view details & volunteer\n` +
@@ -2076,8 +2076,8 @@ export async function processTelegramUpdate(
     };
   }
 
-  // Allow /hub inside a linked Telegram group even before OIDC sign-in so bot issues a single-use cryptographic entry ticket
-  if (normalizedCmd === '/hub' && isGroupChat && community && telegramUserId) {
+  // Allow /hub or /community inside a linked Telegram group even before Login Widget sign-in so bot issues a single-use cryptographic entry ticket
+  if ((normalizedCmd === '/hub' || normalizedCmd === '/community') && isGroupChat && community && telegramUserId) {
     if (linkedUser) {
       const existingMem = db.memberships.find(
         (m) => m.communityId === community.id && m.userId === linkedUser.id
@@ -2088,7 +2088,7 @@ export async function processTelegramUpdate(
           existingMem.status === 'suspended' ||
           existingMem.status === 'removed')
       ) {
-        logMessage('rejected', '/hub', 'Suspended or removed member blocked from entry ticket');
+        logMessage('rejected', normalizedCmd, 'Suspended or removed member blocked from entry ticket');
         return {
           method: 'sendMessage',
           chat_id: chatId,
@@ -2100,7 +2100,7 @@ export async function processTelegramUpdate(
         // already verified
       }
     }
-    logMessage('ok', '/hub:entry_ticket');
+    logMessage('ok', `${normalizedCmd}:entry_ticket`);
     return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, true, telegramUserId);
   }
 
@@ -2147,8 +2147,8 @@ export async function processTelegramUpdate(
     return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };
   }
 
-  if (normalizedCmd === '/hub') {
-    logMessage('ok', '/hub');
+  if (normalizedCmd === '/hub' || normalizedCmd === '/community') {
+    logMessage('ok', normalizedCmd);
     return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId);
   }
 

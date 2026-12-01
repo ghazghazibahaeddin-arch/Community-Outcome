@@ -53,9 +53,9 @@ export async function GET(req: NextRequest, _context?: any) {
   }
 
   const ticket = inspect.ticket;
-  const authUser = await getAuthenticatedUserFromRequest(req);
+  const authUser = await getAuthenticatedUserFromRequest(req, env);
 
-  // Require authenticated Community OS session with linked Telegram identity first
+  // Require authenticated Community OS session with linked Telegram identity first (via Telegram Login Widget)
   if (!authUser || !authUser.identities?.telegramId) {
     const pendingCookie = signCookiePayload(
       {
@@ -66,9 +66,8 @@ export async function GET(req: NextRequest, _context?: any) {
       },
       env
     );
-    const returnTo = `/api/auth/telegram/entry?ticket=${encodeURIComponent(rawToken)}`;
     const authRedirect = NextResponse.redirect(
-      `${appUrl}/api/auth/telegram/authorize?redirect=true&returnTo=${encodeURIComponent(returnTo)}`
+      `${appUrl}/?tab=member&entryTicket=${encodeURIComponent(rawToken)}&auth_required=telegram`
     );
     authRedirect.cookies.set({
       name: TELEGRAM_PENDING_TICKET_COOKIE_NAME,
@@ -77,7 +76,7 @@ export async function GET(req: NextRequest, _context?: any) {
       secure: isHttpsRequest(req),
       sameSite: 'lax',
       path: '/',
-      maxAge: 360
+      maxAge: 600
     });
     return authRedirect;
   }

@@ -79,11 +79,33 @@ export async function GET(req: NextRequest, _context?: any) {
     const url = new URL(req.url);
     const publicPassportUserId = url.searchParams.get('publicPassportUserId');
     const publicOutcomeId = url.searchParams.get('publicOutcomeId');
+    const validateInviteCodeParam = url.searchParams.get('validateInvite');
     const requestedCommunityId = url.searchParams.get('communityId');
 
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     const db = getDatabase();
+
+    // Scoped Public Invite Pre-Check (?validateInvite=CODE)
+    if (validateInviteCodeParam !== null) {
+      const check = dbOperations.validateInviteCode(validateInviteCodeParam);
+      return NextResponse.json({
+        success: true,
+        inviteValidation: {
+          valid: check.valid,
+          reason: check.valid ? 'valid' : check.reason,
+          error: check.valid ? undefined : check.error,
+          code: check.invite?.code || validateInviteCodeParam.trim().toUpperCase(),
+          communityId: check.community?.id || null,
+          communityName: check.community?.name || null,
+          communityAvatar: check.community?.avatar || null,
+          roleAssigned: check.invite?.roleAssigned || 'member',
+          requireGroupVerification: Boolean(check.invite?.requireGroupVerification),
+          telegramConnected: Boolean(check.community?.telegramConfig?.connected),
+          discordConnected: Boolean(check.community?.discordConfig?.connected)
+        }
+      });
+    }
 
     // Scoped Public Passport View (/p/[userId])
     if (publicPassportUserId) {
@@ -427,7 +449,7 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     const parsedBody = await safeParseJsonBody<Record<string, any>>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
@@ -1701,7 +1723,8 @@ export async function POST(req: NextRequest, _context?: any) {
           createdBy: actorId,
           roleAssigned: payload.roleAssigned || 'member',
           maxUses: Number(payload.maxUses || 25),
-          expiresInDays: payload.expiresInDays ? Number(payload.expiresInDays) : undefined
+          expiresInDays: payload.expiresInDays ? Number(payload.expiresInDays) : undefined,
+          requireGroupVerification: Boolean(payload.requireGroupVerification)
         });
         break;
       }
@@ -1726,31 +1749,117 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'redeem_invite_code': {
         const userId = authUser!.id;
         const normalizedCode = String(payload.code || '').trim().toUpperCase();
-        const inv = (db.inviteCodes || []).find((i) => i.code.toUpperCase() === normalizedCode);
-        if (inv) {
-          if (isUserSuspendedInCommunity(userId, inv.communityId)) {
+        const validation = dbOperations.validateInviteCode(normalizedCode);
+        if (!validation.valid || !validation.invite) {
+          return NextResponse.json(
+            { success: false, error: validation.error || 'Invalid invite code.' },
+            { status: 400 }
+          );
+        }
+
+        const inv = validation.invite;
+        if (isUserSuspendedInCommunity(userId, inv.communityId)) {
+          return NextResponse.json(
+            { success: false, error: 'Your membership in this community is currently suspended or removed.' },
+            { status: 403 }
+          );
+        }
+
+        const alreadyMember = db.memberships?.some(
+          (m) => m.communityId === inv.communityId && m.userId === userId && isMembershipActive(m)
+        );
+        if (!alreadyMember) {
+          const limitCheck = verifyCommunityEntitlement(inv.communityId, 'member_limit');
+          if (!limitCheck.allowed) {
             return NextResponse.json(
-              { success: false, error: 'Your membership in this community is currently suspended or removed.' },
+              {
+                success: false,
+                error: limitCheck.reason,
+                upgradeUrl: limitCheck.upgradeUrl
+              },
               { status: 403 }
             );
           }
-          const alreadyMember = db.memberships?.some(
-            (m) => m.communityId === inv.communityId && m.userId === userId && isMembershipActive(m)
-          );
-          if (!alreadyMember) {
-            const limitCheck = verifyCommunityEntitlement(inv.communityId, 'member_limit');
-            if (!limitCheck.allowed) {
+        }
+
+        let verifiedExternal:
+          | { platform?: 'telegram' | 'discord' | 'web'; externalUserId?: string; externalChatId?: string }
+          | undefined;
+
+        if (inv.requireGroupVerification) {
+          const comm = validation.community;
+          const tgGroupId =
+            comm?.telegramConfig?.connected && comm?.telegramConfig?.groupId
+              ? String(comm.telegramConfig.groupId).trim()
+              : (comm?.connectedTelegramGroups || []).find((g) => g.groupId)?.groupId;
+
+          if (tgGroupId) {
+            const tgUserId = authUser?.identities?.telegramId ? String(authUser.identities.telegramId).trim() : '';
+            if (!tgUserId) {
               return NextResponse.json(
                 {
                   success: false,
-                  error: limitCheck.reason,
-                  upgradeUrl: limitCheck.upgradeUrl
+                  error: 'This invite requires verifying your Telegram group membership. Sign in or link your Telegram account first.'
                 },
-                { status: 403 }
+                { status: 400 }
+              );
+            }
+            const botToken = (env.TELEGRAM_BOT_TOKEN || '').trim();
+            const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+            if (!botToken) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: 'Live Telegram group verification is required for this invite, but TELEGRAM_BOT_TOKEN is not configured.'
+                },
+                { status: 503 }
+              );
+            }
+
+            try {
+              const checkRes = await fetch(
+                `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(tgGroupId)}&user_id=${encodeURIComponent(tgUserId)}`
+              );
+              const checkJson = (await checkRes.json().catch(() => ({}))) as any;
+              if (!checkRes.ok || !checkJson?.ok || !checkJson?.result) {
+                return NextResponse.json(
+                  {
+                    success: false,
+                    error: checkJson?.description || 'Unable to verify your Telegram group membership via the bot.'
+                  },
+                  { status: 403 }
+                );
+              }
+              const memberStatus = String(checkJson.result.status || '');
+              const isActiveInGroup =
+                ['creator', 'administrator', 'member'].includes(memberStatus) ||
+                (memberStatus === 'restricted' && checkJson.result.is_member !== false);
+              if (!isActiveInGroup) {
+                return NextResponse.json(
+                  {
+                    success: false,
+                    error: 'Access denied: you must be an active member of the linked Telegram group to redeem this invite.'
+                  },
+                  { status: 403 }
+                );
+              }
+              verifiedExternal = {
+                platform: 'telegram',
+                externalUserId: tgUserId,
+                externalChatId: tgGroupId
+              };
+            } catch (err: any) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: `Telegram group verification failed: ${err?.message || 'network error'}`
+                },
+                { status: 502 }
               );
             }
           }
         }
+
         if (isSupabaseConfigured(env)) {
           const rpc = await redeemInviteAtomicInSupabase(String(payload.code || ''), env);
           if (rpc && !rpc.redeemed) {
@@ -1760,7 +1869,7 @@ export async function POST(req: NextRequest, _context?: any) {
             );
           }
         }
-        const redeemed = dbOperations.redeemInviteCode(String(payload.code || ''), userId);
+        const redeemed = dbOperations.redeemInviteCode(String(payload.code || ''), userId, verifiedExternal);
         if (!redeemed.success) {
           return NextResponse.json(
             { success: false, error: redeemed.error || 'Failed to redeem invite code' },

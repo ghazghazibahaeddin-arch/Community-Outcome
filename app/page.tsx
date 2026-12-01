@@ -113,6 +113,7 @@ export default function HomePage() {
   const [isCreateCommunityOpen, setIsCreateCommunityOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
+  const [pendingEntryTicket, setPendingEntryTicket] = useState<string>('');
   const [discoveryData, setDiscoveryData] = useState<MemberDiscoveryData | null>(null);
   const [discoveryNotice, setDiscoveryNotice] = useState<{
     status: string;
@@ -234,6 +235,8 @@ export default function HomePage() {
       const communityIdParam = urlParams.get('communityId') || '';
       const discoveryParam = urlParams.get('discovery') as 'auto' | 'select' | 'none' | null;
       const entryStatusParam = urlParams.get('entry_status');
+      const entryTicketParam = urlParams.get('entryTicket') || '';
+      const authRequiredParam = urlParams.get('auth_required') || '';
       const communityNameParam = urlParams.get('community_name');
       const inviteParam = urlParams.get('invite');
       const savedInvite = sessionStorage.getItem('cos_pending_invite');
@@ -261,7 +264,10 @@ export default function HomePage() {
 
       const isDiscordGuildConnected = connectedPlatform === 'discord' && Boolean(guildId);
       const isIdentityLinkedRedirect =
-        subtab === 'identity' || accountUpdated === 'discord_linked' || connected === 'telegram';
+        subtab === 'identity' ||
+        accountUpdated === 'discord_linked' ||
+        connected === 'telegram' ||
+        (Boolean(entryTicketParam) && authRequiredParam === 'telegram');
 
       const moduleTabs = [
         'hub',
@@ -295,7 +301,8 @@ export default function HomePage() {
         isIdentityLinkedRedirect ||
         Boolean(effectiveInvite) ||
         Boolean(discoveryParam) ||
-        Boolean(entryStatusParam)
+        Boolean(entryStatusParam) ||
+        Boolean(entryTicketParam)
       ) {
         explicitTabRef.current = true;
         if (tab === 'owner' || isDiscordGuildConnected) {
@@ -304,7 +311,8 @@ export default function HomePage() {
           tab === 'member' ||
           Boolean(effectiveInvite) ||
           Boolean(discoveryParam) ||
-          Boolean(entryStatusParam)
+          Boolean(entryStatusParam) ||
+          Boolean(entryTicketParam)
         ) {
           explicitWorkspaceIntentRef.current = 'member';
         }
@@ -331,6 +339,9 @@ export default function HomePage() {
         'auth_error',
         'discovery',
         'entry_status',
+        'entryTicket',
+        'auth_required',
+        'auth_method',
         'community_name',
         'error'
       ];
@@ -362,6 +373,10 @@ export default function HomePage() {
         Boolean(effectiveInvite)
       ) {
         const timer = setTimeout(() => {
+          if (entryTicketParam) {
+            setPendingEntryTicket(entryTicketParam);
+          }
+
           if (communityIdParam && discoveryParam !== 'select' && discoveryParam !== 'none') {
             setCurrentCommunityId(communityIdParam);
           } else if (discoveryParam === 'select' || discoveryParam === 'none') {
@@ -375,7 +390,8 @@ export default function HomePage() {
             isIdentityLinkedRedirect ||
             Boolean(effectiveInvite) ||
             Boolean(discoveryParam) ||
-            Boolean(entryStatusParam)
+            Boolean(entryStatusParam) ||
+            Boolean(entryTicketParam)
           ) {
             setWorkspaceMode('member');
           } else if (tab === 'modules' || isModuleTab) {
@@ -411,7 +427,12 @@ export default function HomePage() {
             setMemberSubTab('feed');
           }
 
-          if (entryStatusParam && entryStatusParam !== 'verified') {
+          if (entryTicketParam && authRequiredParam === 'telegram') {
+            setStatusBanner({
+              type: 'info',
+              text: 'Sign in or link your Telegram account via the Telegram Login Widget below to verify your group membership and enter the community.'
+            });
+          } else if (entryStatusParam && entryStatusParam !== 'verified') {
             setDiscoveryNotice({
               status: entryStatusParam,
               provider: provider || 'telegram',
@@ -455,7 +476,7 @@ export default function HomePage() {
                       ? 'Your membership in that community is removed or suspended.'
                       : entryStatusParam === 'mismatch'
                         ? 'Telegram account mismatch for this group entry ticket.'
-                        : 'Group entry verification link expired or already used. Run /hub inside the group again.'
+                        : 'Group entry verification link expired or already used. Run /hub or /community inside the group again.'
             });
           } else if (oauthError) {
             setStatusBanner({ type: 'error', text: oauthError });
@@ -470,9 +491,9 @@ export default function HomePage() {
                 discoveryParam === 'select'
                   ? 'Signed in! Multiple verified communities matched — choose which community to open.'
                   : discoveryParam === 'none'
-                    ? 'Signed in cleanly. No verified communities discovered yet — use /hub in a Telegram group, sync Discord, or redeem an invite code.'
+                    ? 'Signed in cleanly. No verified communities discovered yet — use /hub or /community in a Telegram group, sync Discord, or redeem an invite code.'
                     : provider === 'telegram'
-                      ? 'Signed in cleanly with Telegram OpenID Connect.'
+                      ? 'Signed in cleanly with Telegram.'
                       : 'Signed in cleanly with Discord.'
             });
           }
@@ -589,6 +610,7 @@ export default function HomePage() {
             hasAppliedInitialRoleRef.current = true;
             const firstOwned = accessibleComms.find((c: Community) => c.ownerId === d.authUser.id);
             const wantsOwner = explicitWorkspaceIntentRef.current === 'owner';
+            const routingHint = discoveryJson?.discovery?.routingHint;
 
             if (
               (wantsOwner || (!explicitTabRef.current && d.authUser.platformRole === 'community_owner')) &&
@@ -600,7 +622,10 @@ export default function HomePage() {
               setWorkspaceMode('owner');
             } else if (!explicitTabRef.current && !['platform_admin', 'community_owner', 'admin'].includes(resolvedRole)) {
               setWorkspaceMode('member');
-              if (!foundComm && (accessibleComms.length === 0 || accessibleComms.length > 1)) {
+              if (routingHint === 'select_community' || routingHint === 'no_community') {
+                setCurrentCommunityId('');
+                setMemberSubTab('communities');
+              } else if (!foundComm && (accessibleComms.length === 0 || accessibleComms.length > 1)) {
                 setMemberSubTab('communities');
               }
             }
@@ -936,6 +961,8 @@ export default function HomePage() {
         lang={lang}
         onToggleLang={handleToggleLang}
         returnTo={safeReturnTo || undefined}
+        entryTicket={pendingEntryTicket || undefined}
+        inviteCode={initialInviteCode || undefined}
         externalError={statusBanner?.type === 'error' ? statusBanner.text : null}
         onDismissExternalError={() => setStatusBanner(null)}
         onAuthenticated={(user, defaultWorkspace, isNewSignup) => {
@@ -1151,6 +1178,7 @@ export default function HomePage() {
                 discoveryData={discoveryData}
                 discoveryNotice={discoveryNotice}
                 onDismissDiscoveryNotice={() => setDiscoveryNotice(null)}
+                entryTicket={pendingEntryTicket || undefined}
                 onSelectTab={(tab) => {
                   setWorkspaceMode('modules');
                   setActiveTab(tab);

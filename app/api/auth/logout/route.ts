@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
-import { deleteSessionFromSupabase } from '@/lib/db/supabase';
 import { getRuntimeEnv } from '@/lib/env';
-import { destroySession, clearSessionCookie, SESSION_COOKIE_NAME } from '@/lib/services/auth';
+import { clearSessionCookie, destroySessionAsync, SESSION_COOKIE_NAME } from '@/lib/services/auth';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
@@ -14,8 +13,7 @@ export async function POST(req: NextRequest, _context?: any) {
     const token = cookieToken || headerToken;
 
     if (token) {
-      destroySession(token, env);
-      await deleteSessionFromSupabase(token, env);
+      await destroySessionAsync(token, env);
       await persistDatabaseNow(env);
     }
 

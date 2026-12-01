@@ -18,6 +18,7 @@ import {
   AlertCircle,
   Send
 } from 'lucide-react';
+import { TelegramLoginButton } from './TelegramLoginButton';
 
 interface OnboardingChoiceModalProps {
   isOpen: boolean;
@@ -261,9 +262,9 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
             <span className="text-xs font-semibold text-white">
               {isRtl ? 'ربط حساباتك الشخصية مباشرة (Discord & Telegram)' : 'Link Your Personal Discord & Telegram Accounts'}
             </span>
-            <span className="text-[10px] font-mono text-slate-400">OAuth / OIDC</span>
+            <span className="text-[10px] font-mono text-slate-400">OAuth / Widget</span>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {user?.identities?.discordId ? (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300">
                 <CheckCircle2 className="h-3.5 w-3.5" />
@@ -286,14 +287,12 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                 <span>Telegram: @{user.identities.telegramUsername || 'Connected'}</span>
               </span>
             ) : (
-              <a
-                href="/api/auth/telegram/authorize?redirect=true"
-                target="_top"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-3 py-1.5 text-xs font-semibold text-[#5dc5f7] transition-all"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>{isRtl ? 'ربط Telegram الآن' : 'Link Telegram Account'}</span>
-              </a>
+              <TelegramLoginButton
+                mode="link"
+                size="small"
+                isRtl={isRtl}
+                returnTo="/"
+              />
             )}
           </div>
         </div>

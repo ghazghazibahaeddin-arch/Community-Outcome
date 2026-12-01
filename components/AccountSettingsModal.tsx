@@ -16,6 +16,7 @@ import {
   Trash2,
   AlertTriangle
 } from 'lucide-react';
+import { TelegramLoginButton } from './TelegramLoginButton';
 
 interface AccountSettingsModalProps {
   isOpen: boolean;
@@ -403,14 +404,21 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                 <div className="text-[11px] text-slate-400 font-mono truncate">
                   {user.identities?.telegramUsername ? `@${user.identities.telegramUsername}` : (isRtl ? 'لا يوجد حساب مربوط' : 'No Telegram linked yet')}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <a
-                    href="/api/auth/telegram/authorize?redirect=true"
-                    target="_top"
-                    className="text-[10px] font-semibold text-[#5dc5f7] bg-[#229ED9]/20 hover:bg-[#229ED9]/30 px-2.5 py-1 rounded border border-[#229ED9]/40 transition-colors"
-                  >
-                    {user.identities?.telegramId ? (isRtl ? 'تبديل الحساب' : 'Re-link') : (isRtl ? 'ربط Telegram' : 'Link Telegram')}
-                  </a>
+                <div className="space-y-2 pt-1">
+                  <TelegramLoginButton
+                    mode="link"
+                    size="small"
+                    isRtl={isRtl}
+                    returnTo="/?tab=member&subtab=identity"
+                    onSuccess={() => {
+                      onRefresh();
+                      setSaveStatus({
+                        type: 'success',
+                        text: isRtl ? 'تم ربط حساب Telegram بنجاح.' : 'Telegram identity linked cleanly!'
+                      });
+                    }}
+                    onError={(err) => setSaveStatus({ type: 'error', text: err })}
+                  />
                   {user.identities?.telegramId && (
                     <button
                       type="button"

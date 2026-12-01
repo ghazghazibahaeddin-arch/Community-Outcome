@@ -264,15 +264,15 @@ export const Header: React.FC<HeaderProps> = ({
                     <span className="max-w-[90px] truncate">@{authUser.identities.telegramUsername || 'Telegram'}</span>
                   </button>
                 ) : (
-                  <a
-                    href={`/api/auth/telegram/authorize?redirect=true&intent=${workspaceMode === 'owner' ? 'owner' : 'member'}&returnTo=${encodeURIComponent('/')}`}
-                    target="_top"
+                  <button
+                    type="button"
+                    onClick={onOpenAccountSettings}
                     title={isRtl ? 'إضافة وربط حساب Telegram' : 'Add & Link your Telegram account'}
                     className="flex items-center gap-1 rounded-md border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2 py-0.5 text-[11px] font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
                   >
                     <Send className="h-3 w-3" />
                     <span>{isRtl ? '+ ربط Telegram' : '+ Telegram'}</span>
-                  </a>
+                  </button>
                 )}
 
                 <button

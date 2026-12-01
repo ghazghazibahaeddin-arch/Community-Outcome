@@ -57,11 +57,83 @@ export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient |
   }
 }
 
-export async function deleteSessionFromSupabase(token: string, explicitEnv?: CloudflareEnv): Promise<void> {
+import crypto from 'crypto';
+
+function hashSessionTokenForDb(rawOrHash: string): string {
+  const clean = String(rawOrHash || '').trim();
+  if (/^[a-f0-9]{64}$/i.test(clean)) return clean.toLowerCase();
+  return crypto.createHash('sha256').update(clean).digest('hex');
+}
+
+export async function findSessionByTokenHashInSupabase(
+  tokenHash: string,
+  explicitEnv?: CloudflareEnv
+): Promise<any | null> {
   const client = getSupabaseClient(explicitEnv);
-  if (!client || !token) return;
+  if (!client || !tokenHash) return null;
   try {
-    await client.from('auth_sessions').delete().eq('token', token);
+    const cleanHash = tokenHash.toLowerCase();
+    const { data: byHash, error: err1 } = await client
+      .from('auth_sessions')
+      .select('*')
+      .eq('token_hash', cleanHash)
+      .maybeSingle();
+    if (!err1 && byHash) return byHash;
+
+    // Fallback for legacy rows keyed by token = hash or legacy pre-migration token
+    const { data: byTok } = await client
+      .from('auth_sessions')
+      .select('*')
+      .eq('token', cleanHash)
+      .maybeSingle();
+    return byTok || null;
+  } catch (err: any) {
+    console.warn('[Supabase Session Lookup Warning]:', err?.message || err);
+    return null;
+  }
+}
+
+export async function touchSessionInSupabase(
+  sessionId: string,
+  lastActiveAt: string,
+  expiresAt: string,
+  explicitEnv?: CloudflareEnv
+): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !sessionId) return;
+  try {
+    await client
+      .from('auth_sessions')
+      .update({ last_active_at: lastActiveAt, expires_at: expiresAt })
+      .eq('id', sessionId);
+  } catch {
+    // Non-fatal if column not yet migrated
+  }
+}
+
+export async function deleteSessionFromSupabase(tokenOrHash: string, explicitEnv?: CloudflareEnv): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !tokenOrHash) return;
+  const tokenHash = hashSessionTokenForDb(tokenOrHash);
+  const revokedAt = new Date().toISOString();
+  try {
+    await client
+      .from('auth_sessions')
+      .update({ revoked_at: revokedAt })
+      .eq('token_hash', tokenHash);
+  } catch {
+    // ignore if revoked_at column absent before migration
+  }
+  try {
+    await client.from('auth_sessions').delete().eq('token_hash', tokenHash);
+  } catch {
+    // ignore
+  }
+  try {
+    await client.from('auth_sessions').delete().eq('token', tokenHash);
+    if (tokenOrHash !== tokenHash) {
+      await client.from('auth_sessions').delete().eq('token', tokenOrHash);
+    }
   } catch (err: any) {
     console.warn('[Supabase Session Delete Warning]:', err?.message || err);
   }
@@ -343,24 +415,54 @@ export async function syncDatabaseToSupabase(
       );
     }
 
-    // 1c. Auth Sessions
+    // 1c. Auth Sessions (store ONLY SHA-256 hash, never plaintext session token)
     if (Array.isArray(dbData.sessions)) {
-      count += await safeUpsert(
-        client,
-        'auth_sessions',
-        dbData.sessions
-          .filter((s: any) => s.token && userIds.has(s.userId))
-          .map((s: any) => ({
-            id: s.token,
+      const validSessions = dbData.sessions
+        .filter((s: any) => !s.revokedAt && (s.tokenHash || s.token) && userIds.has(s.userId))
+        .slice(-200);
+      if (validSessions.length > 0) {
+        const sessionRows = validSessions.map((s: any) => {
+          const tHash = s.tokenHash || hashSessionTokenForDb(s.token);
+          return {
+            id: s.id || `sess_${tHash.slice(0, 16)}`,
             user_id: s.userId,
-            token: s.token,
+            token_hash: tHash,
+            token: tHash,
+            provider: s.provider || null,
+            external_user_id: s.externalUserId || null,
             user_agent: s.userAgent || null,
             ip: s.ip || null,
-            expires_at: s.expiresAt || new Date(Date.now() + 7 * 86400000).toISOString(),
+            last_active_at: s.lastActiveAt || s.createdAt || new Date().toISOString(),
+            expires_at: s.expiresAt || new Date(Date.now() + 30 * 86400000).toISOString(),
+            absolute_expires_at: s.absoluteExpiresAt || new Date(Date.now() + 90 * 86400000).toISOString(),
+            revoked_at: s.revokedAt || null,
             created_at: s.createdAt || new Date().toISOString()
-          })),
-        'token'
-      );
+          };
+        });
+        const synced = await safeUpsert(client, 'auth_sessions', sessionRows, 'id');
+        if (synced === 0) {
+          // Graceful fallback if remote PostgreSQL has not run 20261201 migration yet (still never stores plaintext token!)
+          count += await safeUpsert(
+            client,
+            'auth_sessions',
+            validSessions.map((s: any) => {
+              const tHash = s.tokenHash || hashSessionTokenForDb(s.token);
+              return {
+                id: s.id || tHash,
+                user_id: s.userId,
+                token: tHash,
+                user_agent: s.userAgent || null,
+                ip: s.ip || null,
+                expires_at: s.expiresAt || new Date(Date.now() + 30 * 86400000).toISOString(),
+                created_at: s.createdAt || new Date().toISOString()
+              };
+            }),
+            'token'
+          );
+        } else {
+          count += synced;
+        }
+      }
     }
 
     // 2. Communities (including category, rules, welcome_message, branding, settings)
@@ -394,7 +496,7 @@ export async function syncDatabaseToSupabase(
       );
     }
 
-    // 3. Memberships (including lifecycle status, verification method, timestamps, moderation & onboarding fields)
+    // 3. Memberships (including lifecycle status, platform, external IDs, verification method, timestamps & moderation fields)
     if (Array.isArray(dbData.memberships)) {
       count += await safeUpsert(
         client,
@@ -406,6 +508,9 @@ export async function syncDatabaseToSupabase(
             community_id: m.communityId,
             user_id: m.userId,
             role: m.role || 'member',
+            platform: m.platform || null,
+            external_user_id: m.externalUserId || null,
+            external_chat_id: m.externalChatId || null,
             status: m.status || (m.moderationStatus === 'suspended' ? 'suspended' : 'verified'),
             verification_method: m.verificationMethod || 'manual',
             verified_at: m.verifiedAt || m.joinedAt || null,
@@ -1080,6 +1185,7 @@ export async function syncDatabaseToSupabase(
             uses_count: i.usesCount || 0,
             expires_at: i.expiresAt || null,
             is_revoked: Boolean(i.isRevoked),
+            require_group_verification: Boolean(i.requireGroupVerification),
             created_at: i.createdAt || new Date().toISOString()
           }))
       );
@@ -1463,14 +1569,28 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       updatedAt: a.updated_at || a.created_at
     }));
 
-    const sessions = (sessionsRes.data || []).map((s: any) => ({
-      token: s.token,
-      userId: s.user_id,
-      createdAt: s.created_at,
-      expiresAt: s.expires_at,
-      userAgent: s.user_agent || undefined,
-      ip: s.ip || undefined
-    }));
+    const sessions = (sessionsRes.data || [])
+      .filter((s: any) => !s.revoked_at)
+      .map((s: any) => {
+        const tokenHash = s.token_hash || (s.token ? hashSessionTokenForDb(s.token) : '');
+        const createdAt = s.created_at || new Date().toISOString();
+        return {
+          id: s.id || `sess_${tokenHash.slice(0, 16)}`,
+          tokenHash,
+          userId: s.user_id,
+          provider: s.provider || undefined,
+          externalUserId: s.external_user_id || undefined,
+          createdAt,
+          lastActiveAt: s.last_active_at || createdAt,
+          expiresAt: s.expires_at,
+          absoluteExpiresAt:
+            s.absolute_expires_at ||
+            new Date(new Date(createdAt).getTime() + 90 * 86400000).toISOString(),
+          revokedAt: s.revoked_at || undefined,
+          userAgent: s.user_agent || undefined,
+          ip: s.ip || undefined
+        };
+      });
 
     const communities = (commsRes.data || []).map((c: any) => ({
       id: c.id,
@@ -1498,6 +1618,9 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       communityId: m.community_id,
       userId: m.user_id,
       role: m.role || 'member',
+      platform: m.platform || undefined,
+      externalUserId: m.external_user_id || undefined,
+      externalChatId: m.external_chat_id || undefined,
       status: m.status || (m.moderation_status === 'suspended' ? 'suspended' : 'verified'),
       verificationMethod: m.verification_method || 'manual',
       verifiedAt: m.verified_at || m.joined_at || undefined,
@@ -1893,6 +2016,7 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
         usesCount: i.uses_count || 0,
         expiresAt: i.expires_at || undefined,
         isRevoked: Boolean(i.is_revoked),
+        requireGroupVerification: Boolean(i.require_group_verification),
         createdAt: i.created_at
       })),
       moderationActions: moderationRows.map((m: any) => ({

@@ -1695,7 +1695,7 @@ export async function ensureDatabaseHydrated(explicitEnv?: CloudflareEnv, force 
       if (remote) {
         if (remote.users?.length) db.users = mergeById(db.users, remote.users, 'id');
         if (remote.authAccounts?.length) db.authAccounts = mergeById(db.authAccounts || [], remote.authAccounts, 'id');
-        if (remote.sessions?.length) db.sessions = mergeById(db.sessions || [], remote.sessions, 'token');
+        if (remote.sessions?.length) db.sessions = mergeById(db.sessions || [], remote.sessions, 'id');
         if (remote.communities?.length) db.communities = mergeById(db.communities, remote.communities, 'id');
         if (remote.memberships?.length) db.memberships = mergeById(db.memberships, remote.memberships, 'id');
         if (remote.requests?.length) db.requests = mergeById(db.requests, remote.requests, 'id');
@@ -4868,6 +4868,7 @@ export const dbOperations = {
     roleAssigned?: UserRole;
     maxUses?: number;
     expiresInDays?: number;
+    requireGroupVerification?: boolean;
   }) => {
     const db = getDatabase();
     if (!db.inviteCodes) db.inviteCodes = [];
@@ -4885,6 +4886,7 @@ export const dbOperations = {
       maxUses: Math.max(1, Number(input.maxUses || 25)),
       usesCount: 0,
       expiresAt: input.expiresInDays ? new Date(now + input.expiresInDays * 86400000).toISOString() : undefined,
+      requireGroupVerification: Boolean(input.requireGroupVerification),
       isRevoked: false,
       createdAt: new Date(now).toISOString()
     };
@@ -4894,11 +4896,34 @@ export const dbOperations = {
       communityId: input.communityId,
       actorId: input.createdBy,
       action: 'invite_code_created',
-      details: `Generated invite code ${code} (${invite.roleAssigned}, max ${invite.maxUses} uses)`,
+      details: `Generated invite code ${code} (${invite.roleAssigned}, max ${invite.maxUses} uses${invite.requireGroupVerification ? ', group verification required' : ''})`,
       timestamp: invite.createdAt
     });
     saveDatabase(db);
     return invite;
+  },
+
+  validateInviteCode: (code: string) => {
+    const db = getDatabase();
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) {
+      return { valid: false as const, reason: 'missing', error: 'Invite code is required.' };
+    }
+    const invite = (db.inviteCodes || []).find(i => i.code.toUpperCase() === normalized);
+    if (!invite) {
+      return { valid: false as const, reason: 'not_found', error: 'Invite code not found.' };
+    }
+    const community = db.communities.find(c => c.id === invite.communityId) || null;
+    if (invite.isRevoked) {
+      return { valid: false as const, reason: 'revoked', error: 'Invite code has been revoked.', invite, community };
+    }
+    if (invite.expiresAt && invite.expiresAt < new Date().toISOString()) {
+      return { valid: false as const, reason: 'expired', error: 'Invite code has expired.', invite, community };
+    }
+    if (invite.usesCount >= invite.maxUses) {
+      return { valid: false as const, reason: 'exhausted', error: 'Invite code has reached its maximum uses.', invite, community };
+    }
+    return { valid: true as const, invite, community };
   },
 
   revokeInviteCode: (inviteId: string) => {
@@ -4910,7 +4935,15 @@ export const dbOperations = {
     return invite;
   },
 
-  redeemInviteCode: (code: string, userId: string) => {
+  redeemInviteCode: (
+    code: string,
+    userId: string,
+    verifiedExternal?: {
+      platform?: 'telegram' | 'discord' | 'web';
+      externalUserId?: string;
+      externalChatId?: string;
+    }
+  ) => {
     const db = getDatabase();
     const normalized = code.trim().toUpperCase();
     const invite = (db.inviteCodes || []).find(i => i.code.toUpperCase() === normalized);
@@ -4933,6 +4966,9 @@ export const dbOperations = {
         role: invite.roleAssigned || 'member',
         status: 'verified',
         verificationMethod: 'invite_code',
+        platform: verifiedExternal?.platform || 'web',
+        externalUserId: verifiedExternal?.externalUserId,
+        externalChatId: verifiedExternal?.externalChatId,
         verifiedAt: nowIso,
         lastVerifiedAt: nowIso,
         joinedAt: nowIso,
@@ -4946,6 +4982,9 @@ export const dbOperations = {
       }
       mem.status = 'verified';
       mem.verificationMethod = 'invite_code';
+      if (verifiedExternal?.platform) mem.platform = verifiedExternal.platform;
+      if (verifiedExternal?.externalUserId) mem.externalUserId = verifiedExternal.externalUserId;
+      if (verifiedExternal?.externalChatId) mem.externalChatId = verifiedExternal.externalChatId;
       mem.verifiedAt = mem.verifiedAt || nowIso;
       mem.lastVerifiedAt = nowIso;
       mem.revokedAt = undefined;
@@ -6266,6 +6305,9 @@ export const dbOperations = {
         role: 'member',
         status: input.status,
         verificationMethod: input.verificationMethod,
+        platform: input.platform,
+        externalUserId: cleanExtUid,
+        externalChatId: cleanChatId,
         verifiedAt: input.status === 'verified' ? nowIso : undefined,
         lastVerifiedAt: nowIso,
         revokedAt: ['left', 'removed', 'suspended', 'verification_expired'].includes(input.status) ? nowIso : undefined,
@@ -6278,6 +6320,9 @@ export const dbOperations = {
     } else {
       mem.status = input.status;
       mem.verificationMethod = input.verificationMethod;
+      mem.platform = input.platform;
+      mem.externalUserId = cleanExtUid;
+      mem.externalChatId = cleanChatId;
       mem.lastVerifiedAt = nowIso;
       if (input.status === 'verified') {
         mem.verifiedAt = mem.verifiedAt || nowIso;

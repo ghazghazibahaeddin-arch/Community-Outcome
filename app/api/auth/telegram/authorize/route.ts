@@ -1,57 +1,55 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  buildTelegramOidcAuthorization,
-  TELEGRAM_OIDC_COOKIE_NAME
-} from '@/lib/services/telegramOidc';
-import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
-
-import { isHttpsRequest } from '@/lib/services/auth';
+import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
+import { getRuntimeEnv } from '@/lib/env';
 import { sanitizeReturnTo } from '@/lib/services/validation';
 
 /**
- * Initiates the official Telegram OpenID Connect (OIDC) flow with PKCE S256.
- * Generates code_verifier, code_challenge (S256), state, and nonce.
- * Stores session parameters in an HttpOnly cookie.
+ * Telegram OIDC authorization has been removed in favor of the official Telegram Login Widget (HMAC-SHA256).
+ * Redirect interactive browser traffic back to the platform Login Widget and reject programmatic OIDC calls cleanly.
  */
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
-  try {
-    const url = new URL(req.url);
-    const intentParam = url.searchParams.get('intent');
-    const intent: 'owner' | 'member' = intentParam === 'owner' ? 'owner' : 'member';
-    const rawReturnTo = url.searchParams.get('returnTo');
-    const returnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '') : '';
-    const { authUrl, sessionState } = buildTelegramOidcAuthorization(env, intent, returnTo || undefined);
-    const shouldRedirect = url.searchParams.get('redirect') !== 'false';
+  const appUrl = getVerifiedAppUrl(env);
+  const url = new URL(req.url);
+  const returnTo = sanitizeReturnTo(url.searchParams.get('returnTo'), '');
 
-    const response = shouldRedirect
-      ? NextResponse.redirect(authUrl)
-      : NextResponse.json({
-          success: true,
-          authUrl,
-          intent,
-          clientId: sessionState.clientId,
-          redirectUri: sessionState.redirectUri
-        });
-
-    // Store state in HttpOnly cookie for callback validation (protocol-aware Secure flag)
-    response.cookies.set({
-      name: TELEGRAM_OIDC_COOKIE_NAME,
-      value: JSON.stringify(sessionState),
-      httpOnly: true,
-      secure: isHttpsRequest(req),
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 600 // 10 minutes expiry
-    });
-
-    return response;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+  if (url.searchParams.get('redirect') === 'false') {
+    return NextResponse.json(
+      {
+        success: false,
+        deprecated: true,
+        protocol: 'Telegram Login Widget (HMAC-SHA256)',
+        error: 'Telegram OIDC authorization is disabled. Use the Telegram Login Widget endpoint (/api/auth/telegram/login).',
+        loginEndpoint: `${appUrl}/api/auth/telegram/login`
+      },
+      { status: 410 }
+    );
   }
+
+  const target = new URL(`${appUrl}/`);
+  target.searchParams.set('tab', 'member');
+  target.searchParams.set('auth_method', 'telegram_widget');
+  if (returnTo) {
+    const ticketMatch = returnTo.match(/[?&]ticket=([^&]+)/);
+    if (ticketMatch?.[1]) {
+      target.searchParams.set('entryTicket', decodeURIComponent(ticketMatch[1]));
+      target.searchParams.set('auth_required', 'telegram');
+    }
+  }
+  return NextResponse.redirect(target.toString());
 }
 
-export async function POST(req: NextRequest) {
-  return GET(req);
+export async function POST(req: NextRequest, _context?: any) {
+  const env = getRuntimeEnv(_context?.env || _context);
+  const appUrl = getVerifiedAppUrl(env);
+  return NextResponse.json(
+    {
+      success: false,
+      deprecated: true,
+      protocol: 'Telegram Login Widget (HMAC-SHA256)',
+      error: 'Telegram OIDC authorization is disabled. POST Telegram Login Widget payload to /api/auth/telegram/login.',
+      loginEndpoint: `${appUrl}/api/auth/telegram/login`
+    },
+    { status: 410 }
+  );
 }

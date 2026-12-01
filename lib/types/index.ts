@@ -46,10 +46,18 @@ export interface AuthAccount {
 }
 
 export interface AuthSession {
-  token: string;
+  id: string;
+  tokenHash: string;
+  /** @deprecated Transitional field only for legacy unhashed local rows; never store plaintext tokens in Supabase. */
+  token?: string;
   userId: string;
+  provider?: 'telegram' | 'discord' | 'email';
+  externalUserId?: string;
   createdAt: string;
+  lastActiveAt: string;
   expiresAt: string;
+  absoluteExpiresAt: string;
+  revokedAt?: string;
   userAgent?: string;
   ip?: string;
 }
@@ -214,6 +222,9 @@ export interface CommunityMembership {
   userId: string;
   communityId: string;
   role: UserRole;
+  platform?: 'discord' | 'telegram' | 'web';
+  externalUserId?: string;
+  externalChatId?: string;
   status?: MembershipStatus;
   verificationMethod?: VerificationMethod;
   verifiedAt?: string;
@@ -857,6 +868,7 @@ export interface CommunityInviteCode {
   usesCount: number;
   expiresAt?: string;
   isRevoked: boolean;
+  requireGroupVerification?: boolean;
   createdAt: string;
 }
 

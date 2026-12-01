@@ -19,6 +19,7 @@ import {
   Check,
   Unlink
 } from 'lucide-react';
+import { TelegramLoginButton } from './TelegramLoginButton';
 
 interface PassportPortfolioSectionProps {
   currentUser: User;
@@ -776,10 +777,10 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
             </div>
           </div>
 
-          {/* Verified Platform Identity Connections (OAuth/OIDC + Bot Challenge Code) */}
+          {/* Verified Platform Identity Connections (OAuth / Login Widget + Bot Challenge Code) */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
             <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-              {isRtl ? 'ربط هويات المنصات الموثق (OAuth / OIDC ورمز البوت)' : 'Verified Platform Identity Connections'}
+              {isRtl ? 'ربط هويات المنصات الموثق (OAuth و Telegram Widget ورمز البوت)' : 'Verified Platform Identity Connections'}
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Discord */}
@@ -857,39 +858,36 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href={`/api/auth/telegram/authorize?redirect=true&returnTo=${encodeURIComponent('/?tab=passport')}`}
-                    target="_top"
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#229ED9] hover:bg-[#1e8ec3] px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>
-                      {currentUser.identities?.telegramId
-                        ? isRtl ? 'تبديل حساب Telegram' : 'Re-link Telegram OIDC'
-                        : isRtl ? 'ربط عبر Telegram OIDC' : 'Connect Telegram OIDC'}
-                    </span>
-                  </a>
-                  <button
-                    type="button"
-                    disabled={generatingPlatform === 'telegram'}
-                    onClick={() => handleGeneratePlatformChallenge('telegram')}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/10 px-3 py-1.5 text-xs font-semibold text-[#5dc5f7] hover:bg-[#229ED9]/20"
-                  >
-                    <Key className="h-3.5 w-3.5" />
-                    <span>{isRtl ? 'توليد كود البوت' : 'Bot /connect Code'}</span>
-                  </button>
-                  {currentUser.identities?.telegramId && (
+                <div className="space-y-2.5">
+                  <TelegramLoginButton
+                    mode="link"
+                    size="small"
+                    isRtl={isRtl}
+                    returnTo="/?tab=passport"
+                    onSuccess={() => onRefresh()}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={unlinkingPlatform === 'telegram'}
-                      onClick={() => handleUnlinkPlatform('telegram')}
-                      className="inline-flex items-center gap-1 rounded-md border border-rose-800/40 bg-rose-950/30 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-950/60"
+                      disabled={generatingPlatform === 'telegram'}
+                      onClick={() => handleGeneratePlatformChallenge('telegram')}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/10 px-3 py-1.5 text-xs font-semibold text-[#5dc5f7] hover:bg-[#229ED9]/20"
                     >
-                      <Unlink className="h-3 w-3" />
-                      <span>{isRtl ? 'فك الربط' : 'Unlink'}</span>
+                      <Key className="h-3.5 w-3.5" />
+                      <span>{isRtl ? 'توليد كود البوت' : 'Bot /connect Code'}</span>
                     </button>
-                  )}
+                    {currentUser.identities?.telegramId && (
+                      <button
+                        type="button"
+                        disabled={unlinkingPlatform === 'telegram'}
+                        onClick={() => handleUnlinkPlatform('telegram')}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-800/40 bg-rose-950/30 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-950/60"
+                      >
+                        <Unlink className="h-3 w-3" />
+                        <span>{isRtl ? 'فك الربط' : 'Unlink'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {telegramChallengeCode && (
                   <div className="rounded-lg border border-[#229ED9]/40 bg-slate-950 p-2.5 flex items-center justify-between gap-2 text-xs font-mono">

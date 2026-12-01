@@ -400,14 +400,13 @@ export default function ActionLinkPage() {
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={`/api/auth/telegram/authorize?redirect=true&returnTo=${encodeURIComponent(returnToUrl)}`}
-                  target="_top"
+                <Link
+                  href={`/?tab=member&auth_method=telegram_widget&returnTo=${encodeURIComponent(returnToUrl)}`}
                   className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
                 >
                   <Link2 className="h-3.5 w-3.5" />
                   <span>{isRtl ? 'دخول تيلغرام' : 'Telegram'}</span>
-                </a>
+                </Link>
                 <a
                   href={`/api/discord/connect?mode=user&redirect=true&returnTo=${encodeURIComponent(returnToUrl)}`}
                   target="_top"

@@ -40,16 +40,20 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const userAgent = req.headers.get('user-agent') || undefined;
-    const session = createSession(authResult.user.id, userAgent, clientIp);
+    const session = createSession(authResult.user.id, userAgent, clientIp, {
+      provider: 'email',
+      externalUserId: authResult.user.email,
+      env
+    });
     await persistDatabaseNow(env);
 
     const res = NextResponse.json({
       success: true,
       user: authResult.user,
-      sessionToken: session.token
+      sessionToken: session.rawToken
     });
 
-    setSessionCookie(res, session.token, { req });
+    setSessionCookie(res, session.rawToken, { req, expiresAt: session.expiresAt });
 
     return res;
   } catch (err: unknown) {
