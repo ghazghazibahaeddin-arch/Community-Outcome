@@ -4371,6 +4371,12 @@ export const dbOperations = {
   },
 
   verifyTelegramGroupConnection: (code: string, chatId: string, groupTitle: string, senderId: string, senderUsername: string) => {
+    if (!code || typeof code !== 'string' || !code.trim()) {
+      return { success: false, message: 'Telegram connection challenge code is required' };
+    }
+    if (!chatId || !String(chatId).trim()) {
+      return { success: false, message: 'Telegram chatId is required' };
+    }
     const db = getDatabase();
     if (!db.groupConnectionChallenges) return { success: false, message: 'No active connection challenges' };
     const now = new Date().toISOString();

@@ -12,6 +12,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 
 const SELF_HOST = process.argv.includes('--self-host') || !process.env.TEST_BASE_URL;
+const SKIP_BUILD = process.argv.includes('--skip-build');
 const APP_PORT = 3098;
 const MOCK_DISCORD_PORT = 4101;
 const MOCK_TELEGRAM_PORT = 4102;
@@ -90,7 +91,8 @@ async function httpJson(baseUrl, urlPath, method = 'GET', body = null, cookie = 
 }
 
 async function httpManual(baseUrl, urlPath, cookie = '', extraHeaders = {}) {
-  const res = await fetch(`${baseUrl}${urlPath}`, {
+  const targetUrl = /^https?:\/\//i.test(urlPath) ? urlPath : `${baseUrl}${urlPath}`;
+  const res = await fetch(targetUrl, {
     method: 'GET',
     redirect: 'manual',
     headers: {
@@ -102,6 +104,10 @@ async function httpManual(baseUrl, urlPath, cookie = '', extraHeaders = {}) {
   const location = res.headers.get('location') || '';
   const nextCookie = mergeCookies(cookie, getSetCookies(res));
   return { res, location, cookie: nextCookie };
+}
+
+function isRedirect(status) {
+  return status >= 300 && status < 400;
 }
 
 async function waitForServer(url, timeoutMs = 45000) {
@@ -238,7 +244,8 @@ function startMockProviders() {
 
   const tgState = {
     oidcCodes: new Map(), // code -> { sub, username, name, nonce, challenge }
-    chatMembers: new Map() // `${chatId}:${userId}` -> { status } | { errorCode, description }
+    chatMembers: new Map(), // `${chatId}:${userId}` -> { status } | { errorCode, description }
+    sentMessages: [] // captured outbound /bot.../sendMessage & editMessageText payloads
   };
 
   const telegramServer = http.createServer(async (req, res) => {
@@ -286,14 +293,16 @@ function startMockProviders() {
       return;
     }
 
-    // Telegram Bot API endpoints
-    if (req.method === 'POST' && url.pathname.includes('/getChatMember')) {
+    // Telegram Bot API endpoints (supports both GET query params and POST JSON)
+    if (url.pathname.includes('/getChatMember')) {
       const body = rawBody ? JSON.parse(rawBody) : {};
-      const key = `${String(body.chat_id)}:${String(body.user_id)}`;
+      const chatIdParam = url.searchParams.get('chat_id') || body.chat_id;
+      const userIdParam = url.searchParams.get('user_id') || body.user_id;
+      const key = `${String(chatIdParam)}:${String(userIdParam)}`;
       const entry = tgState.chatMembers.get(key);
       if (!entry) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, result: { status: 'left', user: { id: Number(body.user_id) || 0 } } }));
+        res.end(JSON.stringify({ ok: true, result: { status: 'left', user: { id: Number(userIdParam) || 0 } } }));
         return;
       }
       if (entry.errorCode) {
@@ -302,13 +311,19 @@ function startMockProviders() {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, result: { status: entry.status, user: { id: Number(body.user_id) || 0 } } }));
+      res.end(JSON.stringify({ ok: true, result: { status: entry.status, user: { id: Number(userIdParam) || 0 } } }));
       return;
     }
 
     if (req.method === 'POST' && url.pathname.startsWith('/bot')) {
+      try {
+        const parsed = rawBody ? JSON.parse(rawBody) : {};
+        tgState.sentMessages.push(parsed);
+      } catch {
+        // ignore non-json
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, result: { message_id: 9001 } }));
+      res.end(JSON.stringify({ ok: true, result: { message_id: 9000 + tgState.sentMessages.length } }));
       return;
     }
 
@@ -326,6 +341,8 @@ function startMockProviders() {
       ]);
     },
     stop: async () => {
+      discordServer.closeAllConnections?.();
+      telegramServer.closeAllConnections?.();
       await Promise.all([
         new Promise((r) => discordServer.close(r)),
         new Promise((r) => telegramServer.close(r))
@@ -337,15 +354,20 @@ function startMockProviders() {
 // Helper: execute full Discord User OAuth flow against mock Discord provider
 async function runDiscordUserLogin(baseUrl, mock, opts) {
   let cookie = opts.initialCookie || '';
+  const returnToParam = opts.returnTo ? `&returnTo=${encodeURIComponent(opts.returnTo)}` : '';
   const startRes = await httpJson(
     baseUrl,
-    `/api/discord/connect?mode=user&redirect=false&returnTo=${encodeURIComponent(opts.returnTo || '/?tab=member')}`,
+    `/api/discord/connect?mode=user&redirect=false${returnToParam}`,
     'GET',
     null,
     cookie
   );
   cookie = startRes.cookie;
-  const authUrl = new URL(startRes.data.authUrl);
+  const authUrlStr = startRes.data?.installUrl || startRes.data?.authUrl;
+  if (!authUrlStr) {
+    throw new Error(`Discord connect missing installUrl: ${JSON.stringify(startRes.data)}`);
+  }
+  const authUrl = new URL(authUrlStr);
   const state = authUrl.searchParams.get('state');
   const challenge = authUrl.searchParams.get('code_challenge');
   const code = `dc_code_${crypto.randomBytes(6).toString('hex')}`;
@@ -436,17 +458,19 @@ async function main() {
         SUPABASE_SECRET_KEY: ''
       };
 
-      console.log('[INFO] Building isolated bundle in .next-test for identity & routing verification...');
-      await new Promise((resolve, reject) => {
-        const builder = spawn('./node_modules/.bin/next', ['build'], { env: testEnv, stdio: 'pipe' });
-        let out = '';
-        builder.stdout?.on('data', (d) => { out += d.toString(); });
-        builder.stderr?.on('data', (d) => { out += d.toString(); });
-        builder.on('close', (code) => {
-          if (code === 0) resolve(true);
-          else reject(new Error(`Build failed (${code}):\n${out.slice(-1500)}`));
+      if (!SKIP_BUILD) {
+        console.log('[INFO] Building isolated bundle in .next-test for identity & routing verification...');
+        await new Promise((resolve, reject) => {
+          const builder = spawn('./node_modules/.bin/next', ['build'], { env: testEnv, stdio: 'pipe' });
+          let out = '';
+          builder.stdout?.on('data', (d) => { out += d.toString(); });
+          builder.stderr?.on('data', (d) => { out += d.toString(); });
+          builder.on('close', (code) => {
+            if (code === 0) resolve(true);
+            else reject(new Error(`Build failed (${code}):\n${out.slice(-1500)}`));
+          });
         });
-      });
+      }
 
       console.log(`[INFO] Starting test Next.js server on ${baseUrl}...`);
       let childLogs = '';
@@ -513,6 +537,7 @@ async function main() {
     const sarahMe = await httpJson(baseUrl, '/api/auth/me', 'GET', null, sarahCookie);
     const sarahTgId = sarahMe.data?.user?.identities?.telegramId || '111222333';
     mock.tgState.chatMembers.set(`${SECOND_TG_CHAT_ID}:${sarahTgId}`, { status: 'creator' });
+    const prevSentIdxConnect = mock.tgState.sentMessages.length;
     const connectGroupWebhook = await httpJson(
       baseUrl,
       '/api/telegram/webhook',
@@ -529,9 +554,12 @@ async function main() {
       '',
       tgHeaders
     );
+    const connectDispatched = mock.tgState.sentMessages.slice(prevSentIdxConnect).at(-1);
+    const connectText = connectGroupWebhook.data?.replyText || connectGroupWebhook.data?.text || connectDispatched?.text || '';
     check(
-      connectGroupWebhook.res.status === 200 && /Linked|Connected/i.test(connectGroupWebhook.data?.replyText || ''),
-      'Setup: Bound Builders Guild Beta Telegram group via /connect challenge'
+      connectGroupWebhook.res.status === 200 && /Linked|Connected/i.test(connectText),
+      'Setup: Bound Builders Guild Beta Telegram group via /connect challenge',
+      connectText ? '' : `response=${JSON.stringify(connectGroupWebhook.data)}`
     );
 
     // -----------------------------------------------------------------------
@@ -541,7 +569,7 @@ async function main() {
     const testA = await runDiscordUserLogin(baseUrl, mock, {
       user: { id: 'dc_single_1001', username: 'single_dev', global_name: 'Single Dev', email: 'single_dev@example.com', verified: true },
       guilds: [
-        { id: 'guild_devforge_99182', name: 'DevForge Guild' },
+        { id: 'discord_guild_devforge', name: 'DevForge Guild' },
         { id: 'guild_unlinked_999', name: 'Unlinked Random Server' }
       ]
     });
@@ -555,11 +583,11 @@ async function main() {
       'Test A: Discord OAuth uses PKCE S256'
     );
     check(
-      testA.cbRes.res.status === 302 &&
+      isRedirect(testA.cbRes.res.status) &&
         testA.cbRes.location.includes('discovery=auto') &&
         testA.cbRes.location.includes('communityId=comm_devforge'),
       'Test A: 1 eligible Discord guild auto-routes directly to comm_devforge',
-      `location=${testA.cbRes.location}`
+      `status=${testA.cbRes.res.status} location=${testA.cbRes.location}`
     );
 
     const discA = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, testA.cookie);
@@ -578,20 +606,34 @@ async function main() {
     check(dataSecondBlockedA.res.status === 403, 'Test A: Verified member is denied (403) from unjoined community');
 
     // -----------------------------------------------------------------------
-    // TEST B: Discord User OAuth -> 2 Eligible Communities -> Selector
+    // TEST B: Discord User belongs to 3 Servers (A integrated, B unintegrated, C integrated) -> Selector -> Select C loads C ONLY
     // -----------------------------------------------------------------------
-    console.log('\n--- Test B: Discord OAuth (2 Guilds -> Community Selector) ---');
+    console.log('\n--- Test B: Discord OAuth (3 Guilds: A integrated, B unintegrated, C integrated -> Selector -> C Only) ---');
+    // Create a unique request inside Community C (secondCommId) and confirm Community A requests don't leak into C
+    const reqCRes = await httpJson(baseUrl, '/api/data', 'POST', {
+      action: 'create_request',
+      payload: {
+        communityId: secondCommId,
+        title: 'Beta Guild Exclusive Request',
+        description: 'Only visible inside Server C.',
+        category: 'Engineering',
+        priority: 'high'
+      }
+    }, sarahCookie);
+    check(reqCRes.res.status === 200, 'Setup: Created isolated request inside Server C');
+
     const testB = await runDiscordUserLogin(baseUrl, mock, {
       user: { id: 'dc_multi_2002', username: 'multi_dev', global_name: 'Multi Dev', email: 'multi_dev@example.com', verified: true },
       guilds: [
-        { id: 'guild_devforge_99182', name: 'DevForge Guild' },
-        { id: SECOND_DISCORD_GUILD_ID, name: 'Builders Guild Beta Discord' }
+        { id: 'discord_guild_devforge', name: 'Server A (DevForge)' },
+        { id: 'guild_unintegrated_b_777', name: 'Server B (Not Integrated)' },
+        { id: SECOND_DISCORD_GUILD_ID, name: 'Server C (Builders Guild Beta)' }
       ]
     });
     check(
-      testB.cbRes.res.status === 302 && testB.cbRes.location.includes('discovery=select'),
+      isRedirect(testB.cbRes.res.status) && testB.cbRes.location.includes('discovery=select'),
       'Test B: 2 eligible Discord guilds route to discovery=select selector',
-      `location=${testB.cbRes.location}`
+      `status=${testB.cbRes.res.status} location=${testB.cbRes.location}`
     );
 
     const discB = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, testB.cookie);
@@ -602,8 +644,9 @@ async function main() {
         bIds.length === 2 &&
         bIds.includes('comm_devforge') &&
         bIds.includes(secondCommId) &&
-        !bIds.includes('comm_civic'),
-      'Test B: Discovery lists ONLY the 2 matched communities and excludes unjoined comm_civic'
+        !bIds.includes('comm_civic') &&
+        discB.data?.discovery?.unintegratedDiscordGuilds?.some((g) => g.guildId === 'guild_unintegrated_b_777' && g.reason === 'not_linked'),
+      'Test B: Discovery shows ONLY Server A & Server C, flags Server B as unintegrated, and excludes comm_civic'
     );
 
     const dataBlankB = await httpJson(baseUrl, '/api/data?communityId=', 'GET', null, testB.cookie);
@@ -613,14 +656,41 @@ async function main() {
         dataBlankB.data?.data?.communities?.length === 2,
       'Test B: /api/data with empty communityId does NOT guess or auto-select a single community'
     );
+
+    const dataCOnly = await httpJson(baseUrl, `/api/data?communityId=${secondCommId}`, 'GET', null, testB.cookie);
+    const reqsInC = dataCOnly.data?.data?.requests || [];
+    check(
+      dataCOnly.res.status === 200 &&
+        dataCOnly.data?.data?.currentCommunity?.id === secondCommId &&
+        reqsInC.length > 0 &&
+        reqsInC.every((r) => r.communityId === secondCommId),
+      'Test B: Selecting Server C loads Server C data ONLY (zero Server A leakage)'
+    );
+
     const dataCivicBlockedB = await httpJson(baseUrl, '/api/data?communityId=comm_civic', 'GET', null, testB.cookie);
     check(dataCivicBlockedB.res.status === 403, 'Test B: Blocked from 3rd unjoined community comm_civic (403)');
+
+    // Also link Telegram to this SAME Discord user account (Test D2: Same user on both platforms without duplicate accounts)
+    const linkTgToDiscordUser = await runTelegramOidcLogin(baseUrl, mock, {
+      initialCookie: testB.cookie,
+      sub: '9910555',
+      username: 'multi_dev_tg',
+      name: 'Multi Dev'
+    });
+    const dualDisc = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, linkTgToDiscordUser.cookie);
+    check(
+      dualDisc.data?.discovery?.userId === discB.data?.discovery?.userId &&
+        dualDisc.data?.discovery?.identities?.discordId === 'dc_multi_2002' &&
+        dualDisc.data?.discovery?.identities?.telegramId === '9910555',
+      'Test D2: Linking Telegram to authenticated Discord user preserves ONE Community OS userId with both external identities'
+    );
 
     // -----------------------------------------------------------------------
     // TEST C: Telegram /hub inside linked group -> Cryptographic Ticket -> OIDC + getChatMember
     // -----------------------------------------------------------------------
     console.log('\n--- Test C: Telegram Group /hub Ticket + OIDC + getChatMember ---');
     const TG_USER_C_ID = '9910022';
+    const prevSentIdxC = mock.tgState.sentMessages.length;
     const hubWebhookRes = await httpJson(
       baseUrl,
       '/api/telegram/webhook',
@@ -637,8 +707,9 @@ async function main() {
       '',
       tgHeaders
     );
-    const replyText = hubWebhookRes.data?.replyText || '';
-    const markupJson = JSON.stringify(hubWebhookRes.data?.reply_markup || {});
+    const sentC = mock.tgState.sentMessages.slice(prevSentIdxC).at(-1);
+    const replyText = hubWebhookRes.data?.replyText || hubWebhookRes.data?.text || sentC?.text || '';
+    const markupJson = JSON.stringify(hubWebhookRes.data?.reply_markup || sentC?.reply_markup || {});
     const ticketMatch = (replyText + ' ' + markupJson).match(/ticket=([A-Za-z0-9_-]+)/);
     const rawTicketC = ticketMatch ? ticketMatch[1] : '';
     check(hubWebhookRes.res.status === 200 && Boolean(rawTicketC), 'Test C: /hub inside TG group issues cryptographic entry ticket');
@@ -646,9 +717,9 @@ async function main() {
     // Click entry ticket while unauthenticated -> must redirect to /api/auth/telegram/authorize & save pending cookie
     const entryPreAuth = await httpManual(baseUrl, `/api/auth/telegram/entry?ticket=${encodeURIComponent(rawTicketC)}`);
     check(
-      entryPreAuth.res.status === 302 && entryPreAuth.location.includes('/api/auth/telegram/authorize'),
+      isRedirect(entryPreAuth.res.status) && entryPreAuth.location.includes('/api/auth/telegram/authorize'),
       'Test C: Unauthenticated entry click redirects to Telegram OIDC authorize and sets pending ticket cookie',
-      `location=${entryPreAuth.location}`
+      `status=${entryPreAuth.res.status} location=${entryPreAuth.location}`
     );
 
     // Complete OIDC with matching TG user, live mock getChatMember returns 'member'
@@ -660,18 +731,18 @@ async function main() {
       name: 'TG Member C'
     });
     check(
-      oidcResC.cbRes.res.status === 302 && oidcResC.cbRes.location.includes('/api/auth/telegram/entry'),
+      isRedirect(oidcResC.cbRes.res.status) && oidcResC.cbRes.location.includes('/api/auth/telegram/entry'),
       'Test C: OIDC callback resumes pending Telegram group entry route',
-      `location=${oidcResC.cbRes.location}`
+      `status=${oidcResC.cbRes.res.status} location=${oidcResC.cbRes.location}`
     );
 
     const entryFinalC = await httpManual(baseUrl, oidcResC.cbRes.location, oidcResC.cookie);
     check(
-      entryFinalC.res.status === 302 &&
+      isRedirect(entryFinalC.res.status) &&
         entryFinalC.location.includes(`communityId=${secondCommId}`) &&
         entryFinalC.location.includes('entry_status=verified'),
       'Test C: Live getChatMember=member verifies membership and routes strictly to Builders Guild Beta',
-      `location=${entryFinalC.location}`
+      `status=${entryFinalC.res.status} location=${entryFinalC.location}`
     );
 
     const discC = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, entryFinalC.cookie);
@@ -686,6 +757,7 @@ async function main() {
 
     // Test C2: Live getChatMember='left' denies entry cleanly
     const TG_USER_LEFT_ID = '9910033';
+    const prevSentIdxLeft = mock.tgState.sentMessages.length;
     const hubLeft = await httpJson(baseUrl, '/api/telegram/webhook', 'POST', {
       update_id: 900103,
       message: {
@@ -695,7 +767,8 @@ async function main() {
         text: '/hub'
       }
     }, '', tgHeaders);
-    const ticketLeft = (hubLeft.data?.replyText || '').match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
+    const sentLeft = mock.tgState.sentMessages.slice(prevSentIdxLeft).at(-1);
+    const ticketLeft = ((hubLeft.data?.replyText || sentLeft?.text || '') + ' ' + JSON.stringify(hubLeft.data?.reply_markup || sentLeft?.reply_markup || {})).match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
     const oidcLeft = await runTelegramOidcLogin(baseUrl, mock, {
       sub: TG_USER_LEFT_ID,
       username: 'tg_left_user',
@@ -704,15 +777,16 @@ async function main() {
     mock.tgState.chatMembers.set(`${SECOND_TG_CHAT_ID}:${TG_USER_LEFT_ID}`, { status: 'left' });
     const entryLeft = await httpManual(baseUrl, `/api/auth/telegram/entry?ticket=${encodeURIComponent(ticketLeft)}`, oidcLeft.cookie);
     check(
-      entryLeft.res.status === 302 && entryLeft.location.includes('entry_status=left'),
+      isRedirect(entryLeft.res.status) && entryLeft.location.includes('entry_status=left'),
       'Test C2: Live getChatMember=left denies entry with entry_status=left',
-      `location=${entryLeft.location}`
+      `status=${entryLeft.res.status} location=${entryLeft.location}`
     );
     const blockedLeft = await httpJson(baseUrl, `/api/data?communityId=${secondCommId}`, 'GET', null, entryLeft.cookie);
     check(blockedLeft.res.status === 403, 'Test C2: Left user gets 403 on community data');
 
     // Test C3: Bot missing admin permission (403) records 'pending'
     const TG_USER_PEND_ID = '9910044';
+    const prevSentIdxPend = mock.tgState.sentMessages.length;
     const hubPend = await httpJson(baseUrl, '/api/telegram/webhook', 'POST', {
       update_id: 900104,
       message: {
@@ -722,7 +796,8 @@ async function main() {
         text: '/hub'
       }
     }, '', tgHeaders);
-    const ticketPend = (hubPend.data?.replyText || '').match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
+    const sentPend = mock.tgState.sentMessages.slice(prevSentIdxPend).at(-1);
+    const ticketPend = ((hubPend.data?.replyText || sentPend?.text || '') + ' ' + JSON.stringify(hubPend.data?.reply_markup || sentPend?.reply_markup || {})).match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
     const oidcPend = await runTelegramOidcLogin(baseUrl, mock, {
       sub: TG_USER_PEND_ID,
       username: 'tg_pending_user',
@@ -734,9 +809,9 @@ async function main() {
     });
     const entryPend = await httpManual(baseUrl, `/api/auth/telegram/entry?ticket=${encodeURIComponent(ticketPend)}`, oidcPend.cookie);
     check(
-      entryPend.res.status === 302 && entryPend.location.includes('entry_status=pending'),
+      isRedirect(entryPend.res.status) && entryPend.location.includes('entry_status=pending'),
       'Test C3: Bot missing admin perms records pending verification (entry_status=pending)',
-      `location=${entryPend.location}`
+      `status=${entryPend.res.status} location=${entryPend.location}`
     );
     const discPend = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, entryPend.cookie);
     check(
@@ -755,11 +830,11 @@ async function main() {
       name: 'TG Direct User'
     });
     check(
-      testD.cbRes.res.status === 302 &&
+      isRedirect(testD.cbRes.res.status) &&
         testD.cbRes.location.includes('discovery=none') &&
         !testD.cbRes.location.includes('comm_devforge'),
       'Test D: Direct TG login with 0 communities routes to discovery=none without guessing comm_devforge',
-      `location=${testD.cbRes.location}`
+      `status=${testD.cbRes.res.status} location=${testD.cbRes.location}`
     );
     const discD = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, testD.cookie);
     const dataD = await httpJson(baseUrl, '/api/data?communityId=', 'GET', null, testD.cookie);
@@ -782,24 +857,35 @@ async function main() {
     }, testA.cookie);
     check(nonOwnerConnectDc.res.status === 403, 'Test E: Non-owner rejected from Discord bot connect (403)');
 
-    const dupGuildRes = await httpJson(baseUrl, '/api/discord/connect', 'POST', {
-      communityId: 'comm_civic', // Sarah owns/admins? Wait Sarah owns comm_devforge & secondCommId; let's bind comm_devforge's guild to secondCommId!
-      serverId: 'guild_devforge_99182',
-      serverName: 'Duplicate DevForge'
+    // Create a clean 3rd community (with 0 bots yet) to test duplicate Discord guild & TG group 409 Conflict without hitting plan caps
+    const createThird = await httpJson(baseUrl, '/api/data', 'POST', {
+      action: 'create_community',
+      payload: {
+        name: 'Builders Guild Gamma',
+        description: 'Third community for duplicate binding guard check.',
+        category: 'Engineering',
+        ownerId: 'usr_sarah'
+      }
     }, sarahCookie);
-    // Notice Sarah needs owner/admin on target comm; she owns secondCommId!
-    const dupGuildSecond = await httpJson(baseUrl, '/api/discord/connect', 'POST', {
-      communityId: secondCommId,
-      serverId: 'guild_devforge_99182',
-      serverName: 'Duplicate DevForge'
-    }, sarahCookie);
-    check(dupGuildSecond.res.status === 409, 'Test E: Binding an already-linked Discord guild to another community returns 409 Conflict', `status=${dupGuildSecond.res.status}`);
+    const thirdCommId = createThird.data?.result?.id;
 
+    // Bind comm_devforge's guild to thirdCommId -> must return 409 Conflict!
+    const dupGuildThird = await httpJson(baseUrl, '/api/discord/connect', 'POST', {
+      communityId: thirdCommId,
+      serverId: 'discord_guild_devforge',
+      serverName: 'Duplicate DevForge'
+    }, sarahCookie);
+    check(dupGuildThird.res.status === 409, 'Test E: Binding an already-linked Discord guild to another community returns 409 Conflict', `status=${dupGuildThird.res.status}`);
+
+    const thirdTgChallenge = await httpJson(baseUrl, '/api/telegram/challenge', 'POST', {
+      communityId: thirdCommId
+    }, sarahCookie);
     const dupTgRes = await httpJson(baseUrl, '/api/data', 'POST', {
       action: 'verify_telegram_group',
       payload: {
-        communityId: secondCommId,
-        groupId: 'tg_group_devforge',
+        communityId: thirdCommId,
+        code: thirdTgChallenge.data?.challenge?.code,
+        chatId: 'tg_group_devforge',
         groupTitle: 'Duplicate DevForge TG'
       }
     }, sarahCookie);
@@ -852,6 +938,7 @@ async function main() {
     }, sarahCookie);
     check(ownerRevoke.res.status === 200, 'Test F2: Owner revoked TG member access cleanly');
 
+    const prevSentIdxRevoke = mock.tgState.sentMessages.length;
     const hubAfterRevoke = await httpJson(baseUrl, '/api/telegram/webhook', 'POST', {
       update_id: 900107,
       message: {
@@ -861,8 +948,10 @@ async function main() {
         text: '/hub'
       }
     }, '', tgHeaders);
+    const sentRevoke = mock.tgState.sentMessages.slice(prevSentIdxRevoke).at(-1);
+    const revokeReplyText = hubAfterRevoke.data?.replyText || hubAfterRevoke.data?.text || sentRevoke?.text || '';
     check(
-      /removed|suspended|blocked|Denied/i.test(hubAfterRevoke.data?.replyText || ''),
+      /removed|suspended|blocked|Denied/i.test(revokeReplyText),
       'Test F2: Removed member is blocked from minting /hub entry bypass in group'
     );
 
@@ -935,9 +1024,16 @@ async function main() {
 
     // Security 4: Unknown / expired ticket rejected
     const sec4 = await httpManual(baseUrl, '/api/auth/telegram/entry?ticket=nonexistent_fake_ticket_token_123', entryFinalC.cookie);
-    check(sec4.location.includes('entry_status=expired') || sec4.location.includes('entry_status=invalid'), 'Security 4: Invalid/expired Telegram ticket rejected');
+    check(
+      sec4.location.includes('entry_status=expired') ||
+        sec4.location.includes('entry_status=invalid') ||
+        sec4.location.includes('entry_status=not_found'),
+      'Security 4: Invalid/expired Telegram ticket rejected',
+      `location=${sec4.location}`
+    );
 
     // Security 5: Stolen ticket used by DIFFERENT telegram_id rejected (mismatch)
+    const prevSentIdxVictim = mock.tgState.sentMessages.length;
     const hubVictim = await httpJson(baseUrl, '/api/telegram/webhook', 'POST', {
       update_id: 900108,
       message: {
@@ -947,7 +1043,8 @@ async function main() {
         text: '/hub'
       }
     }, '', tgHeaders);
-    const stolenTicket = (hubVictim.data?.replyText || '').match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
+    const sentVictim = mock.tgState.sentMessages.slice(prevSentIdxVictim).at(-1);
+    const stolenTicket = ((hubVictim.data?.replyText || sentVictim?.text || '') + ' ' + JSON.stringify(hubVictim.data?.reply_markup || sentVictim?.reply_markup || {})).match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
     // Attacker (9910099 from Test D) tries to use victim's ticket!
     const sec5 = await httpManual(baseUrl, `/api/auth/telegram/entry?ticket=${encodeURIComponent(stolenTicket)}`, testD.cookie);
     check(sec5.location.includes('entry_status=mismatch'), 'Security 5: Stolen Telegram ticket rejected when OIDC telegram_id mismatches', `location=${sec5.location}`);

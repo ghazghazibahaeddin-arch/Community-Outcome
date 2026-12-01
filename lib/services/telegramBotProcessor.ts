@@ -2092,7 +2092,7 @@ export async function processTelegramUpdate(
         return {
           method: 'sendMessage',
           chat_id: chatId,
-          text: `⛔ ${escapeHtml(existingMem.revocationReason || 'Your membership in this community is suspended or removed.')}`,
+          text: `⛔ <b>Access Denied</b>: Your membership in this community is ${escapeHtml(existingMem.status === 'removed' ? 'removed' : 'suspended')}.${existingMem.revocationReason ? ` (${escapeHtml(existingMem.revocationReason)})` : ''}`,
           parse_mode: 'HTML'
         };
       }
