@@ -46,7 +46,13 @@ export async function POST(req: NextRequest, _context?: any) {
       externalUserId: regResult.user.email,
       env
     });
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Unable to persist registration to production database.' },
+        { status: 503 }
+      );
+    }
 
     const res = NextResponse.json(
       {

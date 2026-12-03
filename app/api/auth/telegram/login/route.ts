@@ -231,7 +231,14 @@ async function handleTelegramWidgetAuth(
     externalUserId: telegramId,
     env
   });
-  await persistDatabaseNow(env);
+  const persistRes = await persistDatabaseNow(env);
+  if (!persistRes.ok) {
+    return {
+      ok: false,
+      status: 503,
+      error: persistRes.error || 'Unable to persist Telegram session to production database.'
+    };
+  }
 
   const ownsAnyCommunity = (db.communities || []).some((c) => c.ownerId === user!.id);
   const discovery = dbOperations.getMemberDiscoveryContext(user.id);

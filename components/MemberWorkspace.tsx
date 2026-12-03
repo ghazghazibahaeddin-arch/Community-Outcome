@@ -2834,7 +2834,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       entryTicket={entryTicket}
                       returnTo="/?tab=member&subtab=identity"
                       isRtl={isRtl}
-                      onSuccess={() => onRefresh()}
+                      onSuccess={(res) => {
+                        if (entryTicket && res.nextUrl) {
+                          window.location.assign(res.nextUrl);
+                        } else {
+                          onRefresh();
+                        }
+                      }}
                     />
 
                     {confirmUnlinkPlatform === 'telegram' ? (
@@ -2883,7 +2889,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       entryTicket={entryTicket}
                       returnTo="/?tab=member&subtab=identity"
                       isRtl={isRtl}
-                      onSuccess={() => onRefresh()}
+                      onSuccess={(res) => {
+                        if (entryTicket && res.nextUrl) {
+                          window.location.assign(res.nextUrl);
+                        } else {
+                          onRefresh();
+                        }
+                      }}
                     />
                     <a
                       href="https://t.me/CommunityOutcomeBot?start=connect"

@@ -142,7 +142,13 @@ export async function POST(req: NextRequest, _context?: any) {
       checkoutUrl: provisionalUrl
     });
     const trackedUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(communityId)}&checkout_id=${encodeURIComponent(checkout.id)}&email=${encodeURIComponent(authUser.email)}`;
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Persistent database sync failed' },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

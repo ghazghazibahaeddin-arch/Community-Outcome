@@ -9,12 +9,13 @@ let supabaseCacheKey: string | null = null;
 
 export function isSupabaseConfigured(explicitEnv?: CloudflareEnv): boolean {
   const env = getRuntimeEnv(explicitEnv);
-  const url = env.SUPABASE_URL;
+  const url = env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL;
   const isProd = env.NODE_ENV === 'production';
   const key = isProd
-    ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY
+    ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
     : env.SUPABASE_SECRET_KEY ||
       env.SUPABASE_SERVICE_ROLE_KEY ||
+      env.SUPABASE_SERVICE_KEY ||
       env.SUPABASE_PUBLISHABLE_KEY ||
       env.SUPABASE_ANON_KEY;
   return Boolean(url && url.trim().length > 0 && key && key.trim().length > 0 && !url.includes('your-project'));
@@ -22,13 +23,14 @@ export function isSupabaseConfigured(explicitEnv?: CloudflareEnv): boolean {
 
 export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient | null {
   const env = getRuntimeEnv(explicitEnv);
-  const url = env.SUPABASE_URL?.trim();
+  const url = (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL)?.trim();
   const isProd = env.NODE_ENV === 'production';
   const key = (
     isProd
-      ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY
+      ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
       : env.SUPABASE_SECRET_KEY ||
         env.SUPABASE_SERVICE_ROLE_KEY ||
+        env.SUPABASE_SERVICE_KEY ||
         env.SUPABASE_PUBLISHABLE_KEY ||
         env.SUPABASE_ANON_KEY
   )?.trim();
@@ -54,6 +56,73 @@ export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient |
   } catch (err) {
     console.error('[Supabase Init Error]:', err);
     return null;
+  }
+}
+
+export interface SupabaseHealthProbe {
+  configured: boolean;
+  connected: boolean;
+  schema20261201Applied: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<SupabaseHealthProbe> {
+  const configured = isSupabaseConfigured(explicitEnv);
+  if (!configured) {
+    return {
+      configured: false,
+      connected: false,
+      schema20261201Applied: false,
+      error: 'Missing SUPABASE_URL or SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY'
+    };
+  }
+
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) {
+    return {
+      configured: true,
+      connected: false,
+      schema20261201Applied: false,
+      error: 'Failed to initialize Supabase client'
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const pingRes = await client.from('users').select('id', { count: 'exact', head: true });
+    if (pingRes.error) {
+      return {
+        configured: true,
+        connected: false,
+        schema20261201Applied: false,
+        latencyMs: Date.now() - startedAt,
+        error: pingRes.error.message
+      };
+    }
+
+    const [sessCheck, memCheck, invCheck] = await Promise.all([
+      client.from('auth_sessions').select('id, token_hash, revoked_at, absolute_expires_at').limit(1),
+      client.from('memberships').select('id, platform, external_user_id, external_chat_id').limit(1),
+      client.from('invite_codes').select('id, require_group_verification').limit(1)
+    ]);
+
+    const schemaError = sessCheck.error?.message || memCheck.error?.message || invCheck.error?.message;
+    return {
+      configured: true,
+      connected: true,
+      schema20261201Applied: !sessCheck.error && !memCheck.error && !invCheck.error,
+      latencyMs: Date.now() - startedAt,
+      error: schemaError || undefined
+    };
+  } catch (err: any) {
+    return {
+      configured: true,
+      connected: false,
+      schema20261201Applied: false,
+      latencyMs: Date.now() - startedAt,
+      error: err?.message || 'Supabase connectivity check failed'
+    };
   }
 }
 
@@ -160,6 +229,20 @@ export async function deleteMembershipFromSupabase(
     await client.from('memberships').delete().eq('community_id', communityId).eq('user_id', userId);
   } catch (err: any) {
     console.warn('[Supabase Membership Delete Warning]:', err?.message || err);
+  }
+}
+
+export async function deleteExternalAuthFromSupabase(
+  userId: string,
+  provider: 'discord' | 'telegram',
+  explicitEnv?: CloudflareEnv
+): Promise<void> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client || !userId || !provider) return;
+  try {
+    await client.from('external_auth_accounts').delete().eq('user_id', userId).eq('provider', provider);
+  } catch (err: any) {
+    console.warn('[Supabase External Auth Delete Warning]:', err?.message || err);
   }
 }
 

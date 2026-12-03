@@ -45,7 +45,13 @@ async function handleScheduledExecution(req: NextRequest, _context?: any) {
 
     await ensureDatabaseHydrated(env);
     const result = await dbOperations.processDueScheduledPosts(env);
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Persistent database sync failed' },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

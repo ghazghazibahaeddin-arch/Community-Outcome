@@ -1958,6 +1958,15 @@ export function getCommunityHubSlug(
   return `${community.slug || community.id}-hub`;
 }
 
+export function isCloudflareWorkerRuntime(): boolean {
+  try {
+    const ctx = (globalThis as any)[Symbol.for('__cloudflare-context__')];
+    return Boolean(ctx && typeof ctx === 'object');
+  } catch {
+    return false;
+  }
+}
+
 export async function persistDatabaseNow(
   explicitEnv?: CloudflareEnv
 ): Promise<{ ok: boolean; error?: string }> {
@@ -1975,6 +1984,12 @@ export async function persistDatabaseNow(
       console.warn('[Supabase Immediate Sync Warning]:', msg);
       return { ok: false, error: msg };
     }
+  }
+  if (isProductionRuntime(explicitEnv) && isCloudflareWorkerRuntime()) {
+    return {
+      ok: false,
+      error: 'Production persistence unavailable: SUPABASE_URL and SUPABASE_SECRET_KEY are required in Cloudflare Workers.'
+    };
   }
   return { ok: true };
 }

@@ -818,10 +818,18 @@ export default function HomePage() {
       }
       setAuthUser(null);
       setCurrentUserRole('guest');
+      setCurrentCommunityId('');
+      setCurrentCommunity(null);
+      setDiscoveryData(null);
+      setDiscoveryNotice(null);
+      setPendingEntryTicket('');
+      setStatusBanner(null);
       hasAppliedInitialRoleRef.current = false;
       explicitTabRef.current = false;
+      explicitWorkspaceIntentRef.current = null;
+      explicitDiscoveryRef.current = null;
       setWorkspaceMode('member');
-      await fetchData(currentCommunityId);
+      await fetchData('');
     } catch (err: any) {
       setStatusBanner({ type: 'error', text: err?.message || 'Failed to sign out cleanly.' });
     }

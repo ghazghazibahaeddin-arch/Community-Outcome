@@ -223,7 +223,12 @@ export async function GET(req: NextRequest, _context?: any) {
       }
 
       const sync = dbOperations.syncDiscordUserGuildMemberships(existingUser.id, discordUser.id, userGuilds);
-      await persistDatabaseNow(env);
+      const persistRes = await persistDatabaseNow(env);
+      if (!persistRes.ok) {
+        return clearStateCookie(
+          NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent(persistRes.error || 'Failed to persist Discord connection to production database.')}`)
+        );
+      }
 
       const safeReturnTo = storedStateObj?.returnTo ? sanitizeReturnTo(storedStateObj.returnTo, '') : '';
       const discoveryFlag =
@@ -336,7 +341,12 @@ export async function GET(req: NextRequest, _context?: any) {
       externalUserId: discordUser.id,
       env
     });
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return clearStateCookie(
+        NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent(persistRes.error || 'Failed to persist Discord login session to production database.')}`)
+      );
+    }
 
     const ownsAnyCommunity = (db.communities || []).some((c) => c.ownerId === user!.id);
     const safeReturnTo = storedStateObj?.returnTo ? sanitizeReturnTo(storedStateObj.returnTo, '') : '';
@@ -476,7 +486,16 @@ export async function GET(req: NextRequest, _context?: any) {
       mappingValid: Boolean(guildId && firstChannelId && firstChannelId !== 'default'),
       e2eTested: false
     };
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=owner&communityId=${encodeURIComponent(matchedCommunity.id)}&discord_error=${encodeURIComponent(
+            persistRes.error || 'Failed to persist Discord guild link to production database.'
+          )}`
+        )
+      );
+    }
 
     const redirectUrl = `${appUrl}/?tab=owner&communityId=${encodeURIComponent(matchedCommunity.id)}&connected_platform=discord&guild_id=${encodeURIComponent(guildId)}&guild_name=${encodeURIComponent(serverName)}&status=success`;
     return clearStateCookie(NextResponse.redirect(redirectUrl));

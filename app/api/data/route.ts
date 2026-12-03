@@ -20,6 +20,7 @@ import {
   claimTaskAtomicInSupabase,
   redeemInviteAtomicInSupabase,
   acceptOfferAtomicInSupabase,
+  deleteExternalAuthFromSupabase,
   isSupabaseConfigured
 } from '@/lib/db/supabase';
 import { verifyCsrfProtection } from '@/lib/services/securityConfig';
@@ -1184,6 +1185,7 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: 'Invalid platform specified' }, { status: 400 });
         }
         result = dbOperations.unlinkPlatformIdentity(targetUserId, payload.platform);
+        await deleteExternalAuthFromSupabase(targetUserId, payload.platform, env);
         break;
       }
 
@@ -2514,7 +2516,13 @@ export async function POST(req: NextRequest, _context?: any) {
         return NextResponse.json({ success: false, error: `Unknown action: ${action}` }, { status: 400 });
     }
 
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Unable to persist changes to production database.' },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ success: true, result, item: result });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

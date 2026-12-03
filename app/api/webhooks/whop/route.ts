@@ -28,7 +28,13 @@ export async function POST(req: NextRequest, _context?: any) {
     if (!processResult.success) {
       return NextResponse.json({ success: false, error: processResult.message }, { status: 422 });
     }
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Persistent database sync failed' },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json({
       success: true,
