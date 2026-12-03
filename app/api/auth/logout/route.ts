@@ -6,7 +6,7 @@ import { clearSessionCookie, destroySessionAsync, SESSION_COOKIE_NAME } from '@/
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    await ensureDatabaseHydrated(env);
+    await ensureDatabaseHydrated(env, { scope: 'auth' });
     const cookieToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
     const authHeader = req.headers.get('authorization');
     const headerToken = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null;

@@ -6,6 +6,8 @@ import {
   isSupabaseConfigured,
   syncDatabaseToSupabase,
   hydrateDatabaseFromSupabase,
+  HydrationScope,
+  markHydratedCollectionDigests,
   deleteWebhookFromSupabase,
   deleteCommunityConnectionFromSupabase,
   consumeMembershipEntryTicketInSupabase,
@@ -1536,8 +1538,12 @@ function isCommunityProActive(db: DatabaseSchema, communityId: string): boolean 
 // In-memory cache + file sync + Supabase hydration state
 let cachedDb: DatabaseSchema | null = null;
 let lastHydratedAt = 0;
-let hydrationInFlight: Promise<DatabaseSchema> | null = null;
-const HYDRATION_TTL_MS = 2000;
+let lastAuthHydratedAt = 0;
+let lastFullHydratedAt = 0;
+let authHydrationInFlight: Promise<DatabaseSchema> | null = null;
+let fullHydrationInFlight: Promise<DatabaseSchema> | null = null;
+const AUTH_HYDRATION_TTL_MS = 3000;
+const FULL_HYDRATION_TTL_MS = 10000;
 
 const SPARSE_ARRAY_KEYS = new Set(['checklist', 'evidenceIds', 'rules']);
 const SPARSE_SCALAR_KEYS = new Set([
@@ -1672,26 +1678,49 @@ function triggerEventAutomationsAndWebhooks(
 
 /**
  * Hydrate in-memory database from Supabase on Cloudflare Workers cold start (or TTL refresh).
+ * Supports scope = 'auth' (10 core tables) or scope = 'full' (10 core tables + snapshot fast-path).
  * In production, Supabase is authoritative for state without leaking demo fixtures.
  */
-export async function ensureDatabaseHydrated(explicitEnv?: CloudflareEnv, force = false): Promise<DatabaseSchema> {
+export async function ensureDatabaseHydrated(
+  explicitEnv?: CloudflareEnv,
+  forceOrOpts: boolean | { force?: boolean; scope?: HydrationScope } = false
+): Promise<DatabaseSchema> {
   const db = getDatabase();
   if (!isSupabaseConfigured(explicitEnv)) {
     return db;
   }
 
+  const scope: HydrationScope =
+    typeof forceOrOpts === 'object' && forceOrOpts?.scope ? forceOrOpts.scope : 'full';
+  const force = typeof forceOrOpts === 'boolean' ? forceOrOpts : Boolean(forceOrOpts?.force);
+
   const now = Date.now();
-  if (!force && lastHydratedAt > 0 && now - lastHydratedAt < HYDRATION_TTL_MS) {
-    return db;
+  if (!force) {
+    if (scope === 'auth') {
+      const authFresh = lastAuthHydratedAt > 0 && now - lastAuthHydratedAt < AUTH_HYDRATION_TTL_MS;
+      const fullFresh = lastFullHydratedAt > 0 && now - lastFullHydratedAt < FULL_HYDRATION_TTL_MS;
+      if (authFresh || fullFresh) {
+        return db;
+      }
+      if (fullHydrationInFlight) {
+        return fullHydrationInFlight;
+      }
+      if (authHydrationInFlight) {
+        return authHydrationInFlight;
+      }
+    } else {
+      if (lastFullHydratedAt > 0 && now - lastFullHydratedAt < FULL_HYDRATION_TTL_MS) {
+        return db;
+      }
+      if (fullHydrationInFlight) {
+        return fullHydrationInFlight;
+      }
+    }
   }
 
-  if (hydrationInFlight) {
-    return hydrationInFlight;
-  }
-
-  hydrationInFlight = (async () => {
+  const runHydration = (async () => {
     try {
-      const remote = await hydrateDatabaseFromSupabase(explicitEnv);
+      const remote = await hydrateDatabaseFromSupabase(explicitEnv, scope);
       if (remote) {
         if (remote.users?.length) db.users = mergeById(db.users, remote.users, 'id');
         if (remote.authAccounts?.length) db.authAccounts = mergeById(db.authAccounts || [], remote.authAccounts, 'id');
@@ -1762,17 +1791,32 @@ export async function ensureDatabaseHydrated(explicitEnv?: CloudflareEnv, force 
         } else if (remote.dataMode) {
           db.dataMode = remote.dataMode;
         }
-        lastHydratedAt = Date.now();
+        const hydratedNow = Date.now();
+        lastHydratedAt = hydratedNow;
+        lastAuthHydratedAt = hydratedNow;
+        if (scope === 'full') {
+          lastFullHydratedAt = hydratedNow;
+        }
+        markHydratedCollectionDigests(db, scope, explicitEnv, Boolean(remote.usedSnapshotFastPath));
       }
     } catch (err: any) {
       console.warn('[Supabase Hydration Warning]:', err?.message || err);
     } finally {
-      hydrationInFlight = null;
+      if (scope === 'auth') {
+        authHydrationInFlight = null;
+      } else {
+        fullHydrationInFlight = null;
+      }
     }
     return db;
   })();
 
-  return hydrationInFlight;
+  if (scope === 'auth') {
+    authHydrationInFlight = runHydration;
+  } else {
+    fullHydrationInFlight = runHydration;
+  }
+  return runHydration;
 }
 
 function ensureDataFile(): void {
@@ -1975,7 +2019,9 @@ export async function persistDatabaseNow(
     try {
       const res = await syncDatabaseToSupabase(cachedDb, explicitEnv);
       if (res.success) {
-        lastHydratedAt = Date.now();
+        const now = Date.now();
+        lastHydratedAt = now;
+        lastAuthHydratedAt = now;
         return { ok: true };
       }
       return { ok: false, error: res.error || 'Supabase sync failed' };
@@ -1997,16 +2043,9 @@ export async function persistDatabaseNow(
 export function saveDatabase(db: DatabaseSchema): void {
   cachedDb = db;
 
-  // Supabase PostgreSQL persistence (Primary production database on Cloudflare Workers)
-  if (isSupabaseConfigured()) {
-    const syncPromise = syncDatabaseToSupabase(db).catch((err: any) => {
-      console.warn('[Supabase Sync Warning]:', err?.message || err);
-    });
-    const cfCtx = getCloudflareExecutionContext();
-    if (cfCtx?.waitUntil) {
-      cfCtx.waitUntil(syncPromise);
-    }
-  }
+  // All mutating API routes explicitly await persistDatabaseNow(env) once at completion.
+  // Do NOT trigger redundant cfCtx.waitUntil(syncDatabaseToSupabase(db)) inside intermediate helper
+  // mutations, which would multiply Cloudflare Worker subrequests and breach the 50-subrequest limit.
 
   // Local filesystem persistence (Node.js & local development only)
   try {

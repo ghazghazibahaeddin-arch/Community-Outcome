@@ -411,6 +411,120 @@ export async function acceptOfferAtomicInSupabase(
   }
 }
 
+export type HydrationScope = 'auth' | 'full';
+
+export const CORE_AUTH_COLLECTION_KEYS = [
+  'users',
+  'authAccounts',
+  'sessions',
+  'communities',
+  'memberships',
+  'externalAuthAccounts',
+  'communityConnections',
+  'externalMemberships',
+  'membershipEntryTickets'
+] as const;
+
+const FULL_SNAPSHOT_DOMAIN_KEYS = [
+  'requests',
+  'offers',
+  'tasks',
+  'contributions',
+  'subscriptions',
+  'referrals',
+  'identityChallenges',
+  'groupConnectionChallenges',
+  'auditLogs',
+  'polls',
+  'plans',
+  'expertProfiles',
+  'appointments',
+  'handoffs',
+  'intents',
+  'attestations',
+  'disputes',
+  'outcomes',
+  'portfolioItems',
+  'knowledge',
+  'sourceCards',
+  'links',
+  'events',
+  'agentKits',
+  'notifications',
+  'announcements',
+  'inviteCodes',
+  'moderationActions',
+  'pendingCheckouts',
+  'scheduledPosts',
+  'communityApiKeys',
+  'outboundWebhooks',
+  'webhookDeliveries',
+  'webhookEvents',
+  'botConversationStates',
+  'botInteractionLogs'
+] as const;
+
+const tableSyncSignatures = new Map<string, string>();
+const hydratedFullSnapshotUrls = new Set<string>();
+
+function getSupabaseUrlCachePrefix(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  return String(env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || 'default').trim();
+}
+
+function computeCollectionDigest(value: unknown): string {
+  try {
+    return crypto.createHash('sha256').update(JSON.stringify(value ?? [])).digest('hex');
+  } catch {
+    return String(Date.now());
+  }
+}
+
+export function buildFullSnapshotPayload(dbData: any): Record<string, any> {
+  const fullSnapshotPayload: Record<string, any> = {};
+  for (const domainKey of FULL_SNAPSHOT_DOMAIN_KEYS) {
+    const val = dbData?.[domainKey] || [];
+    if (domainKey === 'auditLogs') fullSnapshotPayload[domainKey] = val.slice(0, 250);
+    else if (domainKey === 'notifications' || domainKey === 'botInteractionLogs' || domainKey === 'botConversationStates') {
+      fullSnapshotPayload[domainKey] = val.slice(0, 300);
+    } else if (domainKey === 'webhookDeliveries' || domainKey === 'webhookEvents') {
+      fullSnapshotPayload[domainKey] = val.slice(0, 200);
+    } else {
+      fullSnapshotPayload[domainKey] = val;
+    }
+  }
+  return fullSnapshotPayload;
+}
+
+export function markHydratedCollectionDigests(
+  dbData: any,
+  scope: HydrationScope = 'full',
+  explicitEnv?: CloudflareEnv,
+  usedSnapshotFastPath = false
+): void {
+  if (!dbData || typeof dbData !== 'object') return;
+  const prefix = getSupabaseUrlCachePrefix(explicitEnv);
+  const keys: readonly string[] =
+    scope === 'auth' ? CORE_AUTH_COLLECTION_KEYS : [...CORE_AUTH_COLLECTION_KEYS, ...FULL_SNAPSHOT_DOMAIN_KEYS];
+  for (const key of keys) {
+    tableSyncSignatures.set(`${prefix}::${key}`, computeCollectionDigest(dbData[key]));
+  }
+  const singletonValue = {
+    dataMode: dbData.dataMode || 'production',
+    processedInteractionIds: (dbData.processedInteractionIds || []).slice(0, 500)
+  };
+  tableSyncSignatures.set(`${prefix}::singleton_state`, computeCollectionDigest(singletonValue));
+  if (scope === 'full') {
+    hydratedFullSnapshotUrls.add(prefix);
+    if (usedSnapshotFastPath) {
+      tableSyncSignatures.set(
+        `${prefix}::full_db_snapshot_v1`,
+        computeCollectionDigest(buildFullSnapshotPayload(dbData))
+      );
+    }
+  }
+}
+
 async function safeUpsert(
   client: SupabaseClient,
   table: string,
@@ -436,7 +550,8 @@ async function safeUpsert(
 }
 
 /**
- * Sync in-memory/JSON store cleanly and completely with Supabase PostgreSQL
+ * Sync in-memory/JSON store cleanly with Supabase PostgreSQL using dirty-collection diffing
+ * so Cloudflare Workers stays far below the 50-subrequest limit per invocation.
  */
 export async function syncDatabaseToSupabase(
   dbData: any,
@@ -447,19 +562,58 @@ export async function syncDatabaseToSupabase(
     return { success: false, syncedCount: 0, error: 'Supabase credentials not configured' };
   }
 
+  const urlPrefix = getSupabaseUrlCachePrefix(explicitEnv);
   let count = 0;
   const criticalErrors: string[] = [];
+  const nextDigestsToCommit: Array<{ key: string; digest: string }> = [];
+
+  const isCollectionDirty = (collectionKey: string, collectionData: any): boolean => {
+    const sigKey = `${urlPrefix}::${collectionKey}`;
+    const nextDigest = computeCollectionDigest(collectionData);
+    return tableSyncSignatures.get(sigKey) !== nextDigest;
+  };
+
+  const syncCollectionIfDirty = async (
+    collectionKey: string,
+    table: string,
+    buildRows: () => Record<string, any>[],
+    onConflict = 'id',
+    syncErrors?: string[]
+  ): Promise<number> => {
+    const rawCollection = dbData?.[collectionKey];
+    if (!Array.isArray(rawCollection) || rawCollection.length === 0) {
+      return 0;
+    }
+    const nextDigest = computeCollectionDigest(rawCollection);
+    const sigKey = `${urlPrefix}::${collectionKey}`;
+    if (tableSyncSignatures.get(sigKey) === nextDigest) {
+      return 0;
+    }
+    const rows = buildRows();
+    if (!Array.isArray(rows) || rows.length === 0) {
+      tableSyncSignatures.set(sigKey, nextDigest);
+      return 0;
+    }
+    const errBefore = syncErrors ? syncErrors.length : 0;
+    const synced = await safeUpsert(client, table, rows, onConflict, syncErrors);
+    const hadNewError = syncErrors ? syncErrors.length > errBefore : false;
+    if (!hadNewError && synced > 0) {
+      nextDigestsToCommit.push({ key: sigKey, digest: nextDigest });
+    }
+    return synced;
+  };
+
   try {
     const userIds = new Set((dbData.users || []).map((u: any) => u.id));
     const commIds = new Set((dbData.communities || []).map((c: any) => c.id));
     const requestIds = new Set((dbData.requests || []).map((r: any) => r.id));
 
     // 1. Users
-    if (Array.isArray(dbData.users)) {
-      count += await safeUpsert(
-        client,
-        'users',
-        dbData.users.map((u: any) => ({
+    count += await syncCollectionIfDirty(
+      'users',
+      'users',
+      () =>
+        (dbData.users || []).map((u: any) => ({
           id: u.id,
           name: u.name,
           email: u.email,
@@ -471,35 +625,30 @@ export async function syncDatabaseToSupabase(
           passport: u.passport || {},
           privacy: u.privacy || {}
         })),
-        'id',
-        criticalErrors
-      );
-    }
+      'id',
+      criticalErrors
+    );
 
     // 1b. Auth Accounts
-    if (Array.isArray(dbData.authAccounts)) {
-      count += await safeUpsert(
-        client,
-        'auth_accounts',
-        dbData.authAccounts
-          .filter((a: any) => userIds.has(a.id))
-          .map((a: any) => ({
-            id: a.id,
-            user_id: a.id,
-            email: a.email,
-            password_hash: a.passwordHash || null,
-            salt: a.salt || null,
-            email_verified: Boolean(a.emailVerified),
-            password_reset_token: a.resetToken || null,
-            password_reset_expires_at: a.resetTokenExpiry || null,
-            created_at: a.createdAt || new Date().toISOString(),
-            updated_at: a.updatedAt || a.createdAt || new Date().toISOString()
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('authAccounts', 'auth_accounts', () =>
+      (dbData.authAccounts || [])
+        .filter((a: any) => userIds.has(a.id))
+        .map((a: any) => ({
+          id: a.id,
+          user_id: a.id,
+          email: a.email,
+          password_hash: a.passwordHash || null,
+          salt: a.salt || null,
+          email_verified: Boolean(a.emailVerified),
+          password_reset_token: a.resetToken || null,
+          password_reset_expires_at: a.resetTokenExpiry || null,
+          created_at: a.createdAt || new Date().toISOString(),
+          updated_at: a.updatedAt || a.createdAt || new Date().toISOString()
+        }))
+    );
 
     // 1c. Auth Sessions (store ONLY SHA-256 hash, never plaintext session token)
-    if (Array.isArray(dbData.sessions)) {
+    if (Array.isArray(dbData.sessions) && isCollectionDirty('sessions', dbData.sessions)) {
       const validSessions = dbData.sessions
         .filter((s: any) => !s.revokedAt && (s.tokenHash || s.token) && userIds.has(s.userId))
         .slice(-200);
@@ -524,8 +673,7 @@ export async function syncDatabaseToSupabase(
         });
         const synced = await safeUpsert(client, 'auth_sessions', sessionRows, 'id');
         if (synced === 0) {
-          // Graceful fallback if remote PostgreSQL has not run 20261201 migration yet (still never stores plaintext token!)
-          count += await safeUpsert(
+          const fallbackSynced = await safeUpsert(
             client,
             'auth_sessions',
             validSessions.map((s: any) => {
@@ -542,18 +690,29 @@ export async function syncDatabaseToSupabase(
             }),
             'token'
           );
+          count += fallbackSynced;
+          if (fallbackSynced > 0) {
+            nextDigestsToCommit.push({
+              key: `${urlPrefix}::sessions`,
+              digest: computeCollectionDigest(dbData.sessions)
+            });
+          }
         } else {
           count += synced;
+          nextDigestsToCommit.push({
+            key: `${urlPrefix}::sessions`,
+            digest: computeCollectionDigest(dbData.sessions)
+          });
         }
       }
     }
 
-    // 2. Communities (including category, rules, welcome_message, branding, settings)
-    if (Array.isArray(dbData.communities)) {
-      count += await safeUpsert(
-        client,
-        'communities',
-        dbData.communities.map((c: any) => ({
+    // 2. Communities
+    count += await syncCollectionIfDirty(
+      'communities',
+      'communities',
+      () =>
+        (dbData.communities || []).map((c: any) => ({
           id: c.id,
           slug: c.slug || c.id,
           name: c.name,
@@ -574,17 +733,16 @@ export async function syncDatabaseToSupabase(
           connected_telegram_groups: c.connectedTelegramGroups || [],
           created_at: c.createdAt || new Date().toISOString()
         })),
-        'id',
-        criticalErrors
-      );
-    }
+      'id',
+      criticalErrors
+    );
 
-    // 3. Memberships (including lifecycle status, platform, external IDs, verification method, timestamps & moderation fields)
-    if (Array.isArray(dbData.memberships)) {
-      count += await safeUpsert(
-        client,
-        'memberships',
-        dbData.memberships
+    // 3. Memberships
+    count += await syncCollectionIfDirty(
+      'memberships',
+      'memberships',
+      () =>
+        (dbData.memberships || [])
           .filter((m: any) => commIds.has(m.communityId) && userIds.has(m.userId))
           .map((m: any) => ({
             id: m.id,
@@ -607,106 +765,89 @@ export async function syncDatabaseToSupabase(
             warnings_count: Number(m.warningsCount || 0),
             moderation_note: m.moderationNote || null
           })),
-        'id',
-        criticalErrors
-      );
-    }
+      'id',
+      criticalErrors
+    );
 
     // 3b. External Auth Accounts
-    if (Array.isArray(dbData.externalAuthAccounts)) {
-      count += await safeUpsert(
-        client,
-        'external_auth_accounts',
-        dbData.externalAuthAccounts
-          .filter((a: any) => userIds.has(a.userId) && a.provider && a.providerUserId)
-          .map((a: any) => ({
-            id: a.id,
-            user_id: a.userId,
-            provider: a.provider,
-            provider_user_id: a.providerUserId,
-            provider_username: a.providerUsername || null,
-            provider_email: a.providerEmail || null,
-            verified_email: Boolean(a.verifiedEmail),
-            linked_at: a.linkedAt || new Date().toISOString(),
-            last_authenticated_at: a.lastAuthenticatedAt || null
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('externalAuthAccounts', 'external_auth_accounts', () =>
+      (dbData.externalAuthAccounts || [])
+        .filter((a: any) => userIds.has(a.userId) && a.provider && a.providerUserId)
+        .map((a: any) => ({
+          id: a.id,
+          user_id: a.userId,
+          provider: a.provider,
+          provider_user_id: a.providerUserId,
+          provider_username: a.providerUsername || null,
+          provider_email: a.providerEmail || null,
+          verified_email: Boolean(a.verifiedEmail),
+          linked_at: a.linkedAt || new Date().toISOString(),
+          last_authenticated_at: a.lastAuthenticatedAt || null
+        }))
+    );
 
     // 3c. Community Connections
-    if (Array.isArray(dbData.communityConnections)) {
-      count += await safeUpsert(
-        client,
-        'community_connections',
-        dbData.communityConnections
-          .filter((c: any) => commIds.has(c.communityId) && c.platform && c.externalChatId)
-          .map((c: any) => ({
-            id: c.id,
-            community_id: c.communityId,
-            platform: c.platform,
-            external_chat_id: c.externalChatId,
-            external_chat_name: c.externalChatName || null,
-            connection_status: c.connectionStatus || 'connected_and_verified',
-            bot_installed: Boolean(c.botInstalled),
-            permissions_verified: Boolean(c.permissionsVerified),
-            connected_by: c.connectedBy || null,
-            connected_at: c.connectedAt || new Date().toISOString(),
-            last_verified_at: c.lastVerifiedAt || null
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('communityConnections', 'community_connections', () =>
+      (dbData.communityConnections || [])
+        .filter((c: any) => commIds.has(c.communityId) && c.platform && c.externalChatId)
+        .map((c: any) => ({
+          id: c.id,
+          community_id: c.communityId,
+          platform: c.platform,
+          external_chat_id: c.externalChatId,
+          external_chat_name: c.externalChatName || null,
+          connection_status: c.connectionStatus || 'connected_and_verified',
+          bot_installed: Boolean(c.botInstalled),
+          permissions_verified: Boolean(c.permissionsVerified),
+          connected_by: c.connectedBy || null,
+          connected_at: c.connectedAt || new Date().toISOString(),
+          last_verified_at: c.lastVerifiedAt || null
+        }))
+    );
 
     // 3d. External Memberships
-    if (Array.isArray(dbData.externalMemberships)) {
-      count += await safeUpsert(
-        client,
-        'external_memberships',
-        dbData.externalMemberships
-          .filter((em: any) => commIds.has(em.communityId) && em.platform && em.externalChatId && em.externalUserId)
-          .map((em: any) => ({
-            id: em.id,
-            platform: em.platform,
-            external_chat_id: em.externalChatId,
-            external_user_id: em.externalUserId,
-            community_id: em.communityId,
-            user_id: userIds.has(em.userId) ? em.userId : null,
-            status: em.status || 'verified',
-            verification_method: em.verificationMethod || null,
-            last_verified_at: em.lastVerifiedAt || new Date().toISOString()
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('externalMemberships', 'external_memberships', () =>
+      (dbData.externalMemberships || [])
+        .filter((em: any) => commIds.has(em.communityId) && em.platform && em.externalChatId && em.externalUserId)
+        .map((em: any) => ({
+          id: em.id,
+          platform: em.platform,
+          external_chat_id: em.externalChatId,
+          external_user_id: em.externalUserId,
+          community_id: em.communityId,
+          user_id: userIds.has(em.userId) ? em.userId : null,
+          status: em.status || 'verified',
+          verification_method: em.verificationMethod || null,
+          last_verified_at: em.lastVerifiedAt || new Date().toISOString()
+        }))
+    );
 
     // 3e. Membership Entry Tickets
-    if (Array.isArray(dbData.membershipEntryTickets)) {
-      count += await safeUpsert(
-        client,
-        'membership_entry_tickets',
-        dbData.membershipEntryTickets
-          .filter((t: any) => commIds.has(t.communityId) && t.tokenHash)
-          .slice(0, 250)
-          .map((t: any) => ({
-            id: t.id,
-            token_hash: t.tokenHash,
-            platform: t.platform,
-            external_user_id: t.externalUserId,
-            external_chat_id: t.externalChatId,
-            community_id: t.communityId,
-            user_id: t.userId || null,
-            status: t.status || 'active',
-            created_at: t.createdAt || new Date().toISOString(),
-            expires_at: t.expiresAt,
-            used_at: t.usedAt || null
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('membershipEntryTickets', 'membership_entry_tickets', () =>
+      (dbData.membershipEntryTickets || [])
+        .filter((t: any) => commIds.has(t.communityId) && t.tokenHash)
+        .slice(0, 250)
+        .map((t: any) => ({
+          id: t.id,
+          token_hash: t.tokenHash,
+          platform: t.platform,
+          external_user_id: t.externalUserId,
+          external_chat_id: t.externalChatId,
+          community_id: t.communityId,
+          user_id: t.userId || null,
+          status: t.status || 'active',
+          created_at: t.createdAt || new Date().toISOString(),
+          expires_at: t.expiresAt,
+          used_at: t.usedAt || null
+        }))
+    );
 
     // 4. Requests & Offers
-    if (Array.isArray(dbData.requests)) {
-      count += await safeUpsert(
-        client,
-        'requests',
-        dbData.requests
+    count += await syncCollectionIfDirty(
+      'requests',
+      'requests',
+      () =>
+        (dbData.requests || [])
           .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.creatorId))
           .map((r: any) => ({
             id: r.id,
@@ -722,16 +863,15 @@ export async function syncDatabaseToSupabase(
             visibility: r.visibility || 'community',
             created_at: r.createdAt || new Date().toISOString()
           })),
-        'id',
-        criticalErrors
-      );
-    }
+      'id',
+      criticalErrors
+    );
 
-    if (Array.isArray(dbData.offers)) {
-      count += await safeUpsert(
-        client,
-        'offers',
-        dbData.offers
+    count += await syncCollectionIfDirty(
+      'offers',
+      'offers',
+      () =>
+        (dbData.offers || [])
           .filter((o: any) => requestIds.has(o.requestId) && userIds.has(o.memberId))
           .map((o: any) => ({
             id: o.id,
@@ -742,17 +882,16 @@ export async function syncDatabaseToSupabase(
             status: o.status || 'pending',
             created_at: o.createdAt || new Date().toISOString()
           })),
-        'id',
-        criticalErrors
-      );
-    }
+      'id',
+      criticalErrors
+    );
 
     // 5. Tasks
-    if (Array.isArray(dbData.tasks)) {
-      count += await safeUpsert(
-        client,
-        'tasks',
-        dbData.tasks
+    count += await syncCollectionIfDirty(
+      'tasks',
+      'tasks',
+      () =>
+        (dbData.tasks || [])
           .filter((t: any) => commIds.has(t.communityId))
           .map((t: any) => ({
             id: t.id,
@@ -767,18 +906,17 @@ export async function syncDatabaseToSupabase(
             deliverable_url: t.deliverableUrl || null,
             created_at: t.createdAt || new Date().toISOString()
           })),
-        'id',
-        criticalErrors
-      );
-    }
+      'id',
+      criticalErrors
+    );
 
     // 6. Contributions
-    if (Array.isArray(dbData.contributions)) {
-      const taskIds = new Set((dbData.tasks || []).map((t: any) => t.id));
-      count += await safeUpsert(
-        client,
-        'contributions',
-        dbData.contributions
+    count += await syncCollectionIfDirty(
+      'contributions',
+      'contributions',
+      () => {
+        const taskIds = new Set((dbData.tasks || []).map((t: any) => t.id));
+        return (dbData.contributions || [])
           .filter((cnt: any) => commIds.has(cnt.communityId) && userIds.has(cnt.memberId || cnt.contributorId))
           .map((cnt: any) => ({
             id: cnt.id,
@@ -794,653 +932,530 @@ export async function syncDatabaseToSupabase(
             status: cnt.reviewStatus || cnt.status || 'pending',
             peer_reviews: cnt.evidence || cnt.peerReviews || [],
             submitted_at: cnt.submissionDate || cnt.submittedAt || cnt.createdAt || new Date().toISOString()
-          })),
-        'id',
-        criticalErrors
-      );
-    }
+          }));
+      },
+      'id',
+      criticalErrors
+    );
 
     // 7. Subscriptions & Referrals
-    if (Array.isArray(dbData.subscriptions)) {
-      count += await safeUpsert(
-        client,
-        'subscriptions',
-        dbData.subscriptions
-          .filter((s: any) => commIds.has(s.communityId))
-          .map((s: any) => ({
-            id: s.id,
-            community_id: s.communityId,
-            tier: s.tier || 'free',
-            status: s.status || 'active',
-            provider: s.provider || 'whop',
-            provider_customer_id: s.providerCustomerId || null,
-            provider_subscription_id: s.providerSubscriptionId || null,
-            provider_plan_id: s.providerPlanId || null,
-            current_period_start: s.currentPeriodStart || new Date().toISOString(),
-            current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
-            cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
-            canceled_at: s.canceledAt || null,
-            amount_usd: s.amountUsd || 0.0,
-            currency: s.currency || 'USD',
-            billing_interval: s.billingInterval || 'month',
-            last_payment_event_id: s.lastPaymentEventId || null,
-            last_payment_at: s.lastPaymentAt || null,
-            created_at: s.createdAt || new Date().toISOString(),
-            updated_at: s.updatedAt || new Date().toISOString()
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () =>
+      (dbData.subscriptions || [])
+        .filter((s: any) => commIds.has(s.communityId))
+        .map((s: any) => ({
+          id: s.id,
+          community_id: s.communityId,
+          tier: s.tier || 'free',
+          status: s.status || 'active',
+          provider: s.provider || 'whop',
+          provider_customer_id: s.providerCustomerId || null,
+          provider_subscription_id: s.providerSubscriptionId || null,
+          provider_plan_id: s.providerPlanId || null,
+          current_period_start: s.currentPeriodStart || new Date().toISOString(),
+          current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
+          cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
+          canceled_at: s.canceledAt || null,
+          amount_usd: s.amountUsd || 0.0,
+          currency: s.currency || 'USD',
+          billing_interval: s.billingInterval || 'month',
+          last_payment_event_id: s.lastPaymentEventId || null,
+          last_payment_at: s.lastPaymentAt || null,
+          created_at: s.createdAt || new Date().toISOString(),
+          updated_at: s.updatedAt || new Date().toISOString()
+        }))
+    );
 
-    if (Array.isArray(dbData.referrals)) {
-      count += await safeUpsert(
-        client,
-        'referrals',
-        dbData.referrals
-          .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.referrerUserId))
-          .map((r: any) => ({
-            id: r.id,
-            referral_code: r.referralCode,
-            community_id: r.communityId,
-            referrer_user_id: r.referrerUserId,
-            referred_user_id: userIds.has(r.referredUserId) ? r.referredUserId : null,
-            target_type: r.targetType || 'community',
-            target_id: r.targetId || null,
-            clicks_count: r.clicksCount || 0,
-            conversions_count: r.conversionsCount || 0,
-            created_at: r.createdAt || new Date().toISOString(),
-            last_clicked_at: r.lastClickedAt || null
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('referrals', 'referrals', () =>
+      (dbData.referrals || [])
+        .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.referrerUserId))
+        .map((r: any) => ({
+          id: r.id,
+          referral_code: r.referralCode,
+          community_id: r.communityId,
+          referrer_user_id: r.referrerUserId,
+          referred_user_id: userIds.has(r.referredUserId) ? r.referredUserId : null,
+          target_type: r.targetType || 'community',
+          target_id: r.targetId || null,
+          clicks_count: r.clicksCount || 0,
+          conversions_count: r.conversionsCount || 0,
+          created_at: r.createdAt || new Date().toISOString(),
+          last_clicked_at: r.lastClickedAt || null
+        }))
+    );
 
     // 8. Challenges
-    if (Array.isArray(dbData.identityChallenges)) {
-      count += await safeUpsert(
-        client,
-        'identity_challenges',
-        dbData.identityChallenges
-          .filter((ch: any) => userIds.has(ch.userId))
-          .map((ch: any) => ({
-            id: ch.id,
-            code: ch.code,
-            user_id: ch.userId,
-            platform: ch.platform,
-            is_used: Boolean(ch.isUsed),
-            created_at: ch.createdAt || new Date().toISOString(),
-            expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('identityChallenges', 'identity_challenges', () =>
+      (dbData.identityChallenges || [])
+        .filter((ch: any) => userIds.has(ch.userId))
+        .map((ch: any) => ({
+          id: ch.id,
+          code: ch.code,
+          user_id: ch.userId,
+          platform: ch.platform,
+          is_used: Boolean(ch.isUsed),
+          created_at: ch.createdAt || new Date().toISOString(),
+          expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
+        }))
+    );
 
-    if (Array.isArray(dbData.groupConnectionChallenges)) {
-      count += await safeUpsert(
-        client,
-        'group_connection_challenges',
-        dbData.groupConnectionChallenges
-          .filter((ch: any) => commIds.has(ch.communityId))
-          .map((ch: any) => ({
-            id: ch.id,
-            code: ch.code,
-            community_id: ch.communityId,
-            created_by: userIds.has(ch.createdBy) ? ch.createdBy : null,
-            platform: ch.platform,
-            is_used: Boolean(ch.isUsed),
-            created_at: ch.createdAt || new Date().toISOString(),
-            expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
-          }))
-      );
-    }
+    count += await syncCollectionIfDirty('groupConnectionChallenges', 'group_connection_challenges', () =>
+      (dbData.groupConnectionChallenges || [])
+        .filter((ch: any) => commIds.has(ch.communityId))
+        .map((ch: any) => ({
+          id: ch.id,
+          code: ch.code,
+          community_id: ch.communityId,
+          created_by: userIds.has(ch.createdBy) ? ch.createdBy : null,
+          platform: ch.platform,
+          is_used: Boolean(ch.isUsed),
+          created_at: ch.createdAt || new Date().toISOString(),
+          expires_at: ch.expiresAt || new Date(Date.now() + 900000).toISOString()
+        }))
+    );
 
-    // 9. Polls, Plans, Experts, Appointments, Handoffs, Intents, Attestations, Disputes, Outcomes, Portfolio, Knowledge, SourceCards, Links, Events, AgentKits, Notifications, Announcements, Invites, Moderation, Pro Tables
-    if (Array.isArray(dbData.polls)) {
-      count += await safeUpsert(
-        client,
-        'polls',
-        dbData.polls
-          .filter((p: any) => commIds.has(p.communityId))
-          .map((p: any) => ({
-            id: p.id,
-            community_id: p.communityId,
-            creator_id: p.creatorId,
-            question: p.question,
-            question_ar: p.questionAr || null,
-            alternatives: p.alternatives || [],
-            status: p.status || 'open',
-            winning_alternative_id: p.winningAlternativeId || null,
-            execution_plan_id: p.executionPlanId || null,
-            created_at: p.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.plans)) {
-      count += await safeUpsert(
-        client,
-        'execution_plans',
-        dbData.plans
-          .filter((p: any) => commIds.has(p.communityId))
-          .map((p: any) => ({
-            id: p.id,
-            community_id: p.communityId,
-            source_poll_id: p.sourcePollId || null,
-            title: p.title,
-            agreed_outcome: p.agreedOutcome || null,
-            lead_owner_id: p.leadOwnerId || null,
-            deadline: p.deadline || null,
-            tasks: p.tasks || [],
-            status: p.status || 'draft',
-            created_at: p.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.expertProfiles)) {
-      count += await safeUpsert(
-        client,
-        'expert_profiles',
-        dbData.expertProfiles
-          .filter((e: any) => commIds.has(e.communityId))
-          .map((e: any) => ({
-            id: e.id,
-            community_id: e.communityId,
-            member_id: e.memberId,
-            declared_skills: e.declaredSkills || [],
-            verified_specialties: e.verifiedSpecialties || [],
-            experience_bio: e.experienceBio || '',
-            available_hours_per_week: e.availableHoursPerWeek || 2,
-            assistance_categories: e.assistanceCategories || [],
-            available_slots: e.availableSlots || [],
-            total_consultations: e.totalConsultations || 0
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.appointments)) {
-      count += await safeUpsert(
-        client,
-        'appointments',
-        dbData.appointments
-          .filter((a: any) => commIds.has(a.communityId))
-          .map((a: any) => ({
-            id: a.id,
-            community_id: a.communityId,
-            expert_profile_id: a.expertProfileId,
-            member_id: a.memberId,
-            requested_slot: a.requestedSlot,
-            topic: a.topic,
-            status: a.status || 'requested',
-            created_at: a.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.handoffs)) {
-      count += await safeUpsert(
-        client,
-        'task_handoffs',
-        dbData.handoffs
-          .filter((h: any) => commIds.has(h.communityId))
-          .map((h: any) => ({
-            id: h.id,
-            community_id: h.communityId,
-            task_id: h.taskId,
-            previous_owner_id: h.previousOwnerId,
-            next_owner_id: h.nextOwnerId,
-            context_notes: h.contextNotes || null,
-            transferred_evidence: h.transferredEvidence || [],
-            accepted: Boolean(h.accepted),
-            transferred_at: h.transferredAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.intents)) {
-      count += await safeUpsert(
-        client,
-        'intents',
-        dbData.intents
-          .filter((i: any) => commIds.has(i.communityId))
-          .map((i: any) => ({
-            id: i.id,
-            community_id: i.communityId,
-            member_id: i.memberId,
-            intent_type: i.intentType,
-            target_title: i.targetTitle || null,
-            target_id: i.targetId,
-            status: i.status || 'declared',
-            created_at: i.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.attestations)) {
-      count += await safeUpsert(
-        client,
-        'mutual_attestations',
-        dbData.attestations
-          .filter((a: any) => commIds.has(a.communityId))
-          .map((a: any) => ({
-            id: a.id,
-            community_id: a.communityId,
-            related_objective: a.relatedObjective,
-            party_one_id: a.partyOneId,
-            party_one_confirmed: Boolean(a.partyOneConfirmed),
-            party_one_statement: a.partyOneStatement || '',
-            party_two_id: a.partyTwoId,
-            party_two_confirmed: Boolean(a.partyTwoConfirmed),
-            party_two_statement: a.partyTwoStatement || '',
-            evidence_links: a.evidenceLinks || [],
-            status: a.status || 'pending',
-            resolution_notes: a.resolutionNotes || null,
-            created_at: a.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.disputes)) {
-      count += await safeUpsert(
-        client,
-        'disputes',
-        dbData.disputes
-          .filter((d: any) => commIds.has(d.communityId))
-          .map((d: any) => ({
-            id: d.id,
-            community_id: d.communityId,
-            contribution_id: d.contributionId,
-            filed_by_id: d.filedById,
-            reason: d.reason,
-            evidence_links: d.evidenceLinks || [],
-            assigned_reviewer_id: d.assignedReviewerId || null,
-            status: d.status || 'open',
-            resolution_notes: d.resolutionNotes || null,
-            audit_trail: d.auditTrail || [],
-            created_at: d.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.outcomes)) {
-      count += await safeUpsert(
-        client,
-        'outcomes',
-        dbData.outcomes
-          .filter((o: any) => commIds.has(o.communityId))
-          .map((o: any) => ({
-            id: o.id,
-            community_id: o.communityId,
-            objective: o.objective,
-            participating_member_ids: o.participatingMemberIds || [],
-            delivered_result: o.deliveredResult,
-            confirmation_status: o.confirmationStatus || 'pending',
-            evidence_urls: o.evidenceUrls || [],
-            date: o.date || new Date().toISOString(),
-            shareable: Boolean(o.shareable)
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.portfolioItems)) {
-      count += await safeUpsert(
-        client,
-        'portfolio_items',
-        dbData.portfolioItems.map((p: any) => ({
+    // 9. Remaining Domain Collections (only synced when dirty!)
+    count += await syncCollectionIfDirty('polls', 'polls', () =>
+      (dbData.polls || [])
+        .filter((p: any) => commIds.has(p.communityId))
+        .map((p: any) => ({
           id: p.id,
-          user_id: p.userId,
-          outcome_record_id: p.outcomeRecordId,
+          community_id: p.communityId,
+          creator_id: p.creatorId,
+          question: p.question,
+          question_ar: p.questionAr || null,
+          alternatives: p.alternatives || [],
+          status: p.status || 'open',
+          winning_alternative_id: p.winningAlternativeId || null,
+          execution_plan_id: p.executionPlanId || null,
+          created_at: p.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('plans', 'execution_plans', () =>
+      (dbData.plans || [])
+        .filter((p: any) => commIds.has(p.communityId))
+        .map((p: any) => ({
+          id: p.id,
+          community_id: p.communityId,
+          source_poll_id: p.sourcePollId || null,
           title: p.title,
-          role_description: p.roleDescription || '',
-          community_name: p.communityName || '',
-          featured: Boolean(p.featured),
-          is_public: p.isPublic !== false
+          agreed_outcome: p.agreedOutcome || null,
+          lead_owner_id: p.leadOwnerId || null,
+          deadline: p.deadline || null,
+          tasks: p.tasks || [],
+          status: p.status || 'draft',
+          created_at: p.createdAt || new Date().toISOString()
         }))
-      );
-    }
+    );
 
-    if (Array.isArray(dbData.knowledge)) {
-      count += await safeUpsert(
-        client,
-        'knowledge_articles',
-        dbData.knowledge
-          .filter((k: any) => commIds.has(k.communityId))
-          .map((k: any) => ({
-            id: k.id,
-            community_id: k.communityId,
-            title: k.title,
-            title_ar: k.titleAr || null,
-            content: k.content,
-            category: k.category || null,
-            author_id: k.authorId,
-            created_at: k.createdAt || new Date().toISOString(),
-            last_reviewed_date: k.lastReviewedDate || new Date().toISOString(),
-            review_due_interval_days: k.reviewDueIntervalDays || 30,
-            version: k.version || 1,
-            status: k.status || 'current',
-            sources: k.sources || [],
-            superseded_by_id: k.supersededById || null
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.sourceCards)) {
-      count += await safeUpsert(
-        client,
-        'source_cards',
-        dbData.sourceCards
-          .filter((s: any) => commIds.has(s.communityId))
-          .map((s: any) => ({
-            id: s.id,
-            community_id: s.communityId,
-            factual_claim: s.factualClaim,
-            primary_source: s.primarySource,
-            source_context: s.sourceContext || '',
-            reviewer_id: s.reviewerId,
-            reviewed_date: s.reviewedDate || new Date().toISOString(),
-            uncertainty_notes: s.uncertaintyNotes || null,
-            is_current: s.isCurrent !== false
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.links)) {
-      count += await safeUpsert(
-        client,
-        'action_links',
-        dbData.links
-          .filter((l: any) => commIds.has(l.communityId))
-          .map((l: any) => ({
-            id: l.id,
-            community_id: l.communityId,
-            link_type: l.linkType,
-            slug: l.slug,
-            title: l.title,
-            description: l.description || '',
-            target_entity_id: l.targetEntityId || null,
-            audience: l.audience || 'public',
-            required_role: l.requiredRole || null,
-            expires_at: l.expiresAt || null,
-            max_uses: l.maxUses ?? null,
-            is_revoked: Boolean(l.isRevoked),
-            referral_code: l.referralCode || null,
-            stats: l.stats || {},
-            created_at: l.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.events)) {
-      count += await safeUpsert(
-        client,
-        'community_events',
-        dbData.events
-          .filter((e: any) => commIds.has(e.communityId))
-          .map((e: any) => ({
-            id: e.id,
-            community_id: e.communityId,
-            title: e.title,
-            description: e.description || '',
-            date: e.date || new Date().toISOString(),
-            location: e.location || '',
-            rsvps: e.rsvps || [],
-            confirmed_attendees: e.confirmedAttendees || []
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.agentKits)) {
-      count += await safeUpsert(
-        client,
-        'agent_kits',
-        dbData.agentKits
-          .filter((k: any) => commIds.has(k.communityId))
-          .map((k: any) => ({
-            id: k.id,
-            community_id: k.communityId,
-            name: k.name,
-            name_ar: k.nameAr || null,
-            trigger_event: k.trigger,
-            conditions: k.conditions || '',
-            allowed_actions: k.allowedActions || [],
-            requires_human_approval: Boolean(k.requiresHumanApproval),
-            status: k.status || 'active',
-            execution_count: k.executionCount || 0,
-            last_executed_at: k.lastExecutedAt || null,
-            action_log: k.actionLog || []
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.notifications)) {
-      count += await safeUpsert(
-        client,
-        'notifications',
-        dbData.notifications
-          .slice(0, 300)
-          .filter((n: any) => commIds.has(n.communityId))
-          .map((n: any) => ({
-            id: n.id,
-            user_id: n.userId,
-            community_id: n.communityId,
-            title: n.title,
-            message: n.message,
-            link_url: n.linkUrl || '/hub',
-            type: n.type || 'event',
-            read: Boolean(n.read),
-            channel_attempts: n.channelAttempts || {},
-            created_at: n.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.announcements)) {
-      count += await safeUpsert(
-        client,
-        'announcements',
-        dbData.announcements
-          .filter((a: any) => commIds.has(a.communityId))
-          .map((a: any) => ({
-            id: a.id,
-            community_id: a.communityId,
-            author_id: a.authorId,
-            title: a.title,
-            message: a.message,
-            category: a.category || 'update',
-            pinned: Boolean(a.pinned),
-            channels: a.channels || {},
-            delivery_status: a.deliveryStatus || {},
-            created_at: a.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.inviteCodes)) {
-      count += await safeUpsert(
-        client,
-        'invite_codes',
-        dbData.inviteCodes
-          .filter((i: any) => commIds.has(i.communityId))
-          .map((i: any) => ({
-            id: i.id,
-            community_id: i.communityId,
-            code: i.code,
-            created_by: i.createdBy,
-            role_assigned: i.roleAssigned || 'member',
-            max_uses: i.maxUses || 1,
-            uses_count: i.usesCount || 0,
-            expires_at: i.expiresAt || null,
-            is_revoked: Boolean(i.isRevoked),
-            require_group_verification: Boolean(i.requireGroupVerification),
-            created_at: i.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.moderationActions)) {
-      count += await safeUpsert(
-        client,
-        'moderation_actions',
-        dbData.moderationActions
-          .filter((m: any) => commIds.has(m.communityId))
-          .map((m: any) => ({
-            id: m.id,
-            community_id: m.communityId,
-            target_user_id: m.targetUserId,
-            actor_id: m.actorId,
-            action: m.action,
-            reason: m.reason || '',
-            created_at: m.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.pendingCheckouts)) {
-      count += await safeUpsert(
-        client,
-        'pending_checkouts',
-        dbData.pendingCheckouts
-          .filter((p: any) => commIds.has(p.communityId))
-          .map((p: any) => ({
-            id: p.id,
-            community_id: p.communityId,
-            user_id: p.userId,
-            plan_id: p.planId,
-            provider: p.provider || 'whop',
-            checkout_url: p.checkoutUrl,
-            status: p.status || 'pending',
-            created_at: p.createdAt || new Date().toISOString(),
-            expires_at: p.expiresAt || new Date(Date.now() + 86400000).toISOString(),
-            completed_at: p.completedAt || null
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.scheduledPosts)) {
-      count += await safeUpsert(
-        client,
-        'scheduled_posts',
-        dbData.scheduledPosts
-          .filter((p: any) => commIds.has(p.communityId))
-          .map((p: any) => ({
-            id: p.id,
-            community_id: p.communityId,
-            author_id: p.authorId,
-            title: p.title,
-            message: p.message,
-            channels: p.channels || {},
-            scheduled_for: p.scheduledFor,
-            status: p.status || 'scheduled',
-            published_at: p.publishedAt || null,
-            error: p.error || null,
-            created_at: p.createdAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.communityApiKeys)) {
-      count += await safeUpsert(
-        client,
-        'community_api_keys',
-        dbData.communityApiKeys
-          .filter((k: any) => commIds.has(k.communityId))
-          .map((k: any) => ({
-            id: k.id,
-            community_id: k.communityId,
-            name: k.name,
-            key_prefix: k.keyPrefix,
-            key_hash: k.keyHash,
-            scopes: k.scopes || ['read'],
-            created_by: k.createdBy,
-            created_at: k.createdAt || new Date().toISOString(),
-            last_used_at: k.lastUsedAt || null,
-            revoked_at: k.revokedAt || null
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.outboundWebhooks)) {
-      count += await safeUpsert(
-        client,
-        'outbound_webhooks',
-        dbData.outboundWebhooks
-          .filter((w: any) => commIds.has(w.communityId))
-          .map((w: any) => ({
-            id: w.id,
-            community_id: w.communityId,
-            name: w.name,
-            url: w.url,
-            secret_hash: w.secretHash,
-            events: w.events || [],
-            active: Boolean(w.active),
-            created_by: w.createdBy,
-            created_at: w.createdAt || new Date().toISOString(),
-            last_triggered_at: w.lastTriggeredAt || null
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.webhookDeliveries)) {
-      const hookIds = new Set((dbData.outboundWebhooks || []).map((w: any) => w.id));
-      count += await safeUpsert(
-        client,
-        'webhook_deliveries',
-        dbData.webhookDeliveries
-          .slice(0, 200)
-          .filter((d: any) => commIds.has(d.communityId) && hookIds.has(d.webhookId))
-          .map((d: any) => ({
-            id: d.id,
-            webhook_id: d.webhookId,
-            community_id: d.communityId,
-            event_type: d.eventType,
-            status_code: d.statusCode ?? null,
-            success: Boolean(d.success),
-            error: d.error || null,
-            delivered_at: d.deliveredAt || new Date().toISOString()
-          }))
-      );
-    }
-
-    if (Array.isArray(dbData.webhookEvents)) {
-      count += await safeUpsert(
-        client,
-        'payment_webhook_events',
-        dbData.webhookEvents.slice(0, 200).map((e: any) => ({
+    count += await syncCollectionIfDirty('expertProfiles', 'expert_profiles', () =>
+      (dbData.expertProfiles || [])
+        .filter((e: any) => commIds.has(e.communityId))
+        .map((e: any) => ({
           id: e.id,
-          provider: e.provider || 'whop',
-          event_id: e.eventId,
-          event_type: e.eventType,
-          community_id: commIds.has(e.communityId) ? e.communityId : null,
-          payload: e.payload || {},
-          processed: Boolean(e.processed),
-          processed_at: e.processedAt || new Date().toISOString(),
-          error: e.error || null,
-          received_at: e.receivedAt || new Date().toISOString()
+          community_id: e.communityId,
+          member_id: e.memberId,
+          declared_skills: e.declaredSkills || [],
+          verified_specialties: e.verifiedSpecialties || [],
+          experience_bio: e.experienceBio || '',
+          available_hours_per_week: e.availableHoursPerWeek || 2,
+          assistance_categories: e.assistanceCategories || [],
+          available_slots: e.availableSlots || [],
+          total_consultations: e.totalConsultations || 0
         }))
-      );
-    }
+    );
 
-    if (Array.isArray(dbData.auditLogs)) {
-      count += await safeUpsert(
-        client,
-        'audit_logs',
-        dbData.auditLogs.slice(0, 250).map((a: any) => ({
+    count += await syncCollectionIfDirty('appointments', 'appointments', () =>
+      (dbData.appointments || [])
+        .filter((a: any) => commIds.has(a.communityId))
+        .map((a: any) => ({
           id: a.id,
-          community_id: a.communityId || null,
-          actor_id: a.actorId || null,
-          action: a.action || 'event',
-          details: a.details || null,
-          timestamp: a.timestamp || new Date().toISOString()
+          community_id: a.communityId,
+          expert_profile_id: a.expertProfileId,
+          member_id: a.memberId,
+          requested_slot: a.requestedSlot,
+          topic: a.topic,
+          status: a.status || 'requested',
+          created_at: a.createdAt || new Date().toISOString()
         }))
-      );
-    }
+    );
 
-    if (Array.isArray(dbData.botConversationStates)) {
+    count += await syncCollectionIfDirty('handoffs', 'task_handoffs', () =>
+      (dbData.handoffs || [])
+        .filter((h: any) => commIds.has(h.communityId))
+        .map((h: any) => ({
+          id: h.id,
+          community_id: h.communityId,
+          task_id: h.taskId,
+          previous_owner_id: h.previousOwnerId,
+          next_owner_id: h.nextOwnerId,
+          context_notes: h.contextNotes || null,
+          transferred_evidence: h.transferredEvidence || [],
+          accepted: Boolean(h.accepted),
+          transferred_at: h.transferredAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('intents', 'intents', () =>
+      (dbData.intents || [])
+        .filter((i: any) => commIds.has(i.communityId))
+        .map((i: any) => ({
+          id: i.id,
+          community_id: i.communityId,
+          member_id: i.memberId,
+          intent_type: i.intentType,
+          target_title: i.targetTitle || null,
+          target_id: i.targetId,
+          status: i.status || 'declared',
+          created_at: i.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('attestations', 'mutual_attestations', () =>
+      (dbData.attestations || [])
+        .filter((a: any) => commIds.has(a.communityId))
+        .map((a: any) => ({
+          id: a.id,
+          community_id: a.communityId,
+          related_objective: a.relatedObjective,
+          party_one_id: a.partyOneId,
+          party_one_confirmed: Boolean(a.partyOneConfirmed),
+          party_one_statement: a.partyOneStatement || '',
+          party_two_id: a.partyTwoId,
+          party_two_confirmed: Boolean(a.partyTwoConfirmed),
+          party_two_statement: a.partyTwoStatement || '',
+          evidence_links: a.evidenceLinks || [],
+          status: a.status || 'pending',
+          resolution_notes: a.resolutionNotes || null,
+          created_at: a.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('disputes', 'disputes', () =>
+      (dbData.disputes || [])
+        .filter((d: any) => commIds.has(d.communityId))
+        .map((d: any) => ({
+          id: d.id,
+          community_id: d.communityId,
+          contribution_id: d.contributionId,
+          filed_by_id: d.filedById,
+          reason: d.reason,
+          evidence_links: d.evidenceLinks || [],
+          assigned_reviewer_id: d.assignedReviewerId || null,
+          status: d.status || 'open',
+          resolution_notes: d.resolutionNotes || null,
+          audit_trail: d.auditTrail || [],
+          created_at: d.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('outcomes', 'outcomes', () =>
+      (dbData.outcomes || [])
+        .filter((o: any) => commIds.has(o.communityId))
+        .map((o: any) => ({
+          id: o.id,
+          community_id: o.communityId,
+          objective: o.objective,
+          participating_member_ids: o.participatingMemberIds || [],
+          delivered_result: o.deliveredResult,
+          confirmation_status: o.confirmationStatus || 'pending',
+          evidence_urls: o.evidenceUrls || [],
+          date: o.date || new Date().toISOString(),
+          shareable: Boolean(o.shareable)
+        }))
+    );
+
+    count += await syncCollectionIfDirty('portfolioItems', 'portfolio_items', () =>
+      (dbData.portfolioItems || []).map((p: any) => ({
+        id: p.id,
+        user_id: p.userId,
+        outcome_record_id: p.outcomeRecordId,
+        title: p.title,
+        role_description: p.roleDescription || '',
+        community_name: p.communityName || '',
+        featured: Boolean(p.featured),
+        is_public: p.isPublic !== false
+      }))
+    );
+
+    count += await syncCollectionIfDirty('knowledge', 'knowledge_articles', () =>
+      (dbData.knowledge || [])
+        .filter((k: any) => commIds.has(k.communityId))
+        .map((k: any) => ({
+          id: k.id,
+          community_id: k.communityId,
+          title: k.title,
+          title_ar: k.titleAr || null,
+          content: k.content,
+          category: k.category || null,
+          author_id: k.authorId,
+          created_at: k.createdAt || new Date().toISOString(),
+          last_reviewed_date: k.lastReviewedDate || new Date().toISOString(),
+          review_due_interval_days: k.reviewDueIntervalDays || 30,
+          version: k.version || 1,
+          status: k.status || 'current',
+          sources: k.sources || [],
+          superseded_by_id: k.supersededById || null
+        }))
+    );
+
+    count += await syncCollectionIfDirty('sourceCards', 'source_cards', () =>
+      (dbData.sourceCards || [])
+        .filter((s: any) => commIds.has(s.communityId))
+        .map((s: any) => ({
+          id: s.id,
+          community_id: s.communityId,
+          factual_claim: s.factualClaim,
+          primary_source: s.primarySource,
+          source_context: s.sourceContext || '',
+          reviewer_id: s.reviewerId,
+          reviewed_date: s.reviewedDate || new Date().toISOString(),
+          uncertainty_notes: s.uncertaintyNotes || null,
+          is_current: s.isCurrent !== false
+        }))
+    );
+
+    count += await syncCollectionIfDirty('links', 'action_links', () =>
+      (dbData.links || [])
+        .filter((l: any) => commIds.has(l.communityId))
+        .map((l: any) => ({
+          id: l.id,
+          community_id: l.communityId,
+          link_type: l.linkType,
+          slug: l.slug,
+          title: l.title,
+          description: l.description || '',
+          target_entity_id: l.targetEntityId || null,
+          audience: l.audience || 'public',
+          required_role: l.requiredRole || null,
+          expires_at: l.expiresAt || null,
+          max_uses: l.maxUses ?? null,
+          is_revoked: Boolean(l.isRevoked),
+          referral_code: l.referralCode || null,
+          stats: l.stats || {},
+          created_at: l.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('events', 'community_events', () =>
+      (dbData.events || [])
+        .filter((e: any) => commIds.has(e.communityId))
+        .map((e: any) => ({
+          id: e.id,
+          community_id: e.communityId,
+          title: e.title,
+          description: e.description || '',
+          date: e.date || new Date().toISOString(),
+          location: e.location || '',
+          rsvps: e.rsvps || [],
+          confirmed_attendees: e.confirmedAttendees || []
+        }))
+    );
+
+    count += await syncCollectionIfDirty('agentKits', 'agent_kits', () =>
+      (dbData.agentKits || [])
+        .filter((k: any) => commIds.has(k.communityId))
+        .map((k: any) => ({
+          id: k.id,
+          community_id: k.communityId,
+          name: k.name,
+          name_ar: k.nameAr || null,
+          trigger_event: k.trigger,
+          conditions: k.conditions || '',
+          allowed_actions: k.allowedActions || [],
+          requires_human_approval: Boolean(k.requiresHumanApproval),
+          status: k.status || 'active',
+          execution_count: k.executionCount || 0,
+          last_executed_at: k.lastExecutedAt || null,
+          action_log: k.actionLog || []
+        }))
+    );
+
+    count += await syncCollectionIfDirty('notifications', 'notifications', () =>
+      (dbData.notifications || [])
+        .slice(0, 300)
+        .filter((n: any) => commIds.has(n.communityId))
+        .map((n: any) => ({
+          id: n.id,
+          user_id: n.userId,
+          community_id: n.communityId,
+          title: n.title,
+          message: n.message,
+          link_url: n.linkUrl || '/hub',
+          type: n.type || 'event',
+          read: Boolean(n.read),
+          channel_attempts: n.channelAttempts || {},
+          created_at: n.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('announcements', 'announcements', () =>
+      (dbData.announcements || [])
+        .filter((a: any) => commIds.has(a.communityId))
+        .map((a: any) => ({
+          id: a.id,
+          community_id: a.communityId,
+          author_id: a.authorId,
+          title: a.title,
+          message: a.message,
+          category: a.category || 'update',
+          pinned: Boolean(a.pinned),
+          channels: a.channels || {},
+          delivery_status: a.deliveryStatus || {},
+          created_at: a.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('inviteCodes', 'invite_codes', () =>
+      (dbData.inviteCodes || [])
+        .filter((i: any) => commIds.has(i.communityId))
+        .map((i: any) => ({
+          id: i.id,
+          community_id: i.communityId,
+          code: i.code,
+          created_by: i.createdBy,
+          role_assigned: i.roleAssigned || 'member',
+          max_uses: i.maxUses || 1,
+          uses_count: i.usesCount || 0,
+          expires_at: i.expiresAt || null,
+          is_revoked: Boolean(i.isRevoked),
+          require_group_verification: Boolean(i.requireGroupVerification),
+          created_at: i.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('moderationActions', 'moderation_actions', () =>
+      (dbData.moderationActions || [])
+        .filter((m: any) => commIds.has(m.communityId))
+        .map((m: any) => ({
+          id: m.id,
+          community_id: m.communityId,
+          target_user_id: m.targetUserId,
+          actor_id: m.actorId,
+          action: m.action,
+          reason: m.reason || '',
+          created_at: m.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('pendingCheckouts', 'pending_checkouts', () =>
+      (dbData.pendingCheckouts || [])
+        .filter((p: any) => commIds.has(p.communityId))
+        .map((p: any) => ({
+          id: p.id,
+          community_id: p.communityId,
+          user_id: p.userId,
+          plan_id: p.planId,
+          provider: p.provider || 'whop',
+          checkout_url: p.checkoutUrl,
+          status: p.status || 'pending',
+          created_at: p.createdAt || new Date().toISOString(),
+          expires_at: p.expiresAt || new Date(Date.now() + 86400000).toISOString(),
+          completed_at: p.completedAt || null
+        }))
+    );
+
+    count += await syncCollectionIfDirty('scheduledPosts', 'scheduled_posts', () =>
+      (dbData.scheduledPosts || [])
+        .filter((p: any) => commIds.has(p.communityId))
+        .map((p: any) => ({
+          id: p.id,
+          community_id: p.communityId,
+          author_id: p.authorId,
+          title: p.title,
+          message: p.message,
+          channels: p.channels || {},
+          scheduled_for: p.scheduledFor,
+          status: p.status || 'scheduled',
+          published_at: p.publishedAt || null,
+          error: p.error || null,
+          created_at: p.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('communityApiKeys', 'community_api_keys', () =>
+      (dbData.communityApiKeys || [])
+        .filter((k: any) => commIds.has(k.communityId))
+        .map((k: any) => ({
+          id: k.id,
+          community_id: k.communityId,
+          name: k.name,
+          key_prefix: k.keyPrefix,
+          key_hash: k.keyHash,
+          scopes: k.scopes || ['read'],
+          created_by: k.createdBy,
+          created_at: k.createdAt || new Date().toISOString(),
+          last_used_at: k.lastUsedAt || null,
+          revoked_at: k.revokedAt || null
+        }))
+    );
+
+    count += await syncCollectionIfDirty('outboundWebhooks', 'outbound_webhooks', () =>
+      (dbData.outboundWebhooks || [])
+        .filter((w: any) => commIds.has(w.communityId))
+        .map((w: any) => ({
+          id: w.id,
+          community_id: w.communityId,
+          name: w.name,
+          url: w.url,
+          secret_hash: w.secretHash,
+          events: w.events || [],
+          active: Boolean(w.active),
+          created_by: w.createdBy,
+          created_at: w.createdAt || new Date().toISOString(),
+          last_triggered_at: w.lastTriggeredAt || null
+        }))
+    );
+
+    count += await syncCollectionIfDirty('webhookDeliveries', 'webhook_deliveries', () => {
+      const hookIds = new Set((dbData.outboundWebhooks || []).map((w: any) => w.id));
+      return (dbData.webhookDeliveries || [])
+        .slice(0, 200)
+        .filter((d: any) => commIds.has(d.communityId) && hookIds.has(d.webhookId))
+        .map((d: any) => ({
+          id: d.id,
+          webhook_id: d.webhookId,
+          community_id: d.communityId,
+          event_type: d.eventType,
+          status_code: d.statusCode ?? null,
+          success: Boolean(d.success),
+          error: d.error || null,
+          delivered_at: d.deliveredAt || new Date().toISOString()
+        }));
+    });
+
+    count += await syncCollectionIfDirty('webhookEvents', 'payment_webhook_events', () =>
+      (dbData.webhookEvents || []).slice(0, 200).map((e: any) => ({
+        id: e.id,
+        provider: e.provider || 'whop',
+        event_id: e.eventId,
+        event_type: e.eventType,
+        community_id: commIds.has(e.communityId) ? e.communityId : null,
+        payload: e.payload || {},
+        processed: Boolean(e.processed),
+        processed_at: e.processedAt || new Date().toISOString(),
+        error: e.error || null,
+        received_at: e.receivedAt || new Date().toISOString()
+      }))
+    );
+
+    count += await syncCollectionIfDirty('auditLogs', 'audit_logs', () =>
+      (dbData.auditLogs || []).slice(0, 250).map((a: any) => ({
+        id: a.id,
+        community_id: a.communityId || null,
+        actor_id: a.actorId || null,
+        action: a.action || 'event',
+        details: a.details || null,
+        timestamp: a.timestamp || new Date().toISOString()
+      }))
+    );
+
+    count += await syncCollectionIfDirty('botConversationStates', 'bot_conversation_states', () => {
       const nowMs = Date.now();
-      const activeStates = dbData.botConversationStates.filter(
-        (s: any) => s.expiresAt && new Date(s.expiresAt).getTime() > nowMs
-      );
-      count += await safeUpsert(
-        client,
-        'bot_conversation_states',
-        activeStates.slice(0, 300).map((s: any) => ({
+      return (dbData.botConversationStates || [])
+        .filter((s: any) => s.expiresAt && new Date(s.expiresAt).getTime() > nowMs)
+        .slice(0, 300)
+        .map((s: any) => ({
           id: s.id,
           platform: s.platform,
           external_user_id: s.externalUserId,
@@ -1452,48 +1467,67 @@ export async function syncDatabaseToSupabase(
           created_at: s.createdAt || new Date().toISOString(),
           updated_at: s.updatedAt || new Date().toISOString(),
           expires_at: s.expiresAt
-        }))
-      );
-    }
+        }));
+    });
 
-    if (Array.isArray(dbData.botInteractionLogs)) {
-      count += await safeUpsert(
-        client,
-        'bot_interaction_logs',
-        dbData.botInteractionLogs.slice(0, 300).map((l: any) => ({
-          id: l.id,
-          platform: l.platform,
-          community_id: l.communityId || null,
-          external_user_id: l.externalUserId || null,
-          user_id: l.userId || null,
-          chat_id: l.chatId || null,
-          interaction_type: l.interactionType || 'command',
-          action_name: l.actionName || 'unknown',
-          status: l.status || 'ok',
-          error_message: l.errorMessage || null,
-          latency_ms: l.latencyMs ?? null,
-          metadata: l.metadata || {},
-          created_at: l.createdAt || new Date().toISOString()
-        }))
-      );
-    }
-
-    await safeUpsert(
-      client,
-      'app_state_kv',
-      [
-        {
-          key: 'singleton_state',
-          value: {
-            dataMode: dbData.dataMode || 'production',
-            processedInteractionIds: (dbData.processedInteractionIds || []).slice(0, 500)
-          },
-          updated_at: new Date().toISOString()
-        }
-      ],
-      'key',
-      criticalErrors
+    count += await syncCollectionIfDirty('botInteractionLogs', 'bot_interaction_logs', () =>
+      (dbData.botInteractionLogs || []).slice(0, 300).map((l: any) => ({
+        id: l.id,
+        platform: l.platform,
+        community_id: l.communityId || null,
+        external_user_id: l.externalUserId || null,
+        user_id: l.userId || null,
+        chat_id: l.chatId || null,
+        interaction_type: l.interactionType || 'command',
+        action_name: l.actionName || 'unknown',
+        status: l.status || 'ok',
+        error_message: l.errorMessage || null,
+        latency_ms: l.latencyMs ?? null,
+        metadata: l.metadata || {},
+        created_at: l.createdAt || new Date().toISOString()
+      }))
     );
+
+    const singletonValue = {
+      dataMode: dbData.dataMode || 'production',
+      processedInteractionIds: (dbData.processedInteractionIds || []).slice(0, 500)
+    };
+    const kvRows: Array<{ key: string; value: any; updated_at: string }> = [];
+    if (isCollectionDirty('singleton_state', singletonValue)) {
+      kvRows.push({
+        key: 'singleton_state',
+        value: singletonValue,
+        updated_at: new Date().toISOString()
+      });
+    }
+
+    if (hydratedFullSnapshotUrls.has(urlPrefix)) {
+      const fullSnapshotPayload = buildFullSnapshotPayload(dbData);
+      if (isCollectionDirty('full_db_snapshot_v1', fullSnapshotPayload)) {
+        kvRows.push({
+          key: 'full_db_snapshot_v1',
+          value: fullSnapshotPayload,
+          updated_at: new Date().toISOString()
+        });
+      }
+    }
+
+    if (kvRows.length > 0) {
+      const errBefore = criticalErrors.length;
+      await safeUpsert(client, 'app_state_kv', kvRows, 'key', criticalErrors);
+      if (criticalErrors.length === errBefore) {
+        for (const r of kvRows) {
+          nextDigestsToCommit.push({
+            key: `${urlPrefix}::${r.key}`,
+            digest: computeCollectionDigest(r.value)
+          });
+        }
+      }
+    }
+
+    for (const item of nextDigestsToCommit) {
+      tableSyncSignatures.set(item.key, item.digest);
+    }
 
     if (criticalErrors.length > 0) {
       return { success: false, syncedCount: count, error: criticalErrors.join('; ') };
@@ -1519,9 +1553,15 @@ async function safeSelect(client: SupabaseClient, table: string, orderCol?: stri
 }
 
 /**
- * Hydrate complete database state from Supabase PostgreSQL (Edge / Cloudflare Workers Native)
+ * Hydrate database state from Supabase PostgreSQL (Edge / Cloudflare Workers Native).
+ * - scope = 'auth': queries only the 10 core auth/routing tables (10 subrequests).
+ * - scope = 'full': queries the 10 core tables + app_state_kv snapshot fast-path (10 subrequests when snapshot exists),
+ *   falling back to full relational table scan only when full_db_snapshot_v1 has not yet been written.
  */
-export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): Promise<any | null> {
+export async function hydrateDatabaseFromSupabase(
+  explicitEnv?: CloudflareEnv,
+  scope: HydrationScope = 'full'
+): Promise<any | null> {
   const client = getSupabaseClient(explicitEnv);
   if (!client) return null;
 
@@ -1532,99 +1572,148 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       sessionsRes,
       commsRes,
       memsRes,
-      reqsRes,
-      offersRes,
-      tasksRes,
-      contribsRes,
-      subsRes,
-      refsRes,
-      idChallengesRes,
-      grpChallengesRes,
-      auditLogsRes,
-      pollsRows,
-      plansRows,
-      expertsRows,
-      appointmentsRows,
-      handoffsRows,
-      intentsRows,
-      attestationsRows,
-      disputesRows,
-      outcomesRows,
-      portfolioRows,
-      knowledgeRows,
-      sourceCardRows,
-      linksRows,
-      eventsRows,
-      agentKitsRows,
-      notificationsRows,
-      announcementsRows,
-      inviteCodesRows,
-      moderationRows,
-      pendingCheckoutsRows,
-      scheduledPostsRows,
-      apiKeysRows,
-      outboundWebhooksRows,
-      webhookDeliveriesRows,
-      paymentEventsRows,
-      botStatesRows,
-      botLogsRows,
-      kvRows,
       extAuthRows,
       commConnsRows,
       extMemsRows,
-      entryTicketsRows
+      entryTicketsRows,
+      kvRows
     ] = await Promise.all([
       client.from('users').select('*'),
       client.from('auth_accounts').select('*'),
       client.from('auth_sessions').select('*'),
       client.from('communities').select('*'),
       client.from('memberships').select('*'),
-      client.from('requests').select('*'),
-      client.from('offers').select('*'),
-      client.from('tasks').select('*'),
-      client.from('contributions').select('*'),
-      client.from('subscriptions').select('*'),
-      client.from('referrals').select('*'),
-      client.from('identity_challenges').select('*'),
-      client.from('group_connection_challenges').select('*'),
-      client.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(250),
-      safeSelect(client, 'polls'),
-      safeSelect(client, 'execution_plans'),
-      safeSelect(client, 'expert_profiles'),
-      safeSelect(client, 'appointments'),
-      safeSelect(client, 'task_handoffs'),
-      safeSelect(client, 'intents'),
-      safeSelect(client, 'mutual_attestations'),
-      safeSelect(client, 'disputes'),
-      safeSelect(client, 'outcomes'),
-      safeSelect(client, 'portfolio_items'),
-      safeSelect(client, 'knowledge_articles'),
-      safeSelect(client, 'source_cards'),
-      safeSelect(client, 'action_links'),
-      safeSelect(client, 'community_events'),
-      safeSelect(client, 'agent_kits'),
-      safeSelect(client, 'notifications', 'created_at', 300),
-      safeSelect(client, 'announcements', 'created_at', 100),
-      safeSelect(client, 'invite_codes'),
-      safeSelect(client, 'moderation_actions', 'created_at', 200),
-      safeSelect(client, 'pending_checkouts'),
-      safeSelect(client, 'scheduled_posts'),
-      safeSelect(client, 'community_api_keys'),
-      safeSelect(client, 'outbound_webhooks'),
-      safeSelect(client, 'webhook_deliveries', 'delivered_at', 200),
-      safeSelect(client, 'payment_webhook_events', 'received_at', 200),
-      safeSelect(client, 'bot_conversation_states', 'updated_at', 300),
-      safeSelect(client, 'bot_interaction_logs', 'created_at', 300),
-      safeSelect(client, 'app_state_kv'),
       safeSelect(client, 'external_auth_accounts'),
       safeSelect(client, 'community_connections'),
       safeSelect(client, 'external_memberships'),
-      safeSelect(client, 'membership_entry_tickets', 'created_at', 250)
+      safeSelect(client, 'membership_entry_tickets', 'created_at', 250),
+      safeSelect(client, 'app_state_kv')
     ]);
 
     if (usersRes.error || commsRes.error) {
       console.warn('[Supabase Hydrate Warning] Failed to query primary tables:', usersRes.error?.message || commsRes.error?.message);
       return null;
+    }
+
+    const singletonKv = (kvRows || []).find((row: any) => row.key === 'singleton_state')?.value || null;
+    const fullSnapshotKv = (kvRows || []).find((row: any) => row.key === 'full_db_snapshot_v1')?.value || null;
+
+    let reqsRes: any = { data: [] };
+    let offersRes: any = { data: [] };
+    let tasksRes: any = { data: [] };
+    let contribsRes: any = { data: [] };
+    let subsRes: any = { data: [] };
+    let refsRes: any = { data: [] };
+    let idChallengesRes: any = { data: [] };
+    let grpChallengesRes: any = { data: [] };
+    let auditLogsRes: any = { data: [] };
+    let pollsRows: any[] = [];
+    let plansRows: any[] = [];
+    let expertsRows: any[] = [];
+    let appointmentsRows: any[] = [];
+    let handoffsRows: any[] = [];
+    let intentsRows: any[] = [];
+    let attestationsRows: any[] = [];
+    let disputesRows: any[] = [];
+    let outcomesRows: any[] = [];
+    let portfolioRows: any[] = [];
+    let knowledgeRows: any[] = [];
+    let sourceCardRows: any[] = [];
+    let linksRows: any[] = [];
+    let eventsRows: any[] = [];
+    let agentKitsRows: any[] = [];
+    let notificationsRows: any[] = [];
+    let announcementsRows: any[] = [];
+    let inviteCodesRows: any[] = [];
+    let moderationRows: any[] = [];
+    let pendingCheckoutsRows: any[] = [];
+    let scheduledPostsRows: any[] = [];
+    let apiKeysRows: any[] = [];
+    let outboundWebhooksRows: any[] = [];
+    let webhookDeliveriesRows: any[] = [];
+    let paymentEventsRows: any[] = [];
+    let botStatesRows: any[] = [];
+    let botLogsRows: any[] = [];
+    const useSnapshotFastPath =
+      scope === 'full' && fullSnapshotKv && typeof fullSnapshotKv === 'object' && Array.isArray(fullSnapshotKv.requests);
+
+    if (scope === 'full' && !useSnapshotFastPath) {
+      const domainResults = await Promise.all([
+        client.from('requests').select('*'),
+        client.from('offers').select('*'),
+        client.from('tasks').select('*'),
+        client.from('contributions').select('*'),
+        client.from('subscriptions').select('*'),
+        client.from('referrals').select('*'),
+        client.from('identity_challenges').select('*'),
+        client.from('group_connection_challenges').select('*'),
+        client.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(250),
+        safeSelect(client, 'polls'),
+        safeSelect(client, 'execution_plans'),
+        safeSelect(client, 'expert_profiles'),
+        safeSelect(client, 'appointments'),
+        safeSelect(client, 'task_handoffs'),
+        safeSelect(client, 'intents'),
+        safeSelect(client, 'mutual_attestations'),
+        safeSelect(client, 'disputes'),
+        safeSelect(client, 'outcomes'),
+        safeSelect(client, 'portfolio_items'),
+        safeSelect(client, 'knowledge_articles'),
+        safeSelect(client, 'source_cards'),
+        safeSelect(client, 'action_links'),
+        safeSelect(client, 'community_events'),
+        safeSelect(client, 'agent_kits'),
+        safeSelect(client, 'notifications', 'created_at', 300),
+        safeSelect(client, 'announcements', 'created_at', 100),
+        safeSelect(client, 'invite_codes'),
+        safeSelect(client, 'moderation_actions', 'created_at', 200),
+        safeSelect(client, 'pending_checkouts'),
+        safeSelect(client, 'scheduled_posts'),
+        safeSelect(client, 'community_api_keys'),
+        safeSelect(client, 'outbound_webhooks'),
+        safeSelect(client, 'webhook_deliveries', 'delivered_at', 200),
+        safeSelect(client, 'payment_webhook_events', 'received_at', 200),
+        safeSelect(client, 'bot_conversation_states', 'updated_at', 300),
+        safeSelect(client, 'bot_interaction_logs', 'created_at', 300)
+      ]);
+      [
+        reqsRes,
+        offersRes,
+        tasksRes,
+        contribsRes,
+        subsRes,
+        refsRes,
+        idChallengesRes,
+        grpChallengesRes,
+        auditLogsRes,
+        pollsRows,
+        plansRows,
+        expertsRows,
+        appointmentsRows,
+        handoffsRows,
+        intentsRows,
+        attestationsRows,
+        disputesRows,
+        outcomesRows,
+        portfolioRows,
+        knowledgeRows,
+        sourceCardRows,
+        linksRows,
+        eventsRows,
+        agentKitsRows,
+        notificationsRows,
+        announcementsRows,
+        inviteCodesRows,
+        moderationRows,
+        pendingCheckoutsRows,
+        scheduledPostsRows,
+        apiKeysRows,
+        outboundWebhooksRows,
+        webhookDeliveriesRows,
+        paymentEventsRows,
+        botStatesRows,
+        botLogsRows
+      ] = domainResults;
     }
 
     const users = (usersRes.data || []).map((u: any) => ({
@@ -1717,6 +1806,123 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       warningsCount: m.warnings_count ?? 0,
       moderationNote: m.moderation_note || undefined
     }));
+
+    const mappedExternalAuthAccounts = (extAuthRows || []).map((a: any) => ({
+      id: a.id,
+      userId: a.user_id,
+      provider: a.provider,
+      providerUserId: a.provider_user_id,
+      providerUsername: a.provider_username || undefined,
+      providerEmail: a.provider_email || undefined,
+      verifiedEmail: Boolean(a.verified_email),
+      linkedAt: a.linked_at,
+      lastAuthenticatedAt: a.last_authenticated_at || undefined
+    }));
+
+    const mappedCommunityConnections = (commConnsRows || []).map((c: any) => ({
+      id: c.id,
+      communityId: c.community_id,
+      platform: c.platform,
+      externalChatId: c.external_chat_id,
+      externalChatName: c.external_chat_name || '',
+      connectionStatus: c.connection_status || 'connected_and_verified',
+      botInstalled: Boolean(c.bot_installed),
+      permissionsVerified: Boolean(c.permissions_verified),
+      connectedBy: c.connected_by || undefined,
+      connectedAt: c.connected_at,
+      lastVerifiedAt: c.last_verified_at || undefined
+    }));
+
+    const mappedExternalMemberships = (extMemsRows || []).map((em: any) => ({
+      id: em.id,
+      platform: em.platform,
+      externalChatId: em.external_chat_id,
+      externalUserId: em.external_user_id,
+      communityId: em.community_id,
+      userId: em.user_id || undefined,
+      status: em.status || 'verified',
+      verificationMethod: em.verification_method || undefined,
+      lastVerifiedAt: em.last_verified_at
+    }));
+
+    const mappedMembershipEntryTickets = (entryTicketsRows || []).map((t: any) => ({
+      id: t.id,
+      tokenHash: t.token_hash,
+      platform: t.platform,
+      externalUserId: t.external_user_id,
+      externalChatId: t.external_chat_id,
+      communityId: t.community_id,
+      userId: t.user_id || undefined,
+      status: t.status || 'active',
+      createdAt: t.created_at,
+      expiresAt: t.expires_at,
+      usedAt: t.used_at || undefined
+    }));
+
+    const baseCoreState = {
+      hydratedScope: scope,
+      usedSnapshotFastPath: useSnapshotFastPath,
+      users,
+      authAccounts,
+      sessions,
+      communities,
+      memberships,
+      externalAuthAccounts: mappedExternalAuthAccounts,
+      communityConnections: mappedCommunityConnections,
+      externalMemberships: mappedExternalMemberships,
+      membershipEntryTickets: mappedMembershipEntryTickets,
+      dataMode: singletonKv?.dataMode || undefined,
+      processedInteractionIds: Array.isArray(singletonKv?.processedInteractionIds)
+        ? singletonKv.processedInteractionIds
+        : undefined
+    };
+
+    if (scope === 'auth') {
+      return baseCoreState;
+    }
+
+    if (useSnapshotFastPath) {
+      const snap = fullSnapshotKv as Record<string, any>;
+      return {
+        ...baseCoreState,
+        requests: Array.isArray(snap.requests) ? snap.requests : [],
+        offers: Array.isArray(snap.offers) ? snap.offers : [],
+        tasks: Array.isArray(snap.tasks) ? snap.tasks : [],
+        contributions: Array.isArray(snap.contributions) ? snap.contributions : [],
+        subscriptions: Array.isArray(snap.subscriptions) ? snap.subscriptions : [],
+        referrals: Array.isArray(snap.referrals) ? snap.referrals : [],
+        identityChallenges: Array.isArray(snap.identityChallenges) ? snap.identityChallenges : [],
+        groupConnectionChallenges: Array.isArray(snap.groupConnectionChallenges) ? snap.groupConnectionChallenges : [],
+        auditLogs: Array.isArray(snap.auditLogs) ? snap.auditLogs : [],
+        polls: Array.isArray(snap.polls) ? snap.polls : [],
+        plans: Array.isArray(snap.plans) ? snap.plans : [],
+        expertProfiles: Array.isArray(snap.expertProfiles) ? snap.expertProfiles : [],
+        appointments: Array.isArray(snap.appointments) ? snap.appointments : [],
+        handoffs: Array.isArray(snap.handoffs) ? snap.handoffs : [],
+        intents: Array.isArray(snap.intents) ? snap.intents : [],
+        attestations: Array.isArray(snap.attestations) ? snap.attestations : [],
+        disputes: Array.isArray(snap.disputes) ? snap.disputes : [],
+        outcomes: Array.isArray(snap.outcomes) ? snap.outcomes : [],
+        portfolioItems: Array.isArray(snap.portfolioItems) ? snap.portfolioItems : [],
+        knowledge: Array.isArray(snap.knowledge) ? snap.knowledge : [],
+        sourceCards: Array.isArray(snap.sourceCards) ? snap.sourceCards : [],
+        links: Array.isArray(snap.links) ? snap.links : [],
+        events: Array.isArray(snap.events) ? snap.events : [],
+        agentKits: Array.isArray(snap.agentKits) ? snap.agentKits : [],
+        notifications: Array.isArray(snap.notifications) ? snap.notifications : [],
+        announcements: Array.isArray(snap.announcements) ? snap.announcements : [],
+        inviteCodes: Array.isArray(snap.inviteCodes) ? snap.inviteCodes : [],
+        moderationActions: Array.isArray(snap.moderationActions) ? snap.moderationActions : [],
+        pendingCheckouts: Array.isArray(snap.pendingCheckouts) ? snap.pendingCheckouts : [],
+        scheduledPosts: Array.isArray(snap.scheduledPosts) ? snap.scheduledPosts : [],
+        communityApiKeys: Array.isArray(snap.communityApiKeys) ? snap.communityApiKeys : [],
+        outboundWebhooks: Array.isArray(snap.outboundWebhooks) ? snap.outboundWebhooks : [],
+        webhookDeliveries: Array.isArray(snap.webhookDeliveries) ? snap.webhookDeliveries : [],
+        webhookEvents: Array.isArray(snap.webhookEvents) ? snap.webhookEvents : [],
+        botConversationStates: Array.isArray(snap.botConversationStates) ? snap.botConversationStates : [],
+        botInteractionLogs: Array.isArray(snap.botInteractionLogs) ? snap.botInteractionLogs : []
+      };
+    }
 
     const reqCommunityMap = new Map<string, string>();
     const requests = (reqsRes.data || []).map((r: any) => {
@@ -1864,14 +2070,8 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
       timestamp: a.timestamp
     }));
 
-    const singletonKv = (kvRows || []).find((row: any) => row.key === 'singleton_state')?.value || null;
-
     return {
-      users,
-      authAccounts,
-      sessions,
-      communities,
-      memberships,
+      ...baseCoreState,
       requests,
       offers,
       tasks,
@@ -2209,59 +2409,7 @@ export async function hydrateDatabaseFromSupabase(explicitEnv?: CloudflareEnv): 
         latencyMs: l.latency_ms ?? undefined,
         metadata: l.metadata || {},
         createdAt: l.created_at
-      })),
-      externalAuthAccounts: (extAuthRows || []).map((a: any) => ({
-        id: a.id,
-        userId: a.user_id,
-        provider: a.provider,
-        providerUserId: a.provider_user_id,
-        providerUsername: a.provider_username || undefined,
-        providerEmail: a.provider_email || undefined,
-        verifiedEmail: Boolean(a.verified_email),
-        linkedAt: a.linked_at,
-        lastAuthenticatedAt: a.last_authenticated_at || undefined
-      })),
-      communityConnections: (commConnsRows || []).map((c: any) => ({
-        id: c.id,
-        communityId: c.community_id,
-        platform: c.platform,
-        externalChatId: c.external_chat_id,
-        externalChatName: c.external_chat_name || '',
-        connectionStatus: c.connection_status || 'connected_and_verified',
-        botInstalled: Boolean(c.bot_installed),
-        permissionsVerified: Boolean(c.permissions_verified),
-        connectedBy: c.connected_by || undefined,
-        connectedAt: c.connected_at,
-        lastVerifiedAt: c.last_verified_at || undefined
-      })),
-      externalMemberships: (extMemsRows || []).map((em: any) => ({
-        id: em.id,
-        platform: em.platform,
-        externalChatId: em.external_chat_id,
-        externalUserId: em.external_user_id,
-        communityId: em.community_id,
-        userId: em.user_id || undefined,
-        status: em.status || 'verified',
-        verificationMethod: em.verification_method || undefined,
-        lastVerifiedAt: em.last_verified_at
-      })),
-      membershipEntryTickets: (entryTicketsRows || []).map((t: any) => ({
-        id: t.id,
-        tokenHash: t.token_hash,
-        platform: t.platform,
-        externalUserId: t.external_user_id,
-        externalChatId: t.external_chat_id,
-        communityId: t.community_id,
-        userId: t.user_id || undefined,
-        status: t.status || 'active',
-        createdAt: t.created_at,
-        expiresAt: t.expires_at,
-        usedAt: t.used_at || undefined
-      })),
-      dataMode: singletonKv?.dataMode || undefined,
-      processedInteractionIds: Array.isArray(singletonKv?.processedInteractionIds)
-        ? singletonKv.processedInteractionIds
-        : undefined
+      }))
     };
   } catch (err: any) {
     console.error('[Supabase Hydrate Exception]:', err.message);

@@ -86,7 +86,7 @@ export async function GET(req: NextRequest, _context?: any) {
   const isUserAuthMode = state.startsWith('os_discord_user_') || storedStateObj?.mode === 'user' || storedStateObj?.mode === 'user_oauth';
   const intent: 'owner' | 'member' =
     storedStateObj?.intent === 'owner' || state.includes('_owner_') ? 'owner' : 'member';
-  await ensureDatabaseHydrated(env);
+  await ensureDatabaseHydrated(env, { scope: 'auth' });
   const existingUser = await getAuthenticatedUserFromRequest(req, env);
   const db = getDatabase();
 

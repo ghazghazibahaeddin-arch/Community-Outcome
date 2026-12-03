@@ -1,6 +1,6 @@
 // Community OS — System Health & Non-Secret Live Readiness Probe
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureDatabaseHydrated, dbOperations, isCloudflareWorkerRuntime } from '@/lib/db/store';
+import { dbOperations, isCloudflareWorkerRuntime } from '@/lib/db/store';
 import { probeSupabaseHealth } from '@/lib/db/supabase';
 import { getRuntimeEnv } from '@/lib/env';
 
@@ -10,9 +10,6 @@ export async function GET(req: NextRequest, _context?: any) {
   const isProd = env.NODE_ENV === 'production';
 
   const dbProbe = await probeSupabaseHealth(env);
-  if (dbProbe.configured && dbProbe.connected) {
-    await ensureDatabaseHydrated(env);
-  }
 
   const productionPersistenceReady = !isProd || !inCloudflareWorker || (dbProbe.configured && dbProbe.connected);
   const configuredDbHealthy = !dbProbe.configured || dbProbe.connected;

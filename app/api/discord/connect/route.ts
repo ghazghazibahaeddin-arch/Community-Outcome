@@ -124,7 +124,7 @@ export async function GET(req: NextRequest, _context?: any) {
     const rawReturnTo = url.searchParams.get('returnTo');
     const returnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '') : '';
 
-    await ensureDatabaseHydrated(env);
+    await ensureDatabaseHydrated(env, { scope: 'auth' });
     const authUser = await getAuthenticatedUserFromRequest(req);
 
     if (!isUserMode) {
@@ -233,7 +233,7 @@ export async function POST(req: NextRequest, _context?: any) {
       return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
     }
 
-    await ensureDatabaseHydrated(env);
+    await ensureDatabaseHydrated(env, { scope: 'auth' });
     const authUser = await getAuthenticatedUserFromRequest(req);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });

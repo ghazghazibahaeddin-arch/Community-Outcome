@@ -35,7 +35,7 @@ export async function GET(req: NextRequest, _context?: any) {
     return res;
   };
 
-  await ensureDatabaseHydrated(env);
+  await ensureDatabaseHydrated(env, { scope: 'auth' });
   const inspect = dbOperations.inspectMembershipEntryTicket(rawToken);
   if (!inspect.valid || !inspect.ticket) {
     const reason = inspect.reason || 'invalid';

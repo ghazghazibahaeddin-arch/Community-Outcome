@@ -17,7 +17,7 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    await ensureDatabaseHydrated(env);
+    await ensureDatabaseHydrated(env, { scope: 'auth' });
     const parsedBody = await safeParseJsonBody<{ email?: string; password?: string }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });

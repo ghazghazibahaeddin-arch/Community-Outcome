@@ -87,12 +87,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [telegramConfig, setTelegramConfig] = useState<{
     botUsername: string;
     clientId?: string;
+    redirectUri?: string;
+    protocol?: string;
     isConfigured: boolean;
-    allowedRedirectUrl?: string;
     appUrl?: string;
     domain?: string;
-    origin?: string;
-    botFatherInstructions: string[];
+    botFatherInstructions?: string[];
   } | null>(null);
 
   const openTelegramSetupInfo = async () => {
@@ -104,7 +104,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       if (data.success) {
         setTelegramConfig(data);
       } else {
-        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram Login Widget configuration.'));
+        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram OAuth configuration.'));
       }
     } catch (err) {
       console.warn('[AuthPortal] Failed to fetch Telegram config:', err);
@@ -624,14 +624,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           ? 'سجّل الدخول عبر زر تيليغرام أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
                           : 'Sign in with Telegram below to verify your group membership and enter the exact community.'
                         : isRtl
-                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر أداة تيليغرام الرسمية.'
-                          : 'Sign in or create your account and verify your Telegram identity via the official Telegram Login Widget.'}
+                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر تسجيل دخول تيليغرام الرسمي.'
+                          : 'Sign in or create your account and verify your Telegram identity via official Telegram OIDC login.'}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={openTelegramSetupInfo}
-                    title={isRtl ? 'إعدادات BotFather للويب' : 'Telegram BotFather Domain Setup'}
+                    title={isRtl ? 'إعدادات BotFather للويب' : 'Telegram BotFather Web Login Setup'}
                     className="rounded-lg border border-[#229ED9]/30 bg-slate-950/70 hover:bg-slate-900 p-2 text-[#5dc5f7] shrink-0"
                   >
                     <Shield className="h-4 w-4" />
@@ -1055,7 +1055,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="flex items-center gap-2 text-sky-400">
                 <Send className="h-5 w-5" />
                 <h3 className="text-sm font-bold text-white">
-                  {isRtl ? 'إعدادات Telegram Login Widget' : 'Telegram Login Widget Setup'}
+                  {isRtl ? 'إعدادات Telegram Web Login (OIDC)' : 'Telegram Web Login (OIDC) Setup'}
                 </h3>
               </div>
               <button
@@ -1072,12 +1072,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <Bot className="h-4 w-4 shrink-0 text-sky-400 mt-0.5" />
                 <div>
                   <div className="font-semibold text-white">
-                    Official Bot: @{telegramConfig?.botUsername || 'CommunityOutcomeBot'}
+                    Official Bot: @{telegramConfig?.botUsername || 'CommunityOutcomeBot'} (ID: {telegramConfig?.clientId || '9018720052'})
                   </div>
                   <div className="text-[11px] text-sky-300/80">
                     {telegramConfig?.isConfigured
-                      ? 'Official Telegram Bot Token active on server (HMAC-SHA256 verified).'
-                      : 'TELEGRAM_BOT_TOKEN must be configured on the server and domain linked in BotFather.'}
+                      ? 'Official Telegram OIDC PKCE S256 & JWKS ID token verification active.'
+                      : 'TELEGRAM_OIDC_CLIENT_ID and Redirect URI must be configured in BotFather Web Login.'}
                   </div>
                 </div>
               </div>
@@ -1085,23 +1085,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-300">
-                    {isRtl ? 'النطاق المصرح به في @BotFather (/setdomain):' : 'BotFather Authorized Domain (/setdomain):'}
+                    {isRtl ? 'رابط إعادة التوجيه المصرح به (Redirect URI):' : 'Registered OIDC Redirect URI:'}
                   </span>
                   <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                    HMAC-SHA256
+                    OIDC + PKCE S256
                   </span>
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] font-mono text-sky-300 break-all select-all">
-                  {telegramConfig?.domain ||
-                    (typeof window !== 'undefined' ? window.location.host : 'community-outcome.ghazghazibahaeddin.workers.dev')}
+                  {telegramConfig?.redirectUri ||
+                    (typeof window !== 'undefined'
+                      ? `${window.location.origin}/api/auth/telegram/callback`
+                      : 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/auth/telegram/callback')}
                 </div>
                 <div className="text-[11px] text-slate-400 space-y-1 font-mono">
-                  <div>1. Message <span className="text-sky-300">@BotFather</span> on Telegram</div>
+                  <div>1. Open <span className="text-sky-300">@BotFather</span> on Telegram</div>
                   <div>
-                    2. Send <span className="text-amber-300">/setdomain</span> &amp; select{' '}
+                    2. Bot Settings -&gt; <span className="text-amber-300">Web Login</span> for{' '}
                     <span className="text-sky-300">@{telegramConfig?.botUsername || 'CommunityOutcomeBot'}</span>
                   </div>
-                  <div>3. Enter the exact domain host shown above</div>
+                  <div>3. Register the exact Redirect URI above in Allowed URLs</div>
                 </div>
               </div>
 

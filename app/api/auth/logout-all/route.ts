@@ -9,7 +9,7 @@ import { getRuntimeEnv } from '@/lib/env';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
-  await ensureDatabaseHydrated(env);
+  await ensureDatabaseHydrated(env, { scope: 'auth' });
   const authUser = await getAuthenticatedUserFromRequest(req, env);
   if (!authUser) {
     return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });

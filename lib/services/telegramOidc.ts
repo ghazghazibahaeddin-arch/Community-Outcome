@@ -1,6 +1,6 @@
 // Community OS — Official Telegram OpenID Connect (OIDC) & PKCE S256 Service
 import crypto from 'crypto';
-import { getTelegramRedirectUri, getVerifiedAppUrl } from '@/lib/services/securityConfig';
+import { getTelegramRedirectUri } from '@/lib/services/securityConfig';
 import { getRuntimeEnv, CloudflareEnv } from '../env';
 
 export const TELEGRAM_OIDC_ISSUER = 'https://oauth.telegram.org';
@@ -54,6 +54,8 @@ export interface TelegramOidcSessionState {
   redirectUri: string;
   intent?: 'owner' | 'member';
   returnTo?: string;
+  entryTicket?: string;
+  inviteCode?: string;
   createdAt: number;
 }
 
@@ -77,7 +79,6 @@ export interface TelegramIdTokenPayload {
  * Generate PKCE S256 code verifier and challenge
  */
 export function generatePkcePair(): PkcePair {
-  // 64 bytes random generates a ~86 character URL-safe base64 string (within 43-128 requirement)
   const codeVerifier = crypto
     .randomBytes(48)
     .toString('base64url')
@@ -103,7 +104,6 @@ export function getTelegramOidcClientId(explicitEnv?: CloudflareEnv): string {
   if (env.TELEGRAM_OIDC_CLIENT_ID && env.TELEGRAM_OIDC_CLIENT_ID.trim()) {
     return env.TELEGRAM_OIDC_CLIENT_ID.trim();
   }
-  // If not explicitly set, use Bot ID (first segment of bot token) or known client ID
   if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_BOT_TOKEN.includes(':')) {
     return env.TELEGRAM_BOT_TOKEN.split(':')[0].trim();
   }
@@ -115,13 +115,26 @@ export function getTelegramOidcClientId(explicitEnv?: CloudflareEnv): string {
  */
 export function buildTelegramOidcAuthorization(
   explicitEnv?: CloudflareEnv,
-  intent?: 'owner' | 'member',
-  returnTo?: string
+  intentOrOpts?:
+    | 'owner'
+    | 'member'
+    | {
+        intent?: 'owner' | 'member';
+        returnTo?: string;
+        entryTicket?: string;
+        inviteCode?: string;
+      },
+  legacyReturnTo?: string
 ): {
   authUrl: string;
   sessionState: TelegramOidcSessionState;
 } {
   const env = getRuntimeEnv(explicitEnv);
+  const opts =
+    typeof intentOrOpts === 'object' && intentOrOpts !== null
+      ? intentOrOpts
+      : { intent: intentOrOpts, returnTo: legacyReturnTo };
+
   const pkce = generatePkcePair();
   const state = crypto.randomBytes(24).toString('hex');
   const nonce = crypto.randomBytes(24).toString('hex');
@@ -142,14 +155,21 @@ export function buildTelegramOidcAuthorization(
   const oidcBase = getTelegramOidcBaseUrl(env);
   const authUrl = `${oidcBase}/auth?${params.toString()}`;
 
+  const cleanReturnTo =
+    opts.returnTo && opts.returnTo.startsWith('/') && !opts.returnTo.startsWith('//')
+      ? opts.returnTo
+      : undefined;
+
   const sessionState: TelegramOidcSessionState = {
     state,
     nonce,
     codeVerifier: pkce.codeVerifier,
     clientId,
     redirectUri,
-    intent: intent === 'owner' ? 'owner' : 'member',
-    returnTo: returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : undefined,
+    intent: opts.intent === 'owner' ? 'owner' : 'member',
+    returnTo: cleanReturnTo,
+    entryTicket: opts.entryTicket?.trim() || undefined,
+    inviteCode: opts.inviteCode?.trim() || undefined,
     createdAt: Date.now()
   };
 
@@ -174,7 +194,7 @@ export async function exchangeTelegramAuthorizationCode(
   // Allow test mock code ONLY in non-production environments
   if (params.code.startsWith('mock_test_oidc_code_') && env.NODE_ENV !== 'production') {
     const idToken = createTestSignedIdToken({
-      sub: 'tg_88921029',
+      sub: '88921029',
       username: 'tariq_builder',
       name: 'Tariq Al-Mansoor',
       nonce: params.code.replace('mock_test_oidc_code_', ''),
@@ -192,20 +212,17 @@ export async function exchangeTelegramAuthorizationCode(
       code_verifier: params.codeVerifier
     });
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json'
-    };
-
     if (clientSecret) {
       body.append('client_secret', clientSecret);
-      headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
     }
 
     const tokenEndpoint = `${getTelegramOidcBaseUrl(env)}/token`;
     const tokenRes = await fetch(tokenEndpoint, {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json'
+      },
       body: body.toString()
     });
 
@@ -214,8 +231,8 @@ export async function exchangeTelegramAuthorizationCode(
       return { success: false, error: `Token exchange failed (${tokenRes.status}): ${errText}` };
     }
 
-    const tokenData = await tokenRes.json();
-    if (!tokenData.id_token) {
+    const tokenData = (await tokenRes.json()) as any;
+    if (!tokenData?.id_token) {
       return { success: false, error: 'Telegram token endpoint did not return an id_token JWT' };
     }
 
@@ -228,18 +245,26 @@ export async function exchangeTelegramAuthorizationCode(
 /**
  * Fetch and cache Telegram OIDC JWKS public keys
  */
-export async function fetchTelegramJwks(explicitEnv?: CloudflareEnv): Promise<any[]> {
+export async function fetchTelegramJwks(
+  explicitEnv?: CloudflareEnv,
+  forceRefresh = false
+): Promise<any[]> {
   const now = Date.now();
   const jwksEndpoint = `${getTelegramOidcBaseUrl(explicitEnv)}/.well-known/jwks.json`;
-  if (cachedJwks && cachedJwks.url === jwksEndpoint && now - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS) {
+  if (
+    !forceRefresh &&
+    cachedJwks &&
+    cachedJwks.url === jwksEndpoint &&
+    now - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS
+  ) {
     return cachedJwks.keys;
   }
 
   try {
-    const res = await fetch(jwksEndpoint);
+    const res = await fetch(jwksEndpoint, { cache: 'no-store' });
     if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.keys)) {
+      const data = (await res.json()) as any;
+      if (Array.isArray(data?.keys)) {
         cachedJwks = { url: jwksEndpoint, keys: data.keys, fetchedAt: now };
         return cachedJwks.keys;
       }
@@ -257,7 +282,7 @@ export async function fetchTelegramJwks(explicitEnv?: CloudflareEnv): Promise<an
 
 /**
  * Verify Telegram OIDC ID Token JWT:
- * 1. RS256/ES256 JWKS Cryptographic Signature Verification
+ * 1. RS256 / ES256 / EdDSA JWKS Cryptographic Signature Verification
  * 2. Issuer check ('https://oauth.telegram.org')
  * 3. Audience check (matches client_id)
  * 4. Expiration check (exp > now)
@@ -284,7 +309,7 @@ export async function verifyTelegramIdToken(
     );
 
     // 1. Validate Algorithm
-    if (header.alg !== 'RS256' && header.alg !== 'ES256') {
+    if (header.alg !== 'RS256' && header.alg !== 'ES256' && header.alg !== 'EdDSA') {
       return { valid: false, error: `Unsupported JWT signature algorithm: ${header.alg}` };
     }
 
@@ -292,44 +317,61 @@ export async function verifyTelegramIdToken(
     if (isProd && header.kid === 'oidc-test-1') {
       return { valid: false, error: 'Test OIDC signing key is rejected in production' };
     }
-    const jwks =
+
+    let jwks =
       !isProd && header.kid === 'oidc-test-1'
         ? [getTestKeypair().jwk]
-        : await fetchTelegramJwks(env);
-    const key = jwks.find((k) => k.kid === header.kid) || jwks[0];
+        : await fetchTelegramJwks(env, false);
+
+    let key = header.kid ? jwks.find((k) => k.kid === header.kid) : jwks[0];
+    if (!key && header.kid && !(!isProd && header.kid === 'oidc-test-1')) {
+      jwks = await fetchTelegramJwks(env, true);
+      key = jwks.find((k) => k.kid === header.kid);
+    }
     if (!key) {
-      return { valid: false, error: `Matching JWKS key not found for kid: ${header.kid}` };
+      return { valid: false, error: `Matching JWKS key not found for kid: ${header.kid || 'none'}` };
     }
 
     // 3. Cryptographic Signature Verification (Web Crypto native + Node fallback)
     let isSignatureValid = false;
     const signingInput = `${headerB64}.${payloadB64}`;
     const sigBytes = Buffer.from(signatureB64, 'base64url');
+    const signingBytes = new TextEncoder().encode(signingInput);
 
     if (typeof globalThis.crypto?.subtle?.importKey === 'function') {
       try {
-        const importAlg =
-          header.alg === 'ES256'
-            ? { name: 'ECDSA', namedCurve: 'P-256' }
-            : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-        const verifyAlg =
-          header.alg === 'ES256'
-            ? { name: 'ECDSA', hash: 'SHA-256' }
-            : { name: 'RSASSA-PKCS1-v1_5' };
+        if (header.alg === 'EdDSA') {
+          const edKey = await globalThis.crypto.subtle.importKey('jwk', key, 'Ed25519', false, ['verify']);
+          isSignatureValid = await globalThis.crypto.subtle.verify(
+            'Ed25519',
+            edKey,
+            sigBytes as any,
+            signingBytes as any
+          );
+        } else {
+          const importAlg =
+            header.alg === 'ES256'
+              ? { name: 'ECDSA', namedCurve: 'P-256' }
+              : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+          const verifyAlg =
+            header.alg === 'ES256'
+              ? { name: 'ECDSA', hash: 'SHA-256' }
+              : { name: 'RSASSA-PKCS1-v1_5' };
 
-        const cryptoKey = await globalThis.crypto.subtle.importKey(
-          'jwk',
-          key,
-          importAlg,
-          false,
-          ['verify']
-        );
-        isSignatureValid = await globalThis.crypto.subtle.verify(
-          verifyAlg,
-          cryptoKey,
-          sigBytes as any,
-          new TextEncoder().encode(signingInput) as any
-        );
+          const cryptoKey = await globalThis.crypto.subtle.importKey(
+            'jwk',
+            key,
+            importAlg,
+            false,
+            ['verify']
+          );
+          isSignatureValid = await globalThis.crypto.subtle.verify(
+            verifyAlg,
+            cryptoKey,
+            sigBytes as any,
+            signingBytes as any
+          );
+        }
       } catch {
         isSignatureValid = false;
       }
@@ -338,9 +380,20 @@ export async function verifyTelegramIdToken(
     if (!isSignatureValid) {
       try {
         const publicKey = crypto.createPublicKey({ key, format: 'jwk' });
-        const verify = crypto.createVerify('SHA256');
-        verify.update(signingInput);
-        isSignatureValid = verify.verify(publicKey, sigBytes);
+        if (header.alg === 'EdDSA') {
+          isSignatureValid = crypto.verify(null, Buffer.from(signingInput), publicKey, sigBytes);
+        } else if (header.alg === 'ES256') {
+          isSignatureValid = crypto.verify(
+            'sha256',
+            Buffer.from(signingInput),
+            { key: publicKey, dsaEncoding: 'ieee-p1363' },
+            sigBytes
+          );
+        } else {
+          const verify = crypto.createVerify('SHA256');
+          verify.update(signingInput);
+          isSignatureValid = verify.verify(publicKey, sigBytes);
+        }
       } catch {
         isSignatureValid = false;
       }
@@ -357,7 +410,7 @@ export async function verifyTelegramIdToken(
     }
 
     // 5. Validate Audience
-    const targetAud = expectedClientId || getTelegramOidcClientId();
+    const targetAud = expectedClientId || getTelegramOidcClientId(env);
     const audArray = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (!audArray.includes(targetAud)) {
       return { valid: false, error: `Invalid audience: expected ${targetAud}, got ${payload.aud}` };
@@ -365,7 +418,7 @@ export async function verifyTelegramIdToken(
 
     // 6. Validate Expiration
     const now = Math.floor(Date.now() / 1000);
-    if (payload.exp <= now) {
+    if (!Number.isFinite(payload.exp) || payload.exp <= now) {
       return { valid: false, error: `ID Token has expired (exp: ${payload.exp}, now: ${now})` };
     }
 
