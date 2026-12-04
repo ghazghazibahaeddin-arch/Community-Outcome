@@ -21,9 +21,10 @@ export async function GET(req: NextRequest, _context?: any) {
   if (!token) {
     return NextResponse.json({ success: false, configured: false, error: 'TELEGRAM_BOT_TOKEN missing' }, { status: 400 });
   }
+  const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
 
   try {
-    const whRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+    const whRes = await fetch(`${tgBase}/bot${token}/getWebhookInfo`);
     const whJson = (await whRes.json()) as any;
     const webhookUrl = whJson.result?.url || '';
     const pendingCount = whJson.result?.pending_update_count || 0;
@@ -43,7 +44,7 @@ export async function GET(req: NextRequest, _context?: any) {
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   await ensureDatabaseHydrated(env);
-  const authUser = await getAuthenticatedUserFromRequest(req);
+  const authUser = await getAuthenticatedUserFromRequest(req, env);
   if (!authUser) {
     return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
   }
@@ -57,6 +58,7 @@ export async function POST(req: NextRequest, _context?: any) {
   if (!token) {
     return NextResponse.json({ success: false, error: 'TELEGRAM_BOT_TOKEN is not configured' }, { status: 400 });
   }
+  const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
 
   try {
     const body = ((await req.json().catch(() => ({}))) || {}) as {
@@ -67,7 +69,7 @@ export async function POST(req: NextRequest, _context?: any) {
     let commandsResult: { ok: boolean; count?: number; description?: string } | null = null;
 
     if (body.syncCommands !== false || body.commandsOnly || !globalPollState.__tgCommandsSynced) {
-      commandsResult = await syncTelegramBotCommands(token);
+      commandsResult = await syncTelegramBotCommands(token, env);
       if (commandsResult.ok) {
         globalPollState.__tgCommandsSynced = true;
       }
@@ -86,7 +88,7 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     // Strict guard: never run getUpdates while webhook is active or in production
-    const whRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+    const whRes = await fetch(`${tgBase}/bot${token}/getWebhookInfo`);
     const whJson = (await whRes.json()) as any;
     const webhookUrl = whJson.result?.url || '';
 
@@ -119,8 +121,8 @@ export async function POST(req: NextRequest, _context?: any) {
     const offsetParam = globalPollState.__tgPollOffset ? `&offset=${globalPollState.__tgPollOffset}` : '';
     const limit = Math.min(Math.max(Number(body.limit || 20), 1), 50);
     const updatesRes = await fetch(
-      `https://api.telegram.org/bot${token}/getUpdates?limit=${limit}&timeout=0${offsetParam}&allowed_updates=${encodeURIComponent(
-        JSON.stringify(['message', 'edited_message', 'channel_post', 'callback_query', 'my_chat_member'])
+      `${tgBase}/bot${token}/getUpdates?limit=${limit}&timeout=0${offsetParam}&allowed_updates=${encodeURIComponent(
+        JSON.stringify(['message', 'edited_message', 'channel_post', 'callback_query', 'my_chat_member', 'chat_member'])
       )}`
     );
     const updatesJson = (await updatesRes.json()) as any;
@@ -143,14 +145,14 @@ export async function POST(req: NextRequest, _context?: any) {
       const reply = await processTelegramUpdate(upd, env);
       processedCount++;
       if ((reply.method === 'sendMessage' || reply.method === 'editMessageText') && !reply.duplicate) {
-        const sent = await dispatchTelegramReply(token, reply);
+        const sent = await dispatchTelegramReply(token, reply, env);
         if (sent.sent) repliedCount++;
       }
     }
 
     if (maxUpdateId > 0) {
       globalPollState.__tgPollOffset = maxUpdateId + 1;
-      await fetch(`https://api.telegram.org/bot${token}/getUpdates?offset=${globalPollState.__tgPollOffset}&limit=1&timeout=0`).catch(() => {});
+      await fetch(`${tgBase}/bot${token}/getUpdates?offset=${globalPollState.__tgPollOffset}&limit=1&timeout=0`).catch(() => {});
     }
 
     if (processedCount > 0) {

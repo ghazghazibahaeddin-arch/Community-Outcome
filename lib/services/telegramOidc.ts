@@ -62,6 +62,7 @@ export interface TelegramOidcSessionState {
 export interface TelegramIdTokenPayload {
   iss: string;
   sub: string;
+  id?: number | string;
   aud: string | string[];
   exp: number;
   iat: number;
@@ -409,9 +410,9 @@ export async function verifyTelegramIdToken(
       return { valid: false, error: `Invalid issuer: expected ${expectedIssuer}, got ${payload.iss}` };
     }
 
-    // 5. Validate Audience
-    const targetAud = expectedClientId || getTelegramOidcClientId(env);
-    const audArray = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    // 5. Validate Audience (Telegram may emit aud as numeric or string matching client_id)
+    const targetAud = String(expectedClientId || getTelegramOidcClientId(env));
+    const audArray = (Array.isArray(payload.aud) ? payload.aud : [payload.aud]).map((a) => String(a));
     if (!audArray.includes(targetAud)) {
       return { valid: false, error: `Invalid audience: expected ${targetAud}, got ${payload.aud}` };
     }
@@ -438,6 +439,7 @@ export async function verifyTelegramIdToken(
  */
 export function createTestSignedIdToken(params: {
   sub: string;
+  id?: number | string;
   username: string;
   name: string;
   nonce: string;
@@ -453,6 +455,7 @@ export function createTestSignedIdToken(params: {
   const payload: TelegramIdTokenPayload = {
     iss: TELEGRAM_OIDC_ISSUER,
     sub: params.sub,
+    ...(params.id !== undefined ? { id: params.id } : {}),
     aud: params.aud || getTelegramOidcClientId(),
     exp: now + 3600,
     iat: now,

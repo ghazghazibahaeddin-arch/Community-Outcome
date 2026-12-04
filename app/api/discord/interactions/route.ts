@@ -11,6 +11,7 @@ import {
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import { getRuntimeEnv } from '@/lib/env';
 import {
+  buildDiscordHubMessage,
   claimBotTask,
   decideBotOffer,
   findCommunityForExternalChat,
@@ -169,42 +170,9 @@ function buildUnlinkedProfileResponse(appUrl: string, featureLabel?: string) {
 }
 
 function buildHubPayload(community: Community, linkedUser: User | null, appUrl: string) {
-  const db = getDatabase();
-  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
-  const openRequests = db.requests.filter(
-    (r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status)
-  ).length;
-  const activeTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').length;
-  const upcomingEvents = db.events.filter((e) => e.communityId === community.id).length;
-
   return {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-    data: {
-      embeds: [
-        {
-          title: `🌐 ${community.name} — Community Action Hub`,
-          description:
-            `• **Open Requests**: ${openRequests}\n` +
-            `• **Active Tasks**: ${activeTasks}\n` +
-            `• **Events**: ${upcomingEvents}\n` +
-            `• **Your Profile**: ${linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)'}`,
-          color: 0x3b82f6,
-          footer: { text: `Community ID: ${community.id}` }
-        }
-      ],
-      components: [
-        {
-          type: 1,
-          components: [
-            buildSafeUrlButton('🚀 Open Web Hub', hubLink),
-            { type: 2, style: 1, label: '🆘 Requests', custom_id: 'menu_requests' },
-            { type: 2, style: 1, label: '📋 Tasks', custom_id: 'menu_tasks' },
-            { type: 2, style: 2, label: '📅 Events', custom_id: 'menu_events' },
-            { type: 2, style: 2, label: 'ℹ️ Info', custom_id: 'menu_info' }
-          ]
-        }
-      ]
-    }
+    data: buildDiscordHubMessage(community, linkedUser, appUrl)
   };
 }
 
@@ -243,6 +211,7 @@ function buildRequestsPayload(community: Community, appUrl: string) {
     type: 1,
     components: [
       { type: 2, style: 1, label: '➕ New Help Request', custom_id: 'menu_open_help_modal' },
+      { type: 2, style: 2, label: '📜 My Status', custom_id: 'menu_mycontributions' },
       buildSafeUrlButton('🌐 Web Requests', hubLink)
     ]
   });
@@ -262,6 +231,297 @@ function buildRequestsPayload(community: Community, appUrl: string) {
         }
       ],
       components
+    }
+  };
+}
+
+function buildOfferHelpPickerPayload(community: Community, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const openRequests = db.requests
+    .filter((r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status))
+    .slice(0, 6);
+
+  if (openRequests.length === 0) {
+    return {
+      type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      data: {
+        content: 'ℹ️ No open help requests need assistance in this community right now.',
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 1, label: '➕ Create Help Request', custom_id: 'menu_open_help_modal' },
+              buildSafeUrlButton('🌐 Open Web Hub', hubLink)
+            ]
+          }
+        ],
+        flags: 64
+      }
+    };
+  }
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🤝 Offer Help in ${community.name}`,
+          description: 'Choose an active request from the selector below to send your helper proposal via modal:',
+          color: 0x10b981,
+          fields: openRequests.map((r) => ({
+            name: shortLabel(r.title, 80),
+            value: `Priority: \`${r.priority.toUpperCase()}\` • Current offers: ${db.offers.filter((o) => o.requestId === r.id).length}`,
+            inline: false
+          }))
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            {
+              type: 3,
+              custom_id: 'select_request_help',
+              placeholder: 'Pick a request to submit your offer...',
+              options: openRequests.map((r) => ({
+                label: shortLabel(r.title, 80),
+                value: r.id,
+                description: `Priority: ${r.priority.toUpperCase()} • ${r.status}`
+              }))
+            }
+          ]
+        }
+      ],
+      flags: 64
+    }
+  };
+}
+
+function buildMyTasksPayload(community: Community, linkedUser: User) {
+  const db = getDatabase();
+  const myTasks = db.tasks.filter(
+    (t) => t.assigneeId === linkedUser.id && t.communityId === community.id && t.status !== 'completed'
+  );
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🎯 My Active Tasks — ${community.name}`,
+          description:
+            myTasks.length > 0
+              ? myTasks.slice(0, 6).map((t, i) => `${i + 1}. **${t.title}** (\`${t.status}\`)`).join('\n')
+              : 'You have no active assigned tasks in this community. Browse `/tasks` to volunteer or claim one.',
+          color: 0x10b981
+        }
+      ],
+      components: [
+        ...(myTasks.length > 0
+          ? [
+              {
+                type: 1,
+                components: myTasks.slice(0, 3).map((t) => ({
+                  type: 2,
+                  style: 3,
+                  label: shortLabel(`Evidence: ${t.title}`, 34),
+                  custom_id: `open_evidence_modal:${t.id}`
+                }))
+              }
+            ]
+          : []),
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 2, label: '📜 My Contributions & Offers', custom_id: 'menu_mycontributions' },
+            { type: 2, style: 1, label: '📋 Browse Open Tasks', custom_id: 'menu_tasks' }
+          ]
+        }
+      ],
+      flags: 64
+    }
+  };
+}
+
+function buildPassportPayload(community: Community, linkedUser: User, appUrl: string) {
+  const db = getDatabase();
+  const verifiedCount = db.contributions.filter(
+    (c) => c.memberId === linkedUser.id && c.reviewStatus === 'verified'
+  ).length;
+  const communityVerified = db.contributions.filter(
+    (c) => c.memberId === linkedUser.id && c.communityId === community.id && c.reviewStatus === 'verified'
+  ).length;
+  const skillsList = (linkedUser.passport?.skills || [])
+    .slice(0, 6)
+    .map((s) => `${s.verified ? '✅' : '▫️'} ${s.name}`)
+    .join('\n');
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🎖️ Member Passport — ${linkedUser.name}`,
+          description: linkedUser.passport?.biography || linkedUser.bio || 'Verified Community OS Member',
+          color: 0x6366f1,
+          fields: [
+            { name: 'Total Verified Outcomes', value: String(verifiedCount), inline: true },
+            { name: `In ${community.name}`, value: String(communityVerified), inline: true },
+            { name: 'Skills', value: skillsList || 'None listed', inline: false }
+          ]
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 2, label: '📜 Track My Activity', custom_id: 'menu_mycontributions' },
+            buildSafeUrlButton('🌐 Open Full Passport', `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`)
+          ]
+        }
+      ],
+      flags: 64
+    }
+  };
+}
+
+function buildMyContributionsPayload(community: Community, linkedUser: User) {
+  const db = getDatabase();
+  const myRequests = db.requests
+    .filter((r) => r.communityId === community.id && r.creatorId === linkedUser.id)
+    .slice(0, 4);
+  const myOffers = db.offers
+    .filter((o) => o.communityId === community.id && o.memberId === linkedUser.id)
+    .slice(0, 4);
+  const myContribs = db.contributions
+    .filter((c) => c.communityId === community.id && c.memberId === linkedUser.id)
+    .slice(0, 5);
+
+  const reqLines =
+    myRequests.length > 0
+      ? myRequests.map((r) => `• **${r.title}** — \`${r.status}\``).join('\n')
+      : '_No requests submitted yet._';
+  const offerLines =
+    myOffers.length > 0
+      ? myOffers
+          .map((o) => {
+            const reqTitle = db.requests.find((r) => r.id === o.requestId)?.title || o.requestId;
+            return `• Offer for **${shortLabel(reqTitle, 38)}** — \`${o.status}\``;
+          })
+          .join('\n')
+      : '_No helper offers submitted yet._';
+  const contribLines =
+    myContribs.length > 0
+      ? myContribs
+          .map(
+            (c) =>
+              `• **${c.title}** — \`${c.reviewStatus}\`${c.decisionReason ? ` ("${shortLabel(c.decisionReason, 60)}")` : ''}`
+          )
+          .join('\n')
+      : '_No contributions logged yet._';
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `📜 My Activity & Status — ${community.name}`,
+          description: `Live private status tracker for **${linkedUser.name}**`,
+          color: 0x3b82f6,
+          fields: [
+            { name: '🆘 My Requests', value: reqLines, inline: false },
+            { name: '🤝 My Offers', value: offerLines, inline: false },
+            { name: '📦 My Contributions', value: contribLines, inline: false }
+          ]
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 3, label: '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
+            { type: 2, style: 1, label: '🎯 My Tasks', custom_id: 'menu_mytasks' }
+          ]
+        }
+      ],
+      flags: 64
+    }
+  };
+}
+
+function buildPollsPayload(community: Community, linkedUser: User | null, appUrl: string) {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const activePolls = db.polls.filter((p) => p.communityId === community.id && p.status === 'open').slice(0, 2);
+
+  if (activePolls.length === 0) {
+    return {
+      type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+      data: {
+        embeds: [
+          {
+            title: `🗳️ ${community.name} — Polls & Decisions`,
+            description: 'There are no open polls right now. Check upcoming events or open the Web Hub.',
+            color: 0x8b5cf6
+          }
+        ],
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 2, label: '📅 Back to Events', custom_id: 'menu_events' },
+              buildSafeUrlButton('🌐 Open Web Polls', hubLink)
+            ]
+          }
+        ],
+        flags: 64
+      }
+    };
+  }
+
+  const fields = activePolls.map((p) => {
+    const summary = p.alternatives
+      .map((a) => {
+        const voted = linkedUser ? a.votes.includes(linkedUser.id) : false;
+        return `${voted ? '✅' : '▫️'} **${a.text}** (${a.votes.length} votes)`;
+      })
+      .join('\n');
+    return { name: `📊 ${p.question}`, value: summary, inline: false };
+  });
+
+  const voteRows = activePolls.map((p) => ({
+    type: 1,
+    components: p.alternatives.slice(0, 4).map((a) => {
+      const voted = linkedUser ? a.votes.includes(linkedUser.id) : false;
+      return {
+        type: 2,
+        style: voted ? 3 : 1,
+        label: shortLabel(`${voted ? '✓ ' : ''}${a.text} (${a.votes.length})`, 40),
+        custom_id: `vote_poll:${p.id}:${a.id}`
+      };
+    })
+  }));
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: `🗳️ ${community.name} — Active Polls & Decisions`,
+          description: 'Tap an option button below to cast or switch your vote:',
+          color: 0x8b5cf6,
+          fields
+        }
+      ],
+      components: [
+        ...voteRows,
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 2, label: '📅 Events', custom_id: 'menu_events' },
+            buildSafeUrlButton('🌐 Open Web Polls', hubLink)
+          ]
+        }
+      ]
     }
   };
 }
@@ -393,20 +653,30 @@ function buildEventsPayload(community: Community, linkedUser: User | null, appUr
     };
   });
 
+  const openPollsCount = db.polls.filter((p) => p.communityId === community.id && p.status === 'open').length;
+
   return {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
       embeds: [
         {
-          title: `📅 ${community.name} — Community Events`,
-          description: events.length > 0 ? 'Click below to RSVP or withdraw:' : 'No scheduled events right now.',
+          title: `📅 ${community.name} — Community Events & Polls`,
+          description:
+            (events.length > 0 ? 'Click below to RSVP or withdraw:' : 'No scheduled events right now.') +
+            (openPollsCount > 0 ? `\n\n🗳️ **${openPollsCount} open poll(s)** ready for your vote.` : ''),
           color: 0x8b5cf6,
           fields
         }
       ],
       components: [
         ...(buttons.length > 0 ? [{ type: 1, components: buttons }] : []),
-        { type: 1, components: [buildSafeUrlButton('🌐 Open Web Events', hubLink)] }
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 1, label: `🗳️ Polls & Decisions (${openPollsCount})`, custom_id: 'menu_polls' },
+            buildSafeUrlButton('🌐 Open Web Events', hubLink)
+          ]
+        }
       ]
     }
   };
@@ -784,79 +1054,23 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (cmdName === 'mytasks' && linkedUser) {
-        const myTasks = db.tasks.filter(
-          (t) => t.assigneeId === linkedUser.id && t.communityId === community.id && t.status !== 'completed'
-        );
-        return finalizeAndRespond(
-          {
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              embeds: [
-                {
-                  title: `🎯 My Active Tasks — ${community.name}`,
-                  description:
-                    myTasks.length > 0
-                      ? myTasks.slice(0, 6).map((t, i) => `${i + 1}. **${t.title}** (\`${t.status}\`)`).join('\n')
-                      : 'You have no active assigned tasks in this community. Browse `/tasks` to claim one.',
-                  color: 0x10b981
-                }
-              ],
-              components:
-                myTasks.length > 0
-                  ? [
-                      {
-                        type: 1,
-                        components: myTasks.slice(0, 3).map((t) => ({
-                          type: 2,
-                          style: 3,
-                          label: shortLabel(`Evidence: ${t.title}`, 34),
-                          custom_id: `open_evidence_modal:${t.id}`
-                        }))
-                      }
-                    ]
-                  : [],
-              flags: 64
-            }
-          },
-          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/mytasks' }
-        );
+        return finalizeAndRespond(buildMyTasksPayload(community, linkedUser), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/mytasks'
+        });
       }
 
       if (cmdName === 'passport' && linkedUser) {
-        const verifiedCount = db.contributions.filter(
-          (c) => c.memberId === linkedUser.id && c.reviewStatus === 'verified'
-        ).length;
-        const skillsList = (linkedUser.passport?.skills || [])
-          .slice(0, 6)
-          .map((s) => `${s.verified ? '✅' : '▫️'} ${s.name}`)
-          .join('\n');
-        return finalizeAndRespond(
-          {
-            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              embeds: [
-                {
-                  title: `🎖️ Member Passport — ${linkedUser.name}`,
-                  description: linkedUser.passport?.biography || linkedUser.bio || 'Verified Community OS Member',
-                  color: 0x6366f1,
-                  fields: [
-                    { name: 'Verified Outcomes', value: String(verifiedCount), inline: true },
-                    { name: 'Community', value: community.name, inline: true },
-                    { name: 'Skills', value: skillsList || 'None listed', inline: false }
-                  ]
-                }
-              ],
-              components: [
-                {
-                  type: 1,
-                  components: [buildSafeUrlButton('🌐 Open Full Passport', `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`)]
-                }
-              ],
-              flags: 64
-            }
-          },
-          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/passport' }
-        );
+        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/passport'
+        });
       }
 
       if (cmdName === 'help-request' && linkedUser) {
@@ -1114,31 +1328,31 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      if (customId === 'menu_hub') {
+      if (customId === 'menu_hub' || customId === 'btn_hub') {
         return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
           type: interactionLogType,
-          actionName: 'menu_hub'
+          actionName: customId
         });
       }
-      if (customId === 'menu_requests') {
+      if (customId === 'menu_requests' || customId === 'btn_requests') {
         return finalizeAndRespond(buildRequestsPayload(community, appUrl), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
           type: interactionLogType,
-          actionName: 'menu_requests'
+          actionName: customId
         });
       }
-      if (customId === 'menu_tasks') {
+      if (customId === 'menu_tasks' || customId === 'btn_tasks') {
         return finalizeAndRespond(buildTasksPayload(community, appUrl), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
           type: interactionLogType,
-          actionName: 'menu_tasks'
+          actionName: customId
         });
       }
       if (customId === 'menu_events') {
@@ -1148,6 +1362,15 @@ export async function POST(req: NextRequest, _context?: any) {
           discordUserId,
           type: interactionLogType,
           actionName: 'menu_events'
+        });
+      }
+      if (customId === 'menu_polls') {
+        return finalizeAndRespond(buildPollsPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_polls'
         });
       }
       if (customId === 'menu_info') {
@@ -1222,6 +1445,47 @@ export async function POST(req: NextRequest, _context?: any) {
         return finalizeAndRespond({ type: 4, data: { content: `⛔ ${access.error}`, flags: 64 } });
       }
 
+      // Member Private Views & Helper Flows
+      if (customId === 'menu_offer_help') {
+        return finalizeAndRespond(buildOfferHelpPickerPayload(community, appUrl), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_offer_help'
+        });
+      }
+
+      if (customId === 'menu_mytasks' || customId === 'btn_mytasks') {
+        return finalizeAndRespond(buildMyTasksPayload(community, linkedUser), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: customId
+        });
+      }
+
+      if (customId === 'menu_passport' || customId === 'btn_passport') {
+        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: customId
+        });
+      }
+
+      if (customId === 'menu_mycontributions') {
+        return finalizeAndRespond(buildMyContributionsPayload(community, linkedUser), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_mycontributions'
+        });
+      }
+
       // Modal Launch Buttons
       if (customId === 'menu_open_help_modal') {
         return finalizeAndRespond({
@@ -1287,13 +1551,14 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
-      if (customId.startsWith('offer_req:') || customId.startsWith('open_offer_modal:')) {
+      if (customId.startsWith('offer_req:') || customId.startsWith('open_offer_modal:') || customId.startsWith('btn_offer_help:')) {
         const reqId = customId.split(':')[1];
-        const res = submitBotOfferForRequest({
+        const res = await submitBotOfferForRequest({
           community,
           actor: linkedUser,
           requestId: reqId,
-          proposal: `${linkedUser.name} offered to assist via Discord.`
+          proposal: `${linkedUser.name} offered to assist via Discord.`,
+          explicitEnv: env
         });
         if (!res.ok) {
           return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } }, {
@@ -1329,7 +1594,7 @@ export async function POST(req: NextRequest, _context?: any) {
       if (customId.startsWith('offer_acc:') || customId.startsWith('offer_dec:')) {
         const offerId = customId.split(':')[1];
         const decision = customId.startsWith('offer_acc:') ? 'accept' : 'decline';
-        const res = decideBotOffer({ community, actor: linkedUser, offerId, decision });
+        const res = await decideBotOffer({ community, actor: linkedUser, offerId, decision, explicitEnv: env });
         if (!res.ok) {
           return finalizeAndRespond({ type: 4, data: { content: `⛔ ${res.error}`, flags: 64 } });
         }
@@ -1339,9 +1604,10 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      if (customId.startsWith('task_volunteer:') || customId.startsWith('claim_task:')) {
+      if (customId.startsWith('task_volunteer:') || customId.startsWith('claim_task:') || customId.startsWith('btn_task_claim:')) {
         const tid = customId.split(':')[1];
-        const res = customId.startsWith('claim_task:')
+        const isClaim = customId.startsWith('claim_task:') || customId.startsWith('btn_task_claim:');
+        const res = isClaim
           ? await claimBotTask({ community, actor: linkedUser, taskId: tid, explicitEnv: env })
           : volunteerBotTask({ community, actor: linkedUser, taskId: tid });
         if (!res.ok) {
@@ -1363,12 +1629,13 @@ export async function POST(req: NextRequest, _context?: any) {
               ]
             }
           },
-          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'task_volunteer' }
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: isClaim ? 'claim_task' : 'task_volunteer' }
         );
       }
 
-      if (customId.startsWith('review_contrib:')) {
-        const [, actionType, contribId] = customId.split(':');
+      if (customId.startsWith('btn_rev_approve:') || customId.startsWith('review_contrib:')) {
+        const actionType = customId.startsWith('btn_rev_approve:') ? 'verify' : customId.split(':')[1];
+        const contribId = customId.startsWith('btn_rev_approve:') ? customId.split(':')[1] : customId.split(':')[2];
         if (actionType === 'verify') {
           const res = await reviewBotContribution({
             community,
@@ -1433,6 +1700,38 @@ export async function POST(req: NextRequest, _context?: any) {
             }
           },
           { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'rsvp_event' }
+        );
+      }
+
+      if (customId.startsWith('vote_poll:')) {
+        const [, pollId, altId] = customId.split(':');
+        const pollTarget = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
+        if (!pollTarget) {
+          return finalizeAndRespond({ type: 4, data: { content: '❌ Poll not found in this community.', flags: 64 } });
+        }
+        const updatedPoll = dbOperations.castVote(pollId, altId, linkedUser.id);
+        if (!updatedPoll) {
+          return finalizeAndRespond({ type: 4, data: { content: '⚠️ This poll is closed.', flags: 64 } });
+        }
+        const chosenAlt = updatedPoll.alternatives.find((a) => a.id === altId);
+        const tallyText = updatedPoll.alternatives
+          .map((a) => `• **${a.text}**: ${a.votes.length} vote(s)${a.id === altId ? ' ✅' : ''}`)
+          .join('\n');
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              embeds: [
+                {
+                  title: `🗳️ Vote Recorded — ${updatedPoll.question}`,
+                  description: `You voted for **${chosenAlt?.text || altId}**.\n\n${tallyText}`,
+                  color: 0x8b5cf6
+                }
+              ],
+              flags: 64
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'vote_poll' }
         );
       }
 
@@ -1581,12 +1880,13 @@ export async function POST(req: NextRequest, _context?: any) {
         const proposal = extractModalField(interaction, 'proposal');
         const skillsRaw = extractModalField(interaction, 'skills');
         const skills = skillsRaw ? skillsRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
-        const res = submitBotOfferForRequest({
+        const res = await submitBotOfferForRequest({
           community,
           actor: linkedUser,
           requestId: reqId,
           proposal,
-          skills
+          skills,
+          explicitEnv: env
         });
         if (!res.ok) {
           return finalizeAndRespond(

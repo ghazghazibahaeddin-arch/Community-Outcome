@@ -1153,6 +1153,31 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             ))}
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/35 px-3.5 py-2.5 text-xs">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+              {lang === 'ar' ? 'وحدات المجتمع المتقدمة:' : 'Community Modules:'}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { tab: 'tasks', label: 'QuestLoop Tasks' },
+                { tab: 'trust', label: 'Contribution Ledger & TrustGraph' },
+                { tab: 'polls', label: 'Polls & Decisions' },
+                { tab: 'knowledge', label: 'Knowledge Base' },
+                { tab: 'analytics', label: 'Analytics' },
+                { tab: 'requests', label: 'NeedSignal & Offers' }
+              ].map((m) => (
+                <button
+                  key={m.tab}
+                  type="button"
+                  onClick={() => onSelectTab(m.tab)}
+                  className="rounded-md border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200 transition-colors"
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-400">
               Urgent community actions requiring owner decision, review, or dispute resolution.

@@ -36,7 +36,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     let targetCommunity = communityId ? db.communities.find((c) => c.id === communityId) : undefined;
     if (communityId) {
-      const authUser = await getAuthenticatedUserFromRequest(req);
+      const authUser = await getAuthenticatedUserFromRequest(req, env);
       if (!authUser) {
         return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
       }
@@ -318,6 +318,8 @@ export async function POST(req: NextRequest, _context?: any) {
         let lastErrorMessage: string | undefined;
         let lastErrorDate: number | undefined;
         let commandsRegistered = targetCommunity?.telegramConfig?.commandsRegistered || 0;
+        let allowedUpdates: string[] = [];
+        let missingAllowedUpdates: string[] = [];
 
         try {
           const [whRes, cmdsRes] = await Promise.all([
@@ -331,12 +333,20 @@ export async function POST(req: NextRequest, _context?: any) {
             pendingUpdateCount = typeof info.pending_update_count === 'number' ? info.pending_update_count : undefined;
             lastErrorMessage = info.last_error_message || undefined;
             lastErrorDate = typeof info.last_error_date === 'number' ? info.last_error_date : undefined;
-            webhookActive = Boolean(info.url) && !info.last_error_message;
+            allowedUpdates = Array.isArray(info.allowed_updates) ? info.allowed_updates.map(String) : [];
+            missingAllowedUpdates = !info.url
+              ? []
+              : Array.isArray(info.allowed_updates)
+                ? ['my_chat_member', 'chat_member'].filter((u) => !allowedUpdates.includes(u))
+                : ['chat_member'];
+            webhookActive = Boolean(info.url) && !info.last_error_message && missingAllowedUpdates.length === 0;
 
             if (!info.url) {
               webhookDetails = `WARNING: No webhook registered (url is empty, pending: ${info.pending_update_count ?? 0}). Click "Sync Telegram Webhook" to activate automatic replies.`;
             } else if (info.last_error_message) {
               webhookDetails = `Webhook error on ${info.url}: ${info.last_error_message} (pending: ${info.pending_update_count ?? 0}).`;
+            } else if (missingAllowedUpdates.length > 0) {
+              webhookDetails = `Webhook active at ${info.url}, but missing allowed_updates (${missingAllowedUpdates.join(', ')}). Click "Sync Webhook & Commands" to enable real-time member & permission sync.`;
             } else {
               webhookDetails = `Webhook active at: ${info.url} (pending: ${info.pending_update_count ?? 0}).`;
             }
@@ -455,6 +465,8 @@ export async function POST(req: NextRequest, _context?: any) {
           permissions,
           missingPermissions,
           commandsRegistered,
+          allowedUpdates,
+          missingAllowedUpdates,
           readiness,
           details:
             (!hasWebhookSecret ? 'WARNING: TELEGRAM_WEBHOOK_SECRET is missing; incoming webhook updates are rejected (fail-closed). ' : '') +

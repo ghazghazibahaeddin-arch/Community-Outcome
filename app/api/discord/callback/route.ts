@@ -14,6 +14,7 @@ import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { User } from '@/lib/types';
 import { getRuntimeEnv } from '@/lib/env';
 import { getClientIp } from '@/lib/services/rateLimit';
+import { inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
 
 interface DiscordUserGuild {
   id: string;
@@ -182,6 +183,7 @@ export async function GET(req: NextRequest, _context?: any) {
       const signedCookie = signCookiePayload(
         {
           userId,
+          manageableGuilds: syncResult.manageableGuilds,
           unintegratedGuilds: syncResult.unintegratedGuilds,
           blockedOrRevoked: syncResult.blockedOrRevoked.map((b) => ({
             communityId: b.community.id,
@@ -417,52 +419,40 @@ export async function GET(req: NextRequest, _context?: any) {
     let firstChannelId = 'default';
     let firstChannelName: string | undefined;
     let botPresence = false;
-    const token = (env.DISCORD_BOT_TOKEN || '').trim();
-
-    if (token) {
-      try {
-        const headers = {
-          Authorization: `Bot ${token}`,
-          'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
-        };
-        const [guildRes, channelsRes] = await Promise.all([
-          fetch(`${discordApiBase}/guilds/${encodeURIComponent(guildId)}`, { headers }),
-          fetch(`${discordApiBase}/guilds/${encodeURIComponent(guildId)}/channels`, { headers }).catch(() => null)
-        ]);
-        if (guildRes.ok) {
-          const guildData = (await guildRes.json()) as any;
-          serverName = guildData.name || serverName;
-          botPresence = true;
-        }
-        if (channelsRes?.ok) {
-          const chList = (await channelsRes.json()) as any[];
-          const textCh = (Array.isArray(chList) ? chList : [])
-            .filter((ch) => ch && (ch.type === 0 || ch.type === 5))
-            .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))[0];
-          if (textCh?.id) {
-            firstChannelId = String(textCh.id);
-            firstChannelName = String(textCh.name || 'general');
-          }
-        }
-      } catch (fetchErr) {
-        console.error('Failed to query guild/channels from Discord API:', fetchErr);
-      }
-    }
-
-    const defaultPermissions = [
+    let grantedPermissions = [
       'View Channels',
       'Send Messages',
       'Embed Links',
       'Read Message History',
       'Use Application Commands'
     ];
+    let missingPermissions: string[] = [];
+    const token = (env.DISCORD_BOT_TOKEN || '').trim();
+    const appId = (env.DISCORD_APPLICATION_ID || '1565501338597462099').trim();
+
+    if (token) {
+      const check = await inspectDiscordGuildPermissions(guildId, token, appId, discordApiBase);
+      if (check.serverName) serverName = check.serverName;
+      botPresence = check.botPresent;
+      if (check.firstChannel?.id) {
+        firstChannelId = check.firstChannel.id;
+        firstChannelName = check.firstChannel.name;
+      }
+      if (check.botPresent) {
+        grantedPermissions = check.grantedPermissions;
+        missingPermissions = check.missingPermissions;
+      } else {
+        grantedPermissions = [];
+        missingPermissions = check.missingPermissions;
+      }
+    }
 
     const connectRes = dbOperations.connectDiscordGuild(
       matchedCommunity.id,
       guildId,
       serverName,
       firstChannelId,
-      defaultPermissions,
+      grantedPermissions,
       existingUser.id
     );
     if (!connectRes.success) {
@@ -476,12 +466,17 @@ export async function GET(req: NextRequest, _context?: any) {
     }
 
     matchedCommunity.discordConfig.botPresence = botPresence;
-    matchedCommunity.discordConfig.status = botPresence ? 'connected_and_verified' : 'bot_not_installed';
+    matchedCommunity.discordConfig.missingPermissions = missingPermissions;
+    matchedCommunity.discordConfig.status = !botPresence
+      ? 'bot_not_installed'
+      : missingPermissions.length === 0
+        ? 'connected_and_verified'
+        : 'connected_with_restricted_permissions';
     matchedCommunity.discordConfig.channelName = firstChannelName;
     matchedCommunity.discordConfig.readiness = {
       credentialsValid: Boolean(env.DISCORD_BOT_TOKEN && env.DISCORD_PUBLIC_KEY),
       botInGroup: botPresence,
-      permissionsValid: botPresence,
+      permissionsValid: botPresence && missingPermissions.length === 0,
       webhookActive: Boolean(env.DISCORD_PUBLIC_KEY),
       mappingValid: Boolean(guildId && firstChannelId && firstChannelId !== 'default'),
       e2eTested: false

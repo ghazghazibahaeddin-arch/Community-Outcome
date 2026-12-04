@@ -624,8 +624,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           ? 'سجّل الدخول عبر زر تيليغرام أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
                           : 'Sign in with Telegram below to verify your group membership and enter the exact community.'
                         : isRtl
-                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر تسجيل دخول تيليغرام الرسمي.'
-                          : 'Sign in or create your account and verify your Telegram identity via official Telegram OIDC login.'}
+                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر تسجيل دخول تيليغرام الجديد.'
+                          : 'Sign in or create your account and verify your Telegram identity via the official Telegram Login SDK.'}
                     </p>
                   </div>
                   <button
@@ -645,6 +645,24 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   inviteCode={inviteCode}
                   size="large"
                   isRtl={isRtl}
+                  onSuccess={(res) => {
+                    if (res.nextUrl && res.nextUrl.startsWith('/api/auth/telegram/entry')) {
+                      window.location.assign(res.nextUrl);
+                      return;
+                    }
+                    if (res.user) {
+                      setSuccessMessage(
+                        isRtl
+                          ? 'تم التحقق من حساب تيليغرام بنجاح! جاري الدخول...'
+                          : 'Telegram verified successfully! Opening your workspace...'
+                      );
+                      setTimeout(() => {
+                        onAuthenticated(res.user, selectedIntent, false);
+                      }, 180);
+                    } else {
+                      window.location.assign(res.nextUrl || '/?tab=member');
+                    }
+                  }}
                   onError={(err) => setErrorMessage(err)}
                 />
 
@@ -1055,7 +1073,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="flex items-center gap-2 text-sky-400">
                 <Send className="h-5 w-5" />
                 <h3 className="text-sm font-bold text-white">
-                  {isRtl ? 'إعدادات Telegram Web Login (OIDC)' : 'Telegram Web Login (OIDC) Setup'}
+                  {isRtl ? 'إعدادات تسجيل دخول تيليغرام (Web Login)' : 'Telegram Web Login Setup'}
                 </h3>
               </div>
               <button
@@ -1076,8 +1094,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                   <div className="text-[11px] text-sky-300/80">
                     {telegramConfig?.isConfigured
-                      ? 'Official Telegram OIDC PKCE S256 & JWKS ID token verification active.'
-                      : 'TELEGRAM_OIDC_CLIENT_ID and Redirect URI must be configured in BotFather Web Login.'}
+                      ? 'Official telegram-login.js SDK & cryptographic JWKS ID token verification active.'
+                      : 'Bot Client ID and Allowed URLs must be configured in BotFather Web Login.'}
                   </div>
                 </div>
               </div>
@@ -1085,17 +1103,17 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-300">
-                    {isRtl ? 'رابط إعادة التوجيه المصرح به (Redirect URI):' : 'Registered OIDC Redirect URI:'}
+                    {isRtl ? 'رابط الموقع المصرح به (Allowed URL):' : 'Allowed Website Origin (BotFather):'}
                   </span>
                   <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                    OIDC + PKCE S256
+                    telegram-login.js
                   </span>
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] font-mono text-sky-300 break-all select-all">
-                  {telegramConfig?.redirectUri ||
+                  {telegramConfig?.appUrl ||
                     (typeof window !== 'undefined'
-                      ? `${window.location.origin}/api/auth/telegram/callback`
-                      : 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/auth/telegram/callback')}
+                      ? window.location.origin
+                      : 'https://community-outcome.ghazghazibahaeddin.workers.dev')}
                 </div>
                 <div className="text-[11px] text-slate-400 space-y-1 font-mono">
                   <div>1. Open <span className="text-sky-300">@BotFather</span> on Telegram</div>
@@ -1103,7 +1121,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     2. Bot Settings -&gt; <span className="text-amber-300">Web Login</span> for{' '}
                     <span className="text-sky-300">@{telegramConfig?.botUsername || 'CommunityOutcomeBot'}</span>
                   </div>
-                  <div>3. Register the exact Redirect URI above in Allowed URLs</div>
+                  <div>3. Add the exact Website Origin above in Allowed URLs</div>
                 </div>
               </div>
 
@@ -1114,6 +1132,18 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 inviteCode={inviteCode}
                 size="large"
                 isRtl={isRtl}
+                onSuccess={(res) => {
+                  setShowTelegramModal(false);
+                  if (res.nextUrl && res.nextUrl.startsWith('/api/auth/telegram/entry')) {
+                    window.location.assign(res.nextUrl);
+                    return;
+                  }
+                  if (res.user) {
+                    onAuthenticated(res.user, selectedIntent, false);
+                  } else {
+                    window.location.assign(res.nextUrl || '/?tab=member');
+                  }
+                }}
                 onError={(err) => setErrorMessage(err)}
               />
             </div>

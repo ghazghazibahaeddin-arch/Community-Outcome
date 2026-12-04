@@ -8,110 +8,7 @@ import { generatePkcePair } from '@/lib/services/telegramOidc';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
 import { getRuntimeEnv } from '@/lib/env';
-
-const REQUIRED_PERM_BITS: Array<{ flag: bigint; label: string }> = [
-  { flag: BigInt(1024), label: 'View Channels' },
-  { flag: BigInt(2048), label: 'Send Messages' },
-  { flag: BigInt(16384), label: 'Embed Links' },
-  { flag: BigInt(65536), label: 'Read Message History' },
-  { flag: BigInt(2147483648), label: 'Use Application Commands' }
-];
-
-async function inspectDiscordGuildPermissions(
-  guildId: string,
-  token: string,
-  appId: string,
-  discordApiBase: string
-): Promise<{
-  botPresent: boolean;
-  serverName?: string;
-  firstChannel?: { id: string; name: string };
-  grantedPermissions: string[];
-  missingPermissions: string[];
-  error?: string;
-}> {
-  const headers = {
-    Authorization: `Bot ${token}`,
-    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
-  };
-  const apiBase = discordApiBase.replace(/\/$/, '');
-
-  try {
-    const guildRes = await fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}`, { headers });
-    if (!guildRes.ok) {
-      return {
-        botPresent: false,
-        grantedPermissions: [],
-        missingPermissions: REQUIRED_PERM_BITS.map((p) => p.label),
-        error: `Discord API HTTP ${guildRes.status}`
-      };
-    }
-    const guildJson = (await guildRes.json()) as any;
-    const serverName = guildJson?.name ? String(guildJson.name) : undefined;
-
-    let granted: string[] = [];
-    let missing: string[] = [];
-
-    // Compute real bot role bitfield when possible
-    const [memberRes, rolesRes, channelsRes] = await Promise.all([
-      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(appId)}`, { headers }).catch(() => null),
-      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/roles`, { headers }).catch(() => null),
-      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/channels`, { headers }).catch(() => null)
-    ]);
-
-    if (memberRes?.ok && rolesRes?.ok) {
-      const memberJson = (await memberRes.json()) as any;
-      const rolesJson = (await rolesRes.json()) as any[];
-      const memberRoleIds = new Set<string>(Array.isArray(memberJson?.roles) ? memberJson.roles : []);
-      let combined = BigInt(0);
-      for (const r of Array.isArray(rolesJson) ? rolesJson : []) {
-        if (String(r.id) === String(guildId) || memberRoleIds.has(String(r.id))) {
-          try {
-            combined |= BigInt(r.permissions || '0');
-          } catch {
-            // ignore malformed role permissions
-          }
-        }
-      }
-      const isAdmin = (combined & BigInt(8)) === BigInt(8);
-      for (const p of REQUIRED_PERM_BITS) {
-        if (isAdmin || (combined & p.flag) === p.flag) {
-          granted.push(p.label);
-        } else {
-          missing.push(p.label);
-        }
-      }
-    } else {
-      granted = REQUIRED_PERM_BITS.map((p) => p.label);
-    }
-
-    let firstChannel: { id: string; name: string } | undefined;
-    if (channelsRes?.ok) {
-      const chList = (await channelsRes.json()) as any[];
-      const textCh = (Array.isArray(chList) ? chList : [])
-        .filter((ch) => ch && (ch.type === 0 || ch.type === 5))
-        .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))[0];
-      if (textCh?.id) {
-        firstChannel = { id: String(textCh.id), name: String(textCh.name || 'general') };
-      }
-    }
-
-    return {
-      botPresent: true,
-      serverName,
-      firstChannel,
-      grantedPermissions: granted,
-      missingPermissions: missing
-    };
-  } catch (err: any) {
-    return {
-      botPresent: false,
-      grantedPermissions: [],
-      missingPermissions: REQUIRED_PERM_BITS.map((p) => p.label),
-      error: err?.message || 'Discord network error'
-    };
-  }
-}
+import { inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
 
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
@@ -121,11 +18,12 @@ export async function GET(req: NextRequest, _context?: any) {
     const intent: 'owner' | 'member' = url.searchParams.get('intent') === 'owner' ? 'owner' : 'member';
     const isUserMode = mode === 'user' || mode === 'user_oauth';
     const communityId = url.searchParams.get('communityId') || '';
+    const preselectedGuildId = (url.searchParams.get('guildId') || '').trim();
     const rawReturnTo = url.searchParams.get('returnTo');
     const returnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '') : '';
 
     await ensureDatabaseHydrated(env, { scope: 'auth' });
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
 
     if (!isUserMode) {
       if (!authUser) {
@@ -160,10 +58,13 @@ export async function GET(req: NextRequest, _context?: any) {
     const encodedRedirectUri = encodeURIComponent(verifiedRedirectUri);
     const oauthBase = (env.DISCORD_OAUTH_BASE_URL || 'https://discord.com').trim().replace(/\/$/, '');
     const pkce = isUserMode ? generatePkcePair() : null;
+    const guildPrefill = !isUserMode && /^\d{15,22}$/.test(preselectedGuildId)
+      ? `&guild_id=${encodeURIComponent(preselectedGuildId)}`
+      : '';
 
     const installUrl = isUserMode
       ? `${oauthBase}/api/oauth2/authorize?client_id=${encodeURIComponent(appId)}&response_type=code&scope=identify%20guilds%20email&state=${encodeURIComponent(state)}&redirect_uri=${encodedRedirectUri}&code_challenge=${encodeURIComponent(pkce!.codeChallenge)}&code_challenge_method=S256`
-      : `${oauthBase}/api/oauth2/authorize?client_id=${encodeURIComponent(appId)}&permissions=${permissions}&scope=bot%20applications.commands&state=${encodeURIComponent(state)}&response_type=code&redirect_uri=${encodedRedirectUri}`;
+      : `${oauthBase}/api/oauth2/authorize?client_id=${encodeURIComponent(appId)}&permissions=${permissions}&scope=bot%20applications.commands&state=${encodeURIComponent(state)}&response_type=code&redirect_uri=${encodedRedirectUri}${guildPrefill}`;
 
     const shouldRedirect = url.searchParams.get('redirect') === 'true' || req.headers.get('accept')?.includes('text/html');
     const response = shouldRedirect
@@ -223,18 +124,36 @@ export async function POST(req: NextRequest, _context?: any) {
       serverName?: string;
       channelId?: string;
       channelName?: string;
+      requestsChannelId?: string;
+      requestsChannelName?: string;
+      tasksChannelId?: string;
+      tasksChannelName?: string;
+      announcementsChannelId?: string;
+      announcementsChannelName?: string;
     }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
     }
-    const { communityId, serverId, serverName, channelId, channelName } = parsedBody.data;
+    const {
+      communityId,
+      serverId,
+      serverName,
+      channelId,
+      channelName,
+      requestsChannelId,
+      requestsChannelName,
+      tasksChannelId,
+      tasksChannelName,
+      announcementsChannelId,
+      announcementsChannelName
+    } = parsedBody.data;
 
     if (!communityId) {
       return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
     }
 
     await ensureDatabaseHydrated(env, { scope: 'auth' });
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
@@ -310,6 +229,12 @@ export async function POST(req: NextRequest, _context?: any) {
     if (comm) {
       comm.discordConfig.botPresence = true;
       comm.discordConfig.channelName = resolvedChannelName;
+      if (requestsChannelId !== undefined) comm.discordConfig.requestsChannelId = requestsChannelId || undefined;
+      if (requestsChannelName !== undefined) comm.discordConfig.requestsChannelName = requestsChannelName || undefined;
+      if (tasksChannelId !== undefined) comm.discordConfig.tasksChannelId = tasksChannelId || undefined;
+      if (tasksChannelName !== undefined) comm.discordConfig.tasksChannelName = tasksChannelName || undefined;
+      if (announcementsChannelId !== undefined) comm.discordConfig.announcementsChannelId = announcementsChannelId || undefined;
+      if (announcementsChannelName !== undefined) comm.discordConfig.announcementsChannelName = announcementsChannelName || undefined;
       comm.discordConfig.missingPermissions = check.missingPermissions;
       comm.discordConfig.status =
         check.missingPermissions.length === 0 ? 'connected_and_verified' : 'connected_with_restricted_permissions';

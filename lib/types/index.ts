@@ -135,6 +135,12 @@ export interface Community {
     serverName?: string;
     channelId?: string;
     channelName?: string;
+    requestsChannelId?: string;
+    requestsChannelName?: string;
+    tasksChannelId?: string;
+    tasksChannelName?: string;
+    announcementsChannelId?: string;
+    announcementsChannelName?: string;
     status: 'not_configured' | 'unverified' | 'connected' | 'error' | 'not_connected' | 'setup_required' | 'bot_not_installed' | 'verification_pending' | 'connected_and_verified' | 'connected_with_restricted_permissions' | 'disconnected';
     botPresence?: boolean;
     permissions?: string[];
@@ -746,6 +752,8 @@ export interface IntegrationCheckResult {
   permissions?: string[];
   missingPermissions?: string[];
   commandsRegistered?: number;
+  allowedUpdates?: string[];
+  missingAllowedUpdates?: string[];
   readiness?: BotReadinessChecklist;
   channels?: { id: string; name: string; type: number }[];
   checkedAt: string;

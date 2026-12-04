@@ -21,6 +21,7 @@ export const DEFAULT_PRODUCTION_APP_URL = 'https://community-outcome.ghazghaziba
 export const DISCORD_OAUTH_COOKIE_NAME = 'community_os_dc_oauth_state';
 export const DISCORD_DISCOVERY_COOKIE_NAME = 'cos_dc_discovery';
 export const TELEGRAM_PENDING_TICKET_COOKIE_NAME = 'cos_tg_pending_ticket';
+export const TELEGRAM_LOGIN_NONCE_COOKIE_NAME = 'cos_tg_login_nonce';
 
 function getCookieSigningKey(explicitEnv?: CloudflareEnv): string {
   const env = getRuntimeEnv(explicitEnv);

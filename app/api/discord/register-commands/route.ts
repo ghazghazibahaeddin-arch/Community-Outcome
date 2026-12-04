@@ -3,11 +3,116 @@ import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/d
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getRuntimeEnv } from '@/lib/env';
 
+const DISCORD_SLASH_COMMANDS = [
+  {
+    name: 'help',
+    description: 'View Community OS commands and usage guide'
+  },
+  {
+    name: 'hub',
+    description: 'Get direct link & interactive summary for Community Action Hub'
+  },
+  {
+    name: 'requests',
+    description: 'List active NeedSignal help requests'
+  },
+  {
+    name: 'help-request',
+    description: 'Submit a new structured assistance request',
+    options: [
+      {
+        name: 'title',
+        description: 'Brief title of the assistance requested (omit to open guided modal)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'priority',
+        description: 'Urgency level (low, medium, high, urgent)',
+        type: 3,
+        required: false,
+        choices: [
+          { name: 'Low', value: 'low' },
+          { name: 'Medium', value: 'medium' },
+          { name: 'High', value: 'high' },
+          { name: 'Urgent', value: 'urgent' }
+        ]
+      },
+      {
+        name: 'description',
+        description: 'Context and deliverables needed',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'tasks',
+    description: 'Browse active QuestLoop tasks and deliverables'
+  },
+  {
+    name: 'mytasks',
+    description: 'Privately view tasks assigned to your verified account'
+  },
+  {
+    name: 'passport',
+    description: 'Privately view your verified Member Passport and skills'
+  },
+  {
+    name: 'contribution',
+    description: 'Submit verifiable evidence for a task or standalone contribution',
+    options: [
+      {
+        name: 'task_id',
+        description: 'QuestLoop Task ID (optional)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'evidence_url',
+        description: 'Public https:// deliverable proof URL (omit to open modal)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'notes',
+        description: 'Brief completion summary',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'events',
+    description: 'View upcoming community events, RSVP, and community polls'
+  },
+  {
+    name: 'info',
+    description: 'View community overview, rules, and verified stats'
+  },
+  {
+    name: 'connect',
+    description: 'Link your Discord account to your Community OS identity',
+    options: [
+      {
+        name: 'code',
+        description: 'Optional one-time OS-XXXX code generated in Member Space',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'status',
+    description: 'Check Community OS Gateway and sync status'
+  }
+];
+
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    await ensureDatabaseHydrated(env, { scope: 'auth' });
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
@@ -38,115 +143,12 @@ export async function POST(req: NextRequest, _context?: any) {
       communityId?: string;
     };
 
-    const commands = [
-      {
-        name: 'help',
-        description: 'View Community OS commands and usage guide'
-      },
-      {
-        name: 'hub',
-        description: 'Get direct link & interactive summary for Community Action Hub'
-      },
-      {
-        name: 'requests',
-        description: 'List active NeedSignal help requests'
-      },
-      {
-        name: 'help-request',
-        description: 'Submit a new structured assistance request',
-        options: [
-          {
-            name: 'title',
-            description: 'Brief title of the assistance requested (omit to open guided modal)',
-            type: 3,
-            required: false
-          },
-          {
-            name: 'priority',
-            description: 'Urgency level (low, medium, high, urgent)',
-            type: 3,
-            required: false,
-            choices: [
-              { name: 'Low', value: 'low' },
-              { name: 'Medium', value: 'medium' },
-              { name: 'High', value: 'high' },
-              { name: 'Urgent', value: 'urgent' }
-            ]
-          },
-          {
-            name: 'description',
-            description: 'Context and deliverables needed',
-            type: 3,
-            required: false
-          }
-        ]
-      },
-      {
-        name: 'tasks',
-        description: 'Browse active QuestLoop tasks and deliverables'
-      },
-      {
-        name: 'mytasks',
-        description: 'Privately view tasks assigned to your verified account'
-      },
-      {
-        name: 'passport',
-        description: 'Privately view your verified Member Passport and skills'
-      },
-      {
-        name: 'contribution',
-        description: 'Submit verifiable evidence for a task or standalone contribution',
-        options: [
-          {
-            name: 'task_id',
-            description: 'QuestLoop Task ID (optional)',
-            type: 3,
-            required: false
-          },
-          {
-            name: 'evidence_url',
-            description: 'Public https:// deliverable proof URL (omit to open modal)',
-            type: 3,
-            required: false
-          },
-          {
-            name: 'notes',
-            description: 'Brief completion summary',
-            type: 3,
-            required: false
-          }
-        ]
-      },
-      {
-        name: 'events',
-        description: 'View upcoming community events and toggle RSVP'
-      },
-      {
-        name: 'info',
-        description: 'View community overview, rules, and verified stats'
-      },
-      {
-        name: 'connect',
-        description: 'Link your Discord account to your Community OS identity',
-        options: [
-          {
-            name: 'code',
-            description: 'Optional one-time OS-XXXX code generated in Member Space',
-            type: 3,
-            required: false
-          }
-        ]
-      },
-      {
-        name: 'status',
-        description: 'Check Community OS Gateway and sync status'
-      }
-    ];
-
+    const commands = DISCORD_SLASH_COMMANDS;
+    const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
     const cleanGuildId = String(body.guildId || '').trim();
     const discordUrl = cleanGuildId
-      ? `https://discord.com/api/v10/applications/${appId}/guilds/${encodeURIComponent(cleanGuildId)}/commands`
-      : `https://discord.com/api/v10/applications/${appId}/commands`;
+      ? `${dcBase}/applications/${appId}/guilds/${encodeURIComponent(cleanGuildId)}/commands`
+      : `${dcBase}/applications/${appId}/commands`;
 
     const res = await fetch(discordUrl, {
       method: 'PUT',

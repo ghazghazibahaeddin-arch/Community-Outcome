@@ -344,6 +344,7 @@ function startMockProviders() {
   return {
     dcState,
     tgState,
+    signIdToken: signOidcJwt,
     start: async () => {
       await Promise.all([
         new Promise((r) => discordServer.listen(MOCK_DISCORD_PORT, '127.0.0.1', r)),
@@ -466,45 +467,56 @@ async function runTelegramWidgetLogin(baseUrl, opts) {
   };
 }
 
-// Helper: execute full Telegram OpenID Connect PKCE S256 + JWKS login flow against mock provider
-async function runTelegramOidcLogin(baseUrl, mock, opts) {
+// Helper: execute new Telegram Login SDK (telegram-login.js) id_token flow:
+// 1. GET /api/auth/telegram/config -> retrieves clientId, nonce + signed HttpOnly cos_tg_login_nonce cookie
+// 2. Signs RS256 ID token JWT with payload.id (distinct from sub, matching live telegram-login.js)
+// 3. POST /api/auth/telegram/login with { id_token }
+async function runTelegramLoginSdk(baseUrl, mock, opts) {
   let cookie = opts.initialCookie || '';
-  const qs = new URLSearchParams({ redirect: 'false' });
-  if (opts.intent) qs.set('intent', opts.intent);
-  if (opts.returnTo) qs.set('returnTo', opts.returnTo);
-  if (opts.entryTicket) qs.set('entryTicket', opts.entryTicket);
-  if (opts.inviteCode) qs.set('invite', opts.inviteCode);
+  const cfgRes = await httpJson(baseUrl, '/api/auth/telegram/config', 'GET', null, cookie);
+  cookie = opts.omitNonceCookie ? opts.initialCookie || '' : cfgRes.cookie;
+  const nonce = cfgRes.data?.nonce || '';
+  const clientId = String(cfgRes.data?.clientId || '9018720052');
+  const nowSec = Math.floor(Date.now() / 1000);
 
-  const authRes = await httpJson(baseUrl, `/api/auth/telegram/authorize?${qs.toString()}`, 'GET', null, cookie);
-  cookie = authRes.cookie;
-  const authUrlStr = authRes.data?.authUrl;
-  if (!authUrlStr) {
-    throw new Error(`Telegram OIDC authorize missing authUrl: ${JSON.stringify(authRes.data)}`);
-  }
-  const authUrl = new URL(authUrlStr);
-  const state = authUrl.searchParams.get('state') || '';
-  const nonce = authUrl.searchParams.get('nonce') || '';
-  const challenge = authUrl.searchParams.get('code_challenge') || '';
-  const code = `tg_oidc_code_${crypto.randomBytes(6).toString('hex')}`;
+  const idToken = mock.signIdToken(
+    {
+      iss: `http://127.0.0.1:${MOCK_TELEGRAM_PORT}`,
+      sub: String(opts.sub || `oidc_sub_${opts.id || '9910666'}`),
+      ...(opts.id !== undefined ? { id: Number(opts.id) } : {}),
+      aud: opts.wrongAudience ? '0000000000' : clientId,
+      iat: nowSec,
+      exp: opts.expired ? nowSec - 60 : nowSec + 3600,
+      nonce: opts.wrongNonce ? 'WRONG_NONCE_VALUE' : nonce,
+      name: opts.name || 'TG SDK User',
+      preferred_username: opts.username || 'tg_sdk_user',
+      username: opts.username || 'tg_sdk_user'
+    },
+    Boolean(opts.tamperJwt)
+  );
 
-  mock.tgState.oidcCodes.set(code, {
-    challenge: opts.tamperPkce ? 'WRONG_PKCE_CHALLENGE' : challenge,
-    nonce: opts.wrongNonce ? 'WRONG_NONCE_VALUE' : nonce,
-    sub: String(opts.sub || '9910555'),
-    aud: opts.wrongAudience ? '0000000000' : '9018720052',
-    username: opts.username || 'tg_oidc_user',
-    name: opts.name || 'TG OIDC User',
-    tamperJwt: Boolean(opts.tamperJwt),
-    expired: Boolean(opts.expired)
-  });
-
-  const cbState = opts.tamperState ? 'FORGED_OIDC_STATE' : state;
-  const cbRes = await httpManual(
+  const loginRes = await httpJson(
     baseUrl,
-    `/api/auth/telegram/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(cbState)}`,
+    '/api/auth/telegram/login',
+    'POST',
+    {
+      id_token: idToken,
+      ...(opts.intent ? { intent: opts.intent } : {}),
+      ...(opts.returnTo ? { returnTo: opts.returnTo } : {}),
+      ...(opts.entryTicket ? { entryTicket: opts.entryTicket } : {}),
+      ...(opts.inviteCode ? { inviteCode: opts.inviteCode } : {})
+    },
     cookie
   );
-  return { authRes, authUrl, cbRes, cookie: cbRes.cookie };
+
+  return {
+    cfgRes,
+    idToken,
+    res: loginRes.res,
+    data: loginRes.data,
+    cookie: loginRes.cookie,
+    setCookies: getSetCookies(loginRes.res)
+  };
 }
 
 async function main() {
@@ -586,24 +598,29 @@ async function main() {
     const sarahCookie = sarahLogin.cookie;
     check(sarahLogin.res.status === 200 && Boolean(sarahCookie), 'Setup: Sarah signed in');
 
-    // Verify Telegram OIDC + Widget fallback config & authorization endpoints
+    // Verify Telegram Login SDK config & retired legacy OIDC authorize endpoint
     const tgConfigRes = await httpJson(baseUrl, '/api/auth/telegram/config', 'GET');
-    const tgAuthorizeRes = await httpJson(baseUrl, '/api/auth/telegram/authorize', 'POST', {});
+    const tgConfigCookies = getSetCookies(tgConfigRes.res);
+    const tgNonceCookie = tgConfigCookies.find((h) => h.startsWith('cos_tg_login_nonce=')) || '';
+    const tgAuthorizePostRes = await httpJson(baseUrl, '/api/auth/telegram/authorize', 'POST', {});
+    const tgAuthorizeGetRes = await httpManual(baseUrl, '/api/auth/telegram/authorize');
     check(
       tgConfigRes.res.status === 200 &&
         tgConfigRes.data?.isConfigured === true &&
-        tgConfigRes.data?.authMode === 'oidc' &&
+        tgConfigRes.data?.authMode === 'telegram_login' &&
+        tgConfigRes.data?.sdkUrl === 'https://telegram.org/js/telegram-login.js' &&
         tgConfigRes.data?.clientId === '9018720052' &&
         tgConfigRes.data?.botUsername === 'CommunityOutcomeBot' &&
-        String(tgConfigRes.data?.authorizeEndpoint || '').endsWith('/api/auth/telegram/authorize') &&
+        Boolean(tgConfigRes.data?.nonce) &&
+        /HttpOnly/i.test(tgNonceCookie) &&
         String(tgConfigRes.data?.loginEndpoint || '').endsWith('/api/auth/telegram/login'),
-      'Auth Config: /api/auth/telegram/config exposes Telegram OIDC + Widget settings without secrets'
+      'Auth Config: /api/auth/telegram/config exposes telegram-login.js SDK config + HttpOnly nonce cookie without secrets'
     );
     check(
-      tgAuthorizeRes.res.status === 200 &&
-        String(tgAuthorizeRes.data?.authUrl || '').includes('code_challenge_method=S256') &&
-        String(tgAuthorizeRes.data?.authUrl || '').includes('client_id=9018720052'),
-      'Auth Authorize: POST /api/auth/telegram/authorize issues PKCE S256 OIDC URL cleanly'
+      tgAuthorizePostRes.res.status === 410 &&
+        isRedirect(tgAuthorizeGetRes.res.status) &&
+        !tgAuthorizeGetRes.location.includes('oauth.telegram.org'),
+      'Auth Retire: Legacy OIDC /authorize redirect flow is retired (returns 410 POST & safe app redirect GET)'
     );
 
     const createSecond = await httpJson(baseUrl, '/api/data', 'POST', {
@@ -1049,59 +1066,82 @@ async function main() {
     testD.cookie = testDReloginGet.cookie;
 
     // -----------------------------------------------------------------------
-    // TEST D-OIDC: Official Telegram OpenID Connect (PKCE S256 + JWKS JWT) Flow
+    // TEST D-SDK: Official telegram-login.js SDK (id_token JWKS + HttpOnly Nonce) Flow
     // -----------------------------------------------------------------------
-    console.log('\n--- Test D-OIDC: Official Telegram OpenID Connect PKCE + JWKS Verification ---');
-    const tgConfigOidcRes = await httpJson(baseUrl, '/api/auth/telegram/config', 'GET');
-    check(
-      tgConfigOidcRes.res.status === 200 &&
-        tgConfigOidcRes.data?.authMode === 'oidc' &&
-        tgConfigOidcRes.data?.clientId === '9018720052',
-      'Telegram OIDC Config: /api/auth/telegram/config reports oidc mode and clientId 9018720052'
-    );
-
-    const oidcSuccess = await runTelegramOidcLogin(baseUrl, mock, {
-      sub: '9910666',
-      username: 'tg_oidc_builder',
-      name: 'Tariq OIDC'
+    console.log('\n--- Test D-SDK: Official telegram-login.js id_token + JWKS + Nonce Verification ---');
+    const sdkSuccess = await runTelegramLoginSdk(baseUrl, mock, {
+      id: 9910666,
+      sub: '999999999999999999', // distinct sub to confirm payload.id is used over payload.sub
+      username: 'tg_sdk_builder',
+      name: 'Tariq Telegram SDK'
     });
-    const meOidc = await httpJson(baseUrl, '/api/auth/me', 'GET', null, oidcSuccess.cookie);
+    const meSdk = await httpJson(baseUrl, '/api/auth/me', 'GET', null, sdkSuccess.cookie);
     check(
-      oidcSuccess.authUrl.searchParams.get('client_id') === '9018720052' &&
-        oidcSuccess.authUrl.searchParams.get('code_challenge_method') === 'S256' &&
-        isRedirect(oidcSuccess.cbRes.res.status) &&
-        oidcSuccess.cbRes.location.includes('discovery=none') &&
-        meOidc.data?.authenticated === true &&
-        meOidc.data?.user?.identities?.telegramId === '9910666',
-      'Telegram OIDC PKCE + JWKS: /authorize -> /callback issues persistent session cleanly without guessing community',
-      `status=${oidcSuccess.cbRes.res.status} location=${oidcSuccess.cbRes.location} me=${JSON.stringify(meOidc.data)}`
+      sdkSuccess.res.status === 200 &&
+        sdkSuccess.data?.authMethod === 'telegram_login_js' &&
+        String(sdkSuccess.data?.nextUrl || '').includes('discovery=none') &&
+        meSdk.data?.authenticated === true &&
+        meSdk.data?.user?.identities?.telegramId === '9910666',
+      'Telegram Login SDK: POST /api/auth/telegram/login verifies id_token via JWKS, prefers payload.id over sub, and persists session',
+      `status=${sdkSuccess.res.status} data=${JSON.stringify(sdkSuccess.data)} me=${JSON.stringify(meSdk.data)}`
     );
 
-    const oidcBadState = await runTelegramOidcLogin(baseUrl, mock, {
-      sub: '9910556',
-      tamperState: true
+    // Replaying the exact same id_token after nonce cookie consumption must fail (401)
+    const sdkReplay = await httpJson(
+      baseUrl,
+      '/api/auth/telegram/login',
+      'POST',
+      { id_token: sdkSuccess.idToken },
+      sdkSuccess.cookie
+    );
+    check(
+      sdkReplay.res.status === 401,
+      'Telegram SDK Security: Replaying consumed id_token without fresh nonce rejected (401)'
+    );
+
+    const sdkNoCookie = await runTelegramLoginSdk(baseUrl, mock, {
+      id: 9910667,
+      omitNonceCookie: true
     });
     check(
-      oidcBadState.cbRes.location.includes('auth_error=') && !oidcBadState.cookie.includes('community_os_session='),
-      'Telegram OIDC Security: Forged OIDC state parameter rejected'
+      sdkNoCookie.res.status === 401 && !sdkNoCookie.cookie.includes('community_os_session='),
+      'Telegram SDK Security: Missing HttpOnly nonce cookie rejected (401)'
     );
 
-    const oidcBadJwt = await runTelegramOidcLogin(baseUrl, mock, {
-      sub: '9910557',
+    const sdkBadJwt = await runTelegramLoginSdk(baseUrl, mock, {
+      id: 9910668,
       tamperJwt: true
     });
     check(
-      oidcBadJwt.cbRes.location.includes('auth_error=') && !oidcBadJwt.cookie.includes('community_os_session='),
-      'Telegram OIDC Security: Tampered ID token JWT signature rejected'
+      sdkBadJwt.res.status === 401 && !sdkBadJwt.cookie.includes('community_os_session='),
+      'Telegram SDK Security: Tampered ID token JWT signature rejected (401)'
     );
 
-    const oidcWrongNonce = await runTelegramOidcLogin(baseUrl, mock, {
-      sub: '9910558',
+    const sdkWrongNonce = await runTelegramLoginSdk(baseUrl, mock, {
+      id: 9910669,
       wrongNonce: true
     });
     check(
-      oidcWrongNonce.cbRes.location.includes('auth_error=') && !oidcWrongNonce.cookie.includes('community_os_session='),
-      'Telegram OIDC Security: Mismatched ID token nonce rejected'
+      sdkWrongNonce.res.status === 401 && !sdkWrongNonce.cookie.includes('community_os_session='),
+      'Telegram SDK Security: Mismatched ID token nonce rejected (401)'
+    );
+
+    const sdkExpiredJwt = await runTelegramLoginSdk(baseUrl, mock, {
+      id: 9910670,
+      expired: true
+    });
+    check(
+      sdkExpiredJwt.res.status === 401 && !sdkExpiredJwt.cookie.includes('community_os_session='),
+      'Telegram SDK Security: Expired ID token JWT rejected (401)'
+    );
+
+    const sdkWrongAud = await runTelegramLoginSdk(baseUrl, mock, {
+      id: 9910671,
+      wrongAudience: true
+    });
+    check(
+      sdkWrongAud.res.status === 401 && !sdkWrongAud.cookie.includes('community_os_session='),
+      'Telegram SDK Security: Wrong audience ID token JWT rejected (401)'
     );
 
     // -----------------------------------------------------------------------

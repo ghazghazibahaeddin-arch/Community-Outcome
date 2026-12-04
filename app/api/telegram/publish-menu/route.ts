@@ -5,6 +5,7 @@ import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/s
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
+import { buildMainMenuKeyboard } from '@/lib/services/telegramBotProcessor';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
@@ -20,7 +21,7 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
@@ -46,7 +47,8 @@ export async function POST(req: NextRequest, _context?: any) {
 
     const appUrl = getVerifiedAppUrl(env);
     const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
-    const token = env.TELEGRAM_BOT_TOKEN;
+    const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
+    const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
 
     const safeCommunityName = String(community.name || 'Community')
       .replace(/&/g, '&amp;')
@@ -58,20 +60,7 @@ export async function POST(req: NextRequest, _context?: any) {
       `Welcome to our decentralized community hub! Turn group messages into verified deliverables, collaborative tasks, and portable peer recognition.\n\n` +
       `Tap any interactive button below to access features directly:`;
 
-    const isHttps = hubLink.startsWith('https://');
-    const inlineKeyboard = {
-      inline_keyboard: [
-        ...(isHttps ? [[{ text: '🚀 Open Action Hub', url: hubLink }]] : []),
-        [
-          { text: '🆘 NeedSignal Requests', callback_data: 'menu_requests' },
-          { text: '📋 QuestLoop Tasks', callback_data: 'menu_tasks' }
-        ],
-        [
-          { text: '🎖️ My Passport', callback_data: 'menu_passport' },
-          { text: '⚡ Link Community OS Profile', callback_data: 'menu_connect' }
-        ]
-      ]
-    };
+    const inlineKeyboard = buildMainMenuKeyboard(community, hubLink, false, 0);
 
     let messageId = `msg_tg_${Date.now()}`;
     let deliveryStatus = 'simulated';
@@ -79,7 +68,7 @@ export async function POST(req: NextRequest, _context?: any) {
     // If bot token is available and targetGroupId looks like a real chat ID (-100... or numeric), call Telegram API
     if (token && /^-?\d+$/.test(targetGroupId)) {
       try {
-        const sendRes = await fetch(`https://api.telegram.org/bot${token.trim()}/sendMessage`, {
+        const sendRes = await fetch(`${tgBase}/bot${token}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -98,7 +87,7 @@ export async function POST(req: NextRequest, _context?: any) {
           // Optionally pin the menu message in the group
           if (pinMessage) {
             try {
-              await fetch(`https://api.telegram.org/bot${token.trim()}/pinChatMessage`, {
+              await fetch(`${tgBase}/bot${token}/pinChatMessage`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

@@ -21,13 +21,38 @@ if (sanitizedSecret.length < 8) {
 console.log(`[Telegram Registration] Setting Webhook for @CommunityOutcomeBot`);
 console.log(`Target Webhook URL: ${webhookUrl}`);
 
+const TELEGRAM_BOT_COMMANDS = [
+  { command: 'start', description: 'Open Community OS hub menu' },
+  { command: 'help', description: 'View available commands & usage' },
+  { command: 'hub', description: 'Open linked community action hub' },
+  { command: 'requests', description: 'Browse & offer help on requests' },
+  { command: 'help_request', description: 'Create a help request wizard' },
+  { command: 'tasks', description: 'Browse & claim open tasks' },
+  { command: 'mytasks', description: 'Private view of your assigned tasks' },
+  { command: 'mycontributions', description: 'Private view of your contributions' },
+  { command: 'passport', description: 'Private view of your Member Passport' },
+  { command: 'contribution', description: 'Submit deliverable evidence wizard' },
+  { command: 'events', description: 'View upcoming events & toggle RSVP' },
+  { command: 'info', description: 'Community rules, stats & overview' },
+  { command: 'connect', description: 'Link account (/connect OS-XXXX) or group' },
+  { command: 'status', description: 'Check bot, webhook & sync status' },
+  { command: 'cancel', description: 'Cancel active wizard' }
+];
+
 async function register() {
   try {
     const url = `https://api.telegram.org/bot${token.trim()}/setWebhook`;
     const params = new URLSearchParams({
       url: webhookUrl,
       secret_token: sanitizedSecret,
-      allowed_updates: JSON.stringify(['message', 'edited_message', 'channel_post', 'callback_query']),
+      allowed_updates: JSON.stringify([
+        'message',
+        'edited_message',
+        'channel_post',
+        'callback_query',
+        'my_chat_member',
+        'chat_member'
+      ]),
       drop_pending_updates: 'true'
     });
 
@@ -37,6 +62,21 @@ async function register() {
     if (data.ok) {
       console.log('✅ Webhook registered successfully!');
       console.log('Telegram API Response:', data);
+
+      for (const scope of [
+        { type: 'default' },
+        { type: 'all_private_chats' },
+        { type: 'all_group_chats' },
+        { type: 'all_chat_administrators' }
+      ]) {
+        const cmdRes = await fetch(`https://api.telegram.org/bot${token.trim()}/setMyCommands`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS, scope })
+        });
+        const cmdJson = await cmdRes.json().catch(() => ({}));
+        console.log(`Commands sync (${scope.type}):`, cmdJson.ok ? '✅ OK' : `⚠️ ${cmdJson.description || 'failed'}`);
+      }
 
       // Verify webhook info
       const infoRes = await fetch(`https://api.telegram.org/bot${token.trim()}/getWebhookInfo`);

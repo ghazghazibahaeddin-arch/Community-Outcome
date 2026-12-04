@@ -292,6 +292,9 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                 size="small"
                 isRtl={isRtl}
                 returnTo="/"
+                onSuccess={() => {
+                  window.location.reload();
+                }}
               />
             )}
           </div>

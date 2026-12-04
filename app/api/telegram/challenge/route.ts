@@ -19,7 +19,7 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
@@ -37,11 +37,12 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     // Determine bot identity
-    let botUsername = 'CommunityOutcomeBot';
-    const token = env.TELEGRAM_BOT_TOKEN;
+    let botUsername = (env.TELEGRAM_BOT_USERNAME || 'CommunityOutcomeBot').replace(/^@/, '');
+    const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
+    const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
     if (token) {
       try {
-        const getMeRes = await fetch(`https://api.telegram.org/bot${token.trim()}/getMe`);
+        const getMeRes = await fetch(`${tgBase}/bot${token}/getMe`);
         const getMeJson = (await getMeRes.json()) as any;
         if (getMeJson.ok && getMeJson.result?.username) {
           botUsername = getMeJson.result.username;

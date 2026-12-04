@@ -29,6 +29,7 @@ import { safeParseJsonBody, sanitizeUrlList, validateEvidenceUrl } from '@/lib/s
 import {
   broadcastCommunityAlert,
   computeBotReadinessChecklist,
+  sendDiscordDirectMessage,
   sendOwnerBotTestMessage,
   sendTelegramDirectMessage
 } from '@/lib/services/botDomainService';
@@ -661,7 +662,7 @@ export async function POST(req: NextRequest, _context?: any) {
               title: `🆘 New Help Request: ${result.title}`,
               body: `Priority: ${result.priority} | Posted by: ${authUser!.name}\n${String(result.description || '').slice(0, 260)}`,
               callbackDataTelegram: `req_view:${result.id}`,
-              discordCustomId: `btn_offer_help:${result.id}`,
+              discordCustomId: `offer_req:${result.id}`,
               discordButtonLabel: 'Offer Help',
               explicitEnv: env
             }).catch(() => {});
@@ -690,6 +691,36 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: 'Invalid request status' }, { status: 400 });
         }
         result = dbOperations.updateRequestStatus(payload.requestId, payload.status, payload.notes);
+        if (result && targetReq.creatorId && targetReq.creatorId !== actorId) {
+          const reqCreator = db.users.find((u) => u.id === targetReq.creatorId);
+          const reqComm = db.communities.find((c) => c.id === targetReq.communityId);
+          if (reqCreator?.identities?.telegramId && reqComm) {
+            const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            await sendTelegramDirectMessage(
+              reqCreator.identities.telegramId,
+              `📌 <b>Help Request Status Updated</b>\n\n<b>${esc(targetReq.title)}</b>\nCommunity: ${esc(reqComm.name)}\nNew Status: <code>${esc(payload.status)}</code>${payload.notes ? `\nNote: ${esc(String(payload.notes))}` : ''}`,
+              [[{ text: '🆘 Open Requests', callback_data: `menu_requests:${reqComm.id}` }]],
+              env
+            ).catch(() => {});
+          }
+          if (reqCreator?.identities?.discordId && reqComm) {
+            await sendDiscordDirectMessage(
+              reqCreator.identities.discordId,
+              {
+                embeds: [
+                  {
+                    title: '📌 Help Request Status Updated',
+                    description:
+                      `**${targetReq.title}**\nCommunity: ${reqComm.name}\nNew Status: \`${payload.status}\`` +
+                      (payload.notes ? `\nNote: ${String(payload.notes)}` : ''),
+                    color: 0x3b82f6
+                  }
+                ]
+              },
+              env
+            ).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -708,6 +739,51 @@ export async function POST(req: NextRequest, _context?: any) {
           payload.portfolioLinks = urlCheck.sanitized;
         }
         result = dbOperations.createOffer({ ...payload, communityId: guard.communityId, memberId });
+        if (result && targetReqForOffer?.creatorId && targetReqForOffer.creatorId !== memberId) {
+          const reqCreator = db.users.find((u) => u.id === targetReqForOffer.creatorId);
+          const offerComm = db.communities.find((c) => c.id === guard.communityId);
+          if (reqCreator?.identities?.telegramId && offerComm) {
+            const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            await sendTelegramDirectMessage(
+              reqCreator.identities.telegramId,
+              `🤝 <b>New Help Offer Received</b>\n\n<b>Request:</b> ${esc(targetReqForOffer.title)}\n<b>Community:</b> ${esc(offerComm.name)}\n<b>Helper:</b> ${esc(authUser!.name)}\n<b>Proposal:</b> ${esc(String(result.proposedHelp || '').slice(0, 240))}`,
+              [
+                [
+                  { text: '✅ Accept Offer', callback_data: `offer_acc:${result.id}` },
+                  { text: '❌ Decline', callback_data: `offer_dec:${result.id}` }
+                ]
+              ],
+              env
+            ).catch(() => {});
+          }
+          if (reqCreator?.identities?.discordId && offerComm) {
+            await sendDiscordDirectMessage(
+              reqCreator.identities.discordId,
+              {
+                embeds: [
+                  {
+                    title: `🤝 New Help Offer on "${targetReqForOffer.title}"`,
+                    description:
+                      `**Community:** ${offerComm.name}\n` +
+                      `**Helper:** ${authUser!.name}\n` +
+                      `**Proposal:** ${String(result.proposedHelp || '').slice(0, 320)}`,
+                    color: 0x3b82f6
+                  }
+                ],
+                components: [
+                  {
+                    type: 1,
+                    components: [
+                      { type: 2, style: 3, label: '✅ Accept Offer', custom_id: `offer_acc:${result.id}` },
+                      { type: 2, style: 4, label: '❌ Decline', custom_id: `offer_dec:${result.id}` }
+                    ]
+                  }
+                ]
+              },
+              env
+            ).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -739,6 +815,49 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: (acceptRes as any).error }, { status: 409 });
         }
         result = acceptRes;
+        if (acceptRes && targetOffer.memberId && targetOffer.memberId !== actorId) {
+          const helperUser = db.users.find((u) => u.id === targetOffer.memberId);
+          const offerComm = db.communities.find((c) => c.id === targetOffer.communityId);
+          const createdTask = (acceptRes as any).task;
+          if (helperUser?.identities?.telegramId && offerComm) {
+            const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            await sendTelegramDirectMessage(
+              helperUser.identities.telegramId,
+              `✅ <b>Your Help Offer Was Accepted!</b>\n\n<b>Request:</b> ${esc(targetRequest?.title || targetOffer.requestId)}\n<b>Community:</b> ${esc(offerComm.name)}\n<b>Accepted by:</b> ${esc(authUser!.name)}`,
+              createdTask?.id ? [[{ text: '📌 Open Task Details', callback_data: `task_detail:${createdTask.id}` }]] : undefined,
+              env
+            ).catch(() => {});
+          }
+          if (helperUser?.identities?.discordId && offerComm) {
+            await sendDiscordDirectMessage(
+              helperUser.identities.discordId,
+              {
+                embeds: [
+                  {
+                    title: '✅ Your Help Offer Was Accepted!',
+                    description:
+                      `**Request:** ${targetRequest?.title || targetOffer.requestId}\n` +
+                      `**Community:** ${offerComm.name}\n` +
+                      `**Accepted by:** ${authUser!.name}`,
+                    color: 0x10b981
+                  }
+                ],
+                components: createdTask?.id
+                  ? [
+                      {
+                        type: 1,
+                        components: [
+                          { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${createdTask.id}` },
+                          { type: 2, style: 2, label: '📊 Task Status', custom_id: `task_status:${createdTask.id}` }
+                        ]
+                      }
+                    ]
+                  : undefined
+              },
+              env
+            ).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -806,6 +925,22 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: (compRes as any).error }, { status: 400 });
         }
         result = compRes;
+        if (compRes) {
+          const taskComm = db.communities.find((c) => c.id === targetTask.communityId);
+          const createdContrib = (compRes as any).contribution;
+          if (taskComm) {
+            await broadcastCommunityAlert({
+              community: taskComm,
+              category: 'contribution',
+              title: `🏅 Task Deliverable Submitted: ${targetTask.title}`,
+              body: `Submitted by: ${authUser!.name}\nEvidence: ${evCheck.normalized}`,
+              callbackDataTelegram: createdContrib?.id ? `rev_open:${createdContrib.id}` : `task_detail:${targetTask.id}`,
+              discordCustomId: createdContrib?.id ? `review_contrib:verify:${createdContrib.id}` : `task_status:${targetTask.id}`,
+              discordButtonLabel: 'Review Deliverable',
+              explicitEnv: env
+            }).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -822,8 +957,8 @@ export async function POST(req: NextRequest, _context?: any) {
               category: 'contribution',
               title: `🏅 New Contribution Submitted: ${result.title}`,
               body: `Submitted by: ${authUser!.name}\nStatus: ${result.reviewStatus}`,
-              callbackDataTelegram: `rev_ok:${result.id}`,
-              discordCustomId: `btn_rev_approve:${result.id}`,
+              callbackDataTelegram: `rev_open:${result.id}`,
+              discordCustomId: `review_contrib:verify:${result.id}`,
               discordButtonLabel: 'Approve',
               explicitEnv: env
             }).catch(() => {});
@@ -849,6 +984,22 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: resub.error }, { status: 400 });
         }
         result = resub.contribution;
+        if (resub.contribution) {
+          const resubContrib = resub.contribution;
+          const resubComm = db.communities.find((c) => c.id === resubContrib.communityId);
+          if (resubComm) {
+            await broadcastCommunityAlert({
+              community: resubComm,
+              category: 'contribution',
+              title: `🔄 Contribution Resubmitted: ${resubContrib.title}`,
+              body: `Updated by: ${authUser!.name}\nReady for reviewer re-verification.`,
+              callbackDataTelegram: `rev_open:${resubContrib.id}`,
+              discordCustomId: `review_contrib:verify:${resubContrib.id}`,
+              discordButtonLabel: 'Review Revision',
+              explicitEnv: env
+            }).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -899,17 +1050,35 @@ export async function POST(req: NextRequest, _context?: any) {
         if (revRes && contrib.memberId) {
           const contributor = db.users.find((u) => u.id === contrib.memberId);
           const revComm = db.communities.find((c) => c.id === contrib.communityId);
+          const label =
+            payload.decision === 'verified'
+              ? 'Approved & Verified'
+              : payload.decision === 'rejected'
+              ? 'Rejected'
+              : 'Revision Requested';
           if (contributor?.identities?.telegramId && revComm) {
-            const label =
-              payload.decision === 'verified'
-                ? 'Approved & Verified'
-                : payload.decision === 'rejected'
-                ? 'Rejected'
-                : 'Revision Requested';
+            const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             await sendTelegramDirectMessage(
               contributor.identities.telegramId,
-              `📣 <b>Contribution ${label}</b>\n\n<b>${contrib.title}</b>\nCommunity: ${revComm.name}\nReviewer: ${authUser!.name}${payload.reason ? `\nNote: ${String(payload.reason)}` : ''}`,
-              undefined,
+              `📣 <b>Contribution ${label}</b>\n\n<b>${esc(contrib.title)}</b>\nCommunity: ${esc(revComm.name)}\nReviewer: ${esc(authUser!.name)}${payload.reason ? `\nNote: ${esc(String(payload.reason))}` : ''}`,
+              [[{ text: '📜 My Contributions', callback_data: 'menu_mycontributions' }]],
+              env
+            ).catch(() => {});
+          }
+          if (contributor?.identities?.discordId && revComm) {
+            await sendDiscordDirectMessage(
+              contributor.identities.discordId,
+              {
+                embeds: [
+                  {
+                    title: `📣 Contribution ${label}`,
+                    description:
+                      `**${contrib.title}**\nCommunity: ${revComm.name}\nReviewer: ${authUser!.name}` +
+                      (payload.reason ? `\nNote: ${String(payload.reason)}` : ''),
+                    color: payload.decision === 'verified' ? 0x10b981 : payload.decision === 'rejected' ? 0xef4444 : 0xf59e0b
+                  }
+                ]
+              },
               env
             ).catch(() => {});
           }
@@ -1952,10 +2121,46 @@ export async function POST(req: NextRequest, _context?: any) {
               title: `🎯 New QuestLoop Task: ${result.title}`,
               body: `Expected: ${String(result.expectedOutput || '').slice(0, 220)}\nCreated by: ${authUser!.name}`,
               callbackDataTelegram: `tsk_view:${result.id}`,
-              discordCustomId: `btn_task_claim:${result.id}`,
+              discordCustomId: `claim_task:${result.id}`,
               discordButtonLabel: 'Claim / View Task',
               explicitEnv: env
             }).catch(() => {});
+            if (result.assigneeId && result.assigneeId !== actorId) {
+              const assigneeUser = db.users.find((u) => u.id === result.assigneeId);
+              if (assigneeUser?.identities?.telegramId) {
+                const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                await sendTelegramDirectMessage(
+                  assigneeUser.identities.telegramId,
+                  `🎯 <b>New Task Assigned to You</b>\n\n<b>${esc(result.title)}</b>\nCommunity: ${esc(taskComm.name)}\nAssigned by: ${esc(authUser!.name)}`,
+                  [[{ text: '📌 Open Task Details', callback_data: `task_detail:${result.id}` }]],
+                  env
+                ).catch(() => {});
+              }
+              if (assigneeUser?.identities?.discordId) {
+                await sendDiscordDirectMessage(
+                  assigneeUser.identities.discordId,
+                  {
+                    embeds: [
+                      {
+                        title: '🎯 New Task Assigned to You',
+                        description: `**${result.title}**\nCommunity: ${taskComm.name}\nAssigned by: ${authUser!.name}`,
+                        color: 0x10b981
+                      }
+                    ],
+                    components: [
+                      {
+                        type: 1,
+                        components: [
+                          { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${result.id}` },
+                          { type: 2, style: 2, label: '📊 Task Status', custom_id: `task_status:${result.id}` }
+                        ]
+                      }
+                    ]
+                  },
+                  env
+                ).catch(() => {});
+              }
+            }
           }
         }
         break;
@@ -2007,6 +2212,37 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
         result = dbOperations.declineOffer(payload.offerId, actorId, payload.reason);
+        if (result && offer.memberId && offer.memberId !== actorId) {
+          const helperUser = db.users.find((u) => u.id === offer.memberId);
+          const offerComm = db.communities.find((c) => c.id === offer.communityId);
+          const reqObj = db.requests.find((r) => r.id === offer.requestId);
+          if (helperUser?.identities?.telegramId && offerComm) {
+            const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            await sendTelegramDirectMessage(
+              helperUser.identities.telegramId,
+              `ℹ️ <b>Offer Update</b>\n\nYour offer on <b>${esc(reqObj?.title || offer.requestId)}</b> in <b>${esc(offerComm.name)}</b> was declined.${payload.reason ? `\nNote: ${esc(String(payload.reason))}` : ''}`,
+              undefined,
+              env
+            ).catch(() => {});
+          }
+          if (helperUser?.identities?.discordId && offerComm) {
+            await sendDiscordDirectMessage(
+              helperUser.identities.discordId,
+              {
+                embeds: [
+                  {
+                    title: 'ℹ️ Help Offer Update',
+                    description:
+                      `Your offer on **${reqObj?.title || offer.requestId}** in **${offerComm.name}** was declined.` +
+                      (payload.reason ? `\nNote: ${String(payload.reason)}` : ''),
+                    color: 0xf59e0b
+                  }
+                ]
+              },
+              env
+            ).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -2034,6 +2270,21 @@ export async function POST(req: NextRequest, _context?: any) {
           location: payload.location || 'Community Hub',
           creatorId: actorId
         });
+        {
+          const evtComm = db.communities.find((c) => c.id === commId);
+          if (evtComm && result) {
+            await broadcastCommunityAlert({
+              community: evtComm,
+              category: 'event',
+              title: `📅 New Community Event: ${result.title}`,
+              body: `When: ${String(result.date).slice(0, 16).replace('T', ' ')} | Where: ${result.location}\n${String(result.description || '').slice(0, 220)}`,
+              callbackDataTelegram: `rsvp_evt:${result.id}`,
+              discordCustomId: `rsvp_event:${result.id}`,
+              discordButtonLabel: 'RSVP',
+              explicitEnv: env
+            }).catch(() => {});
+          }
+        }
         break;
       }
 
@@ -2413,10 +2664,22 @@ export async function POST(req: NextRequest, _context?: any) {
 
         const channelIdPatch = payload.channelId !== undefined ? String(payload.channelId || '').trim() : undefined;
         const channelNamePatch = payload.channelName !== undefined ? String(payload.channelName || '').trim() : undefined;
+        const reqChannelIdPatch = payload.requestsChannelId !== undefined ? String(payload.requestsChannelId || '').trim() : undefined;
+        const reqChannelNamePatch = payload.requestsChannelName !== undefined ? String(payload.requestsChannelName || '').trim() : undefined;
+        const tasksChannelIdPatch = payload.tasksChannelId !== undefined ? String(payload.tasksChannelId || '').trim() : undefined;
+        const tasksChannelNamePatch = payload.tasksChannelName !== undefined ? String(payload.tasksChannelName || '').trim() : undefined;
+        const annChannelIdPatch = payload.announcementsChannelId !== undefined ? String(payload.announcementsChannelId || '').trim() : undefined;
+        const annChannelNamePatch = payload.announcementsChannelName !== undefined ? String(payload.announcementsChannelName || '').trim() : undefined;
 
         const updatedComm = dbOperations.updateCommunityBotSettings(commId, platform, {
           ...(channelIdPatch !== undefined ? { channelId: channelIdPatch } : {}),
           ...(channelNamePatch !== undefined ? { channelName: channelNamePatch } : {}),
+          ...(reqChannelIdPatch !== undefined ? { requestsChannelId: reqChannelIdPatch } : {}),
+          ...(reqChannelNamePatch !== undefined ? { requestsChannelName: reqChannelNamePatch } : {}),
+          ...(tasksChannelIdPatch !== undefined ? { tasksChannelId: tasksChannelIdPatch } : {}),
+          ...(tasksChannelNamePatch !== undefined ? { tasksChannelName: tasksChannelNamePatch } : {}),
+          ...(annChannelIdPatch !== undefined ? { announcementsChannelId: annChannelIdPatch } : {}),
+          ...(annChannelNamePatch !== undefined ? { announcementsChannelName: annChannelNamePatch } : {}),
           serviceSettings: sanitizedSvc,
           readiness:
             platform === 'discord'

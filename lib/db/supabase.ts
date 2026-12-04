@@ -411,6 +411,53 @@ export async function acceptOfferAtomicInSupabase(
   }
 }
 
+export async function recordMonthlyActiveMemberInSupabase(
+  params: {
+    workspaceId: string;
+    ownerUserId: string;
+    monthKey: string;
+    identityKey: string;
+    userId?: string;
+    platform: 'web' | 'telegram' | 'discord';
+    externalUserId?: string;
+    communityId?: string;
+    maxMam: number;
+  },
+  explicitEnv?: CloudflareEnv
+): Promise<{
+  allowed: boolean;
+  newlyCounted: boolean;
+  alreadyCounted: boolean;
+  currentCount: number;
+  reason?: string;
+} | null> {
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) return null;
+  try {
+    const { data, error } = await client.rpc('record_workspace_monthly_active_member', {
+      p_workspace_id: params.workspaceId,
+      p_owner_user_id: params.ownerUserId,
+      p_month_key: params.monthKey,
+      p_identity_key: params.identityKey,
+      p_user_id: params.userId || null,
+      p_platform: params.platform,
+      p_external_user_id: params.externalUserId || null,
+      p_community_id: params.communityId || null,
+      p_max_mam: params.maxMam
+    });
+    if (error || !data) return null;
+    return {
+      allowed: Boolean((data as any).allowed),
+      newlyCounted: Boolean((data as any).newly_counted),
+      alreadyCounted: Boolean((data as any).already_counted),
+      currentCount: Number((data as any).current_count || 0),
+      reason: (data as any).reason || undefined
+    };
+  } catch {
+    return null;
+  }
+}
+
 export type HydrationScope = 'auth' | 'full';
 
 export const CORE_AUTH_COLLECTION_KEYS = [
@@ -431,6 +478,9 @@ const FULL_SNAPSHOT_DOMAIN_KEYS = [
   'tasks',
   'contributions',
   'subscriptions',
+  'billingWorkspaces',
+  'monthlyActiveMembersLedger',
+  'monthlyActiveWarnings',
   'referrals',
   'identityChallenges',
   'groupConnectionChallenges',
@@ -965,6 +1015,73 @@ export async function syncDatabaseToSupabase(
         }))
     );
 
+    count += await syncCollectionIfDirty(
+      'billingWorkspaces',
+      'billing_workspaces',
+      () =>
+        (dbData.billingWorkspaces || [])
+          .filter((w: any) => userIds.has(w.ownerUserId))
+          .map((w: any) => ({
+            id: w.id,
+            owner_user_id: w.ownerUserId,
+            tier: w.tier || 'free',
+            status: w.status || 'active',
+            provider: w.provider || 'manual',
+            provider_customer_id: w.providerCustomerId || null,
+            provider_subscription_id: w.providerSubscriptionId || null,
+            provider_plan_id: w.providerPlanId || null,
+            amount_usd: Number(w.amountUsd || 0),
+            currency: w.currency || 'USD',
+            billing_interval: w.billingInterval || 'month',
+            current_period_start: w.currentPeriodStart || new Date().toISOString(),
+            current_period_end: w.currentPeriodEnd || new Date(Date.now() + 365 * 86400000).toISOString(),
+            cancel_at_period_end: Boolean(w.cancelAtPeriodEnd),
+            canceled_at: w.canceledAt || null,
+            last_payment_event_id: w.lastPaymentEventId || null,
+            last_payment_at: w.lastPaymentAt || null,
+            community_mode: w.communityMode || 'unified',
+            active_telegram_group_ids: w.activeTelegramGroupIds || [],
+            active_discord_server_ids: w.activeDiscordServerIds || [],
+            created_at: w.createdAt || new Date().toISOString(),
+            updated_at: w.updatedAt || new Date().toISOString()
+          })),
+      'id'
+    );
+
+    count += await syncCollectionIfDirty(
+      'monthlyActiveMembersLedger',
+      'monthly_active_members_ledger',
+      () =>
+        (dbData.monthlyActiveMembersLedger || []).map((e: any) => ({
+          id: e.id,
+          workspace_id: e.workspaceId,
+          owner_user_id: e.ownerUserId,
+          month_key: e.monthKey,
+          identity_key: e.identityKey,
+          user_id: e.userId || null,
+          platform: e.platform || 'web',
+          external_user_id: e.externalUserId || null,
+          community_id: e.communityId || null,
+          first_seen_at: e.firstSeenAt || new Date().toISOString(),
+          last_seen_at: e.lastSeenAt || new Date().toISOString()
+        })),
+      'id'
+    );
+
+    count += await syncCollectionIfDirty(
+      'monthlyActiveWarnings',
+      'monthly_active_warnings',
+      () =>
+        (dbData.monthlyActiveWarnings || []).map((w: any) => ({
+          id: w.id,
+          workspace_id: w.workspaceId,
+          month_key: w.monthKey,
+          threshold_pct: Number(w.thresholdPct || 80),
+          sent_at: w.sentAt || new Date().toISOString()
+        })),
+      'id'
+    );
+
     count += await syncCollectionIfDirty('referrals', 'referrals', () =>
       (dbData.referrals || [])
         .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.referrerUserId))
@@ -1344,10 +1461,13 @@ export async function syncDatabaseToSupabase(
         .map((p: any) => ({
           id: p.id,
           community_id: p.communityId,
+          billing_workspace_id: p.billingWorkspaceId || null,
+          owner_user_id: p.ownerUserId || null,
           user_id: p.userId,
           plan_id: p.planId,
           provider: p.provider || 'whop',
           checkout_url: p.checkoutUrl,
+          whop_checkout_config_id: p.whopCheckoutConfigId || null,
           status: p.status || 'pending',
           created_at: p.createdAt || new Date().toISOString(),
           expires_at: p.expiresAt || new Date(Date.now() + 86400000).toISOString(),
@@ -1634,6 +1754,9 @@ export async function hydrateDatabaseFromSupabase(
     let paymentEventsRows: any[] = [];
     let botStatesRows: any[] = [];
     let botLogsRows: any[] = [];
+    let billingWorkspacesRows: any[] = [];
+    let mamLedgerRows: any[] = [];
+    let mamWarningsRows: any[] = [];
     const useSnapshotFastPath =
       scope === 'full' && fullSnapshotKv && typeof fullSnapshotKv === 'object' && Array.isArray(fullSnapshotKv.requests);
 
@@ -1674,7 +1797,10 @@ export async function hydrateDatabaseFromSupabase(
         safeSelect(client, 'webhook_deliveries', 'delivered_at', 200),
         safeSelect(client, 'payment_webhook_events', 'received_at', 200),
         safeSelect(client, 'bot_conversation_states', 'updated_at', 300),
-        safeSelect(client, 'bot_interaction_logs', 'created_at', 300)
+        safeSelect(client, 'bot_interaction_logs', 'created_at', 300),
+        safeSelect(client, 'billing_workspaces'),
+        safeSelect(client, 'monthly_active_members_ledger'),
+        safeSelect(client, 'monthly_active_warnings')
       ]);
       [
         reqsRes,
@@ -1712,7 +1838,10 @@ export async function hydrateDatabaseFromSupabase(
         webhookDeliveriesRows,
         paymentEventsRows,
         botStatesRows,
-        botLogsRows
+        botLogsRows,
+        billingWorkspacesRows,
+        mamLedgerRows,
+        mamWarningsRows
       ] = domainResults;
     }
 
@@ -1890,6 +2019,9 @@ export async function hydrateDatabaseFromSupabase(
         tasks: Array.isArray(snap.tasks) ? snap.tasks : [],
         contributions: Array.isArray(snap.contributions) ? snap.contributions : [],
         subscriptions: Array.isArray(snap.subscriptions) ? snap.subscriptions : [],
+        billingWorkspaces: Array.isArray(snap.billingWorkspaces) ? snap.billingWorkspaces : [],
+        monthlyActiveMembersLedger: Array.isArray(snap.monthlyActiveMembersLedger) ? snap.monthlyActiveMembersLedger : [],
+        monthlyActiveWarnings: Array.isArray(snap.monthlyActiveWarnings) ? snap.monthlyActiveWarnings : [],
         referrals: Array.isArray(snap.referrals) ? snap.referrals : [],
         identityChallenges: Array.isArray(snap.identityChallenges) ? snap.identityChallenges : [],
         groupConnectionChallenges: Array.isArray(snap.groupConnectionChallenges) ? snap.groupConnectionChallenges : [],
@@ -2077,6 +2209,50 @@ export async function hydrateDatabaseFromSupabase(
       tasks,
       contributions,
       subscriptions,
+      billingWorkspaces: billingWorkspacesRows.map((w: any) => ({
+        id: w.id,
+        ownerUserId: w.owner_user_id,
+        tier: w.tier || 'free',
+        status: w.status || 'active',
+        provider: w.provider || 'manual',
+        providerCustomerId: w.provider_customer_id || undefined,
+        providerSubscriptionId: w.provider_subscription_id || undefined,
+        providerPlanId: w.provider_plan_id || undefined,
+        amountUsd: Number(w.amount_usd || 0),
+        currency: w.currency || 'USD',
+        billingInterval: w.billing_interval || 'month',
+        currentPeriodStart: w.current_period_start,
+        currentPeriodEnd: w.current_period_end,
+        cancelAtPeriodEnd: Boolean(w.cancel_at_period_end),
+        canceledAt: w.canceled_at || undefined,
+        lastPaymentEventId: w.last_payment_event_id || undefined,
+        lastPaymentAt: w.last_payment_at || undefined,
+        communityMode: w.community_mode || 'unified',
+        activeTelegramGroupIds: Array.isArray(w.active_telegram_group_ids) ? w.active_telegram_group_ids : [],
+        activeDiscordServerIds: Array.isArray(w.active_discord_server_ids) ? w.active_discord_server_ids : [],
+        createdAt: w.created_at,
+        updatedAt: w.updated_at
+      })),
+      monthlyActiveMembersLedger: mamLedgerRows.map((e: any) => ({
+        id: e.id,
+        workspaceId: e.workspace_id,
+        ownerUserId: e.owner_user_id,
+        monthKey: e.month_key,
+        identityKey: e.identity_key,
+        userId: e.user_id || undefined,
+        platform: e.platform || 'web',
+        externalUserId: e.external_user_id || undefined,
+        communityId: e.community_id || undefined,
+        firstSeenAt: e.first_seen_at,
+        lastSeenAt: e.last_seen_at
+      })),
+      monthlyActiveWarnings: mamWarningsRows.map((w: any) => ({
+        id: w.id,
+        workspaceId: w.workspace_id,
+        monthKey: w.month_key,
+        thresholdPct: w.threshold_pct === 100 ? 100 : 80,
+        sentAt: w.sent_at
+      })),
       referrals,
       identityChallenges,
       groupConnectionChallenges,
@@ -2314,10 +2490,13 @@ export async function hydrateDatabaseFromSupabase(
       pendingCheckouts: pendingCheckoutsRows.map((p: any) => ({
         id: p.id,
         communityId: p.community_id,
+        billingWorkspaceId: p.billing_workspace_id || undefined,
+        ownerUserId: p.owner_user_id || undefined,
         userId: p.user_id,
         planId: p.plan_id,
         provider: p.provider || 'whop',
         checkoutUrl: p.checkout_url,
+        whopCheckoutConfigId: p.whop_checkout_config_id || undefined,
         status: p.status || 'pending',
         createdAt: p.created_at,
         expiresAt: p.expires_at,

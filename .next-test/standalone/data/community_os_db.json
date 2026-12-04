@@ -1537,225 +1537,15 @@
   ],
   "sessions": [
     {
-      "token": "d739bed1be891434dd41c91bc24d01ab2b025b0de258cf25e516450c06a0830a",
-      "userId": "usr_1795293752674_cce050c3",
-      "createdAt": "2026-11-21T20:42:32.808Z",
-      "expiresAt": "2026-11-28T20:42:32.808Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "dca5fe936cede669bd3f459f1a81fede99cbb31bc90162ff606e6eb145454f5b",
-      "userId": "usr_tg_tg_88921029",
-      "createdAt": "2026-11-21T20:42:32.867Z",
-      "expiresAt": "2026-11-28T20:42:32.867Z",
-      "userAgent": "node"
-    },
-    {
-      "token": "3ef86cc4dc418d90a586ce55223e9bcef4e85b870f3843b6e22bb045953c84c6",
-      "userId": "usr_1795293761705_b4adde0d",
-      "createdAt": "2026-11-21T20:42:41.806Z",
-      "expiresAt": "2026-11-28T20:42:41.806Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "8b45d8f74cdef5baa99d525bd6e3507dd717ca19cb41adccfae6d1af90c96938",
-      "userId": "usr_1795293761901_289e9537",
-      "createdAt": "2026-11-21T20:42:42.010Z",
-      "expiresAt": "2026-11-28T20:42:42.010Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "473dc2a17d9168057c484777f32e8ec21cc7852fcb93fbe033816525b7711a8c",
-      "userId": "usr_1795293762101_7da84bc0",
-      "createdAt": "2026-11-21T20:42:42.208Z",
-      "expiresAt": "2026-11-28T20:42:42.208Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "8c2b91ecca10b4030d1c8f9194bd9f645e8f7497b1773677ee7bdc37c180b65e",
-      "userId": "usr_1795293762316_801fe2e1",
-      "createdAt": "2026-11-21T20:42:42.403Z",
-      "expiresAt": "2026-11-28T20:42:42.403Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "511d32d9773edd9e7f49b1047e0323c3a63d7907274cb23a260db3d1878bc8dc",
-      "userId": "usr_1795293763485_ad1522ca",
-      "createdAt": "2026-11-21T20:42:43.532Z",
-      "expiresAt": "2026-11-28T20:42:43.532Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "cc06a47d9e6bfe4b3e5a4281a18a8c2c6e1f33e4718107cf721f7609df1abffa",
-      "userId": "usr_1795293763551_830692dc",
-      "createdAt": "2026-11-21T20:42:43.590Z",
-      "expiresAt": "2026-11-28T20:42:43.590Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "fc372ff87723288baf4ef3dfc93c0d561e6ca5e02256804737be55fafa4da7e5",
-      "userId": "usr_1795293841865_2013eabb",
-      "createdAt": "2026-11-21T20:44:01.923Z",
-      "expiresAt": "2026-11-28T20:44:01.923Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "00602b6538b0015f9512fc22844a7a32c35c87e305ae87ea1c712d3f74f6aa3a",
-      "userId": "usr_1795293841954_4bce3a77",
-      "createdAt": "2026-11-21T20:44:01.995Z",
-      "expiresAt": "2026-11-28T20:44:01.995Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "7fd76077912b02e3bd0673727ac29a906ef5d90d2c77aebc30f459903989e32f",
-      "userId": "usr_1795293842025_65be797c",
-      "createdAt": "2026-11-21T20:44:02.100Z",
-      "expiresAt": "2026-11-28T20:44:02.100Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "232b4361c8218e24aa60a943d22d6508bbefaa3ff0b7f40a220e4e8a942eb14d",
-      "userId": "usr_1795293842135_c87f9b06",
-      "createdAt": "2026-11-21T20:44:02.184Z",
-      "expiresAt": "2026-11-28T20:44:02.184Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "35a611fdd3d10b99ad9b3d8f756cbd4f9209de41656bdbed85c9e4b9fa6ab638",
-      "userId": "usr_1795293922568_3a0b6f9a",
-      "createdAt": "2026-11-21T20:45:22.622Z",
-      "expiresAt": "2026-11-28T20:45:22.622Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "793cd2b303d7352a97bf9c5bb43d5665a2b61c7a3ac91c0c57d35a373a3d534d",
-      "userId": "usr_1795293922648_fb6e505b",
-      "createdAt": "2026-11-21T20:45:22.696Z",
-      "expiresAt": "2026-11-28T20:45:22.696Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "c8f150bf6c896e62457589c77f434fac9792034a78a2b9b18a93cb935fc4869e",
-      "userId": "usr_1795293922719_93372ae2",
-      "createdAt": "2026-11-21T20:45:22.762Z",
-      "expiresAt": "2026-11-28T20:45:22.762Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "ea9a0ab5892840902eb9bdd3e02e983a52419ba155bda22e0bcdefcf4226de51",
-      "userId": "usr_1795293922798_ecbf5d6c",
-      "createdAt": "2026-11-21T20:45:22.836Z",
-      "expiresAt": "2026-11-28T20:45:22.836Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "188ccbefc0eaf484a69b22174640e1ee48d7ac7679588c7a98907d4e0ef84922",
-      "userId": "usr_1795293957336_fab0a2e5",
-      "createdAt": "2026-11-21T20:45:57.390Z",
-      "expiresAt": "2026-11-28T20:45:57.390Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "0fa4ac4683f1f106f1c9dd06f051734d1efbe914a49408bcee74945f5087b5c6",
-      "userId": "usr_1795293957417_c32b4f02",
-      "createdAt": "2026-11-21T20:45:57.456Z",
-      "expiresAt": "2026-11-28T20:45:57.456Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "5c909d0ad98529d4e4f1fcd6bfc8597206e065a0821c40e165f531fe5b5e255f",
-      "userId": "usr_1795293957479_c648faf4",
-      "createdAt": "2026-11-21T20:45:57.523Z",
-      "expiresAt": "2026-11-28T20:45:57.523Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "35aae9273b5ccc0de8e0ece0852e9c85843803a6ea3fd924b5d6e648c57b1872",
-      "userId": "usr_1795293957548_2e8d74e3",
-      "createdAt": "2026-11-21T20:45:57.589Z",
-      "expiresAt": "2026-11-28T20:45:57.589Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "b6d75b7510149cbf0483dcfbbe62fb45c4c266ab441e7944f895009bead91cb4",
-      "userId": "usr_1795294003120_8d1a9ade",
-      "createdAt": "2026-11-21T20:46:43.178Z",
-      "expiresAt": "2026-11-28T20:46:43.178Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "a02d61a3088dfc18fb7946c7c48e2584d2183d00513444a3080c8c7c803074c8",
-      "userId": "usr_1795294003206_2d2499fc",
-      "createdAt": "2026-11-21T20:46:43.249Z",
-      "expiresAt": "2026-11-28T20:46:43.249Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "2cef92d8643020118b0d09597e714c671ee943b48127e962027bda87482c4b3f",
-      "userId": "usr_1795294003273_a9a59df9",
-      "createdAt": "2026-11-21T20:46:43.321Z",
-      "expiresAt": "2026-11-28T20:46:43.321Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "3e9d42632721d6bd2a7664e00355f845833b23b7e326ec2c01e211a32c38c31c",
-      "userId": "usr_1795294003346_235709a9",
-      "createdAt": "2026-11-21T20:46:43.385Z",
-      "expiresAt": "2026-11-28T20:46:43.385Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "b81c597831868c700c3a5b2f4f51e68754b9c17c9f9f1c940b92dddc6fd7046d",
-      "userId": "usr_1795294036504_12f376cd",
-      "createdAt": "2026-11-21T20:47:16.546Z",
-      "expiresAt": "2026-11-28T20:47:16.546Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "1b0770540c936ea3b524b79326a338675242dd3f5d592c62fa38e2be3c3ac2b5",
-      "userId": "usr_1795294036579_71704899",
-      "createdAt": "2026-11-21T20:47:16.618Z",
-      "expiresAt": "2026-11-28T20:47:16.618Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "ec1e3f042584f3cfef149d358b4e70f8da30200076d315248fecd8095c9abf31",
-      "userId": "usr_1795294036638_a75d0439",
-      "createdAt": "2026-11-21T20:47:16.703Z",
-      "expiresAt": "2026-11-28T20:47:16.703Z",
-      "userAgent": "node",
-      "ip": "::ffff:127.0.0.1"
-    },
-    {
-      "token": "35f9a00cf0919c0afe3b41578d68824320b71db6ce03f9f5611e78fe5187e6e6",
-      "userId": "usr_1795294036734_e5fc063a",
-      "createdAt": "2026-11-21T20:47:16.778Z",
-      "expiresAt": "2026-11-28T20:47:16.778Z",
+      "id": "sess_1796298377676_f2775f62c152",
+      "tokenHash": "2d0f1ed1798953091b63eeb3206bbf10a5beed0e514af562829934140032bb08",
+      "userId": "usr_sarah",
+      "provider": "email",
+      "externalUserId": "sarah@communityos.org",
+      "createdAt": "2026-12-03T11:46:17.676Z",
+      "lastActiveAt": "2026-12-03T11:46:17.676Z",
+      "expiresAt": "2027-01-02T11:46:17.676Z",
+      "absoluteExpiresAt": "2027-03-03T11:46:17.676Z",
       "userAgent": "node",
       "ip": "::ffff:127.0.0.1"
     }
@@ -1783,15 +1573,37 @@
         "serverName": "DevForge Builders Discord",
         "channelId": "ch_devforge_ops",
         "status": "connected",
-        "lastChecked": "2026-10-30T11:00:00Z"
+        "lastChecked": "2026-10-30T11:00:00Z",
+        "channelName": "devforge-ops",
+        "serviceSettings": {
+          "autoBroadcastRequests": true,
+          "autoBroadcastTasks": true,
+          "autoBroadcastContributions": false,
+          "enableEvents": true
+        },
+        "readiness": {
+          "credentialsValid": false,
+          "botInGroup": false,
+          "permissionsValid": true,
+          "webhookActive": false,
+          "mappingValid": true,
+          "e2eTested": false
+        }
       },
       "telegramConfig": {
         "connected": true,
         "groupId": "tg_group_devforge",
         "groupTitle": "DevForge Builders Telegram",
         "channelId": "tg_ch_devforge_updates",
-        "status": "connected",
-        "lastChecked": "2026-10-30T11:05:00Z"
+        "status": "connected_and_verified",
+        "lastChecked": "2026-12-03T11:46:19.256Z",
+        "botMembership": true,
+        "botIsAdmin": true,
+        "permissions": [
+          "can_delete_messages",
+          "can_pin_messages"
+        ],
+        "missingPermissions": []
       },
       "connectedDiscordServers": [
         {
@@ -1799,7 +1611,8 @@
           "serverName": "DevForge Builders Discord",
           "channelId": "ch_devforge_ops",
           "status": "connected",
-          "connectedAt": "2026-01-12T10:00:00Z"
+          "connectedAt": "2026-01-12T10:00:00Z",
+          "channelName": "devforge-ops"
         }
       ],
       "connectedTelegramGroups": [
@@ -2320,7 +2133,11 @@
       "role": "community_owner",
       "joinedAt": "2026-01-10T10:00:00Z",
       "firstMeaningfulActionAt": "2026-01-10T10:30:00Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-01-10T10:00:00Z",
+      "lastVerifiedAt": "2026-01-10T10:00:00Z"
     },
     {
       "id": "mem_02",
@@ -2329,7 +2146,11 @@
       "role": "reviewer",
       "joinedAt": "2026-02-01T10:30:00Z",
       "firstMeaningfulActionAt": "2026-02-02T14:00:00Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-02-01T10:30:00Z",
+      "lastVerifiedAt": "2026-02-01T10:30:00Z"
     },
     {
       "id": "mem_03",
@@ -2338,7 +2159,11 @@
       "role": "community_owner",
       "joinedAt": "2026-02-15T12:30:00Z",
       "firstMeaningfulActionAt": "2026-02-15T13:00:00Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-02-15T12:30:00Z",
+      "lastVerifiedAt": "2026-02-15T12:30:00Z"
     },
     {
       "id": "mem_04",
@@ -2347,7 +2172,11 @@
       "role": "member",
       "joinedAt": "2026-02-18T16:00:00Z",
       "firstMeaningfulActionAt": "2026-02-19T11:00:00Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-02-18T16:00:00Z",
+      "lastVerifiedAt": "2026-02-18T16:00:00Z"
     },
     {
       "id": "mem_05",
@@ -2356,7 +2185,11 @@
       "role": "community_owner",
       "joinedAt": "2026-02-20T08:30:00Z",
       "firstMeaningfulActionAt": "2026-02-20T09:00:00Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-02-20T08:30:00Z",
+      "lastVerifiedAt": "2026-02-20T08:30:00Z"
     },
     {
       "id": "mem_06",
@@ -2365,7 +2198,11 @@
       "role": "moderator",
       "joinedAt": "2026-02-22T10:00:00Z",
       "firstMeaningfulActionAt": "2026-02-23T15:30:00Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-02-22T10:00:00Z",
+      "lastVerifiedAt": "2026-02-22T10:00:00Z"
     },
     {
       "id": "mem_1795293762498_owner",
@@ -2373,7 +2210,11 @@
       "communityId": "comm_1795293762498",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:42:42.498Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:42:42.498Z",
+      "lastVerifiedAt": "2026-11-21T20:42:42.498Z"
     },
     {
       "id": "mem_1795293762531_owner",
@@ -2381,7 +2222,11 @@
       "communityId": "comm_1795293762531",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:42:42.531Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:42:42.531Z",
+      "lastVerifiedAt": "2026-11-21T20:42:42.531Z"
     },
     {
       "id": "mem_1795293763322_usr_1795293762101_7da84bc0",
@@ -2389,7 +2234,11 @@
       "communityId": "comm_1795293762498",
       "role": "member",
       "joinedAt": "2026-11-21T20:42:43.322Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:42:43.322Z",
+      "lastVerifiedAt": "2026-11-21T20:42:43.322Z"
     },
     {
       "id": "mem_1795293763340_usr_1795293762316_801fe2e1",
@@ -2397,7 +2246,11 @@
       "communityId": "comm_1795293762498",
       "role": "member",
       "joinedAt": "2026-11-21T20:42:43.340Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:42:43.340Z",
+      "lastVerifiedAt": "2026-11-21T20:42:43.340Z"
     },
     {
       "id": "mem_1795293763624_usr_1795293763485_ad1522ca",
@@ -2406,7 +2259,11 @@
       "role": "member",
       "joinedAt": "2026-11-21T20:42:43.624Z",
       "onboardingStatus": "first_action_completed",
-      "moderationStatus": "active"
+      "moderationStatus": "active",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:42:43.624Z",
+      "lastVerifiedAt": "2026-11-21T20:42:43.624Z"
     },
     {
       "id": "mem_1795293842697_owner",
@@ -2414,7 +2271,11 @@
       "communityId": "comm_1795293842697",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:44:02.697Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:44:02.697Z",
+      "lastVerifiedAt": "2026-11-21T20:44:02.697Z"
     },
     {
       "id": "mem_1795293842728_usr_1795293841954_4bce3a77",
@@ -2422,7 +2283,11 @@
       "communityId": "comm_1795293842697",
       "role": "member",
       "joinedAt": "2026-11-21T20:44:02.728Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:44:02.728Z",
+      "lastVerifiedAt": "2026-11-21T20:44:02.728Z"
     },
     {
       "id": "mem_1795293842749_usr_1795293842025_65be797c",
@@ -2430,7 +2295,11 @@
       "communityId": "comm_1795293842697",
       "role": "member",
       "joinedAt": "2026-11-21T20:44:02.749Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:44:02.749Z",
+      "lastVerifiedAt": "2026-11-21T20:44:02.749Z"
     },
     {
       "id": "mem_1795293842777_usr_1795293842135_c87f9b06",
@@ -2438,7 +2307,11 @@
       "communityId": "comm_1795293842697",
       "role": "member",
       "joinedAt": "2026-11-21T20:44:02.777Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:44:02.777Z",
+      "lastVerifiedAt": "2026-11-21T20:44:02.777Z"
     },
     {
       "id": "mem_1795293923149_owner",
@@ -2446,7 +2319,11 @@
       "communityId": "comm_1795293923149",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:45:23.149Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:45:23.149Z",
+      "lastVerifiedAt": "2026-11-21T20:45:23.149Z"
     },
     {
       "id": "mem_1795293923180_usr_1795293922648_fb6e505b",
@@ -2454,7 +2331,11 @@
       "communityId": "comm_1795293923149",
       "role": "member",
       "joinedAt": "2026-11-21T20:45:23.180Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:45:23.180Z",
+      "lastVerifiedAt": "2026-11-21T20:45:23.180Z"
     },
     {
       "id": "mem_1795293923206_usr_1795293922719_93372ae2",
@@ -2462,7 +2343,11 @@
       "communityId": "comm_1795293923149",
       "role": "member",
       "joinedAt": "2026-11-21T20:45:23.206Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:45:23.206Z",
+      "lastVerifiedAt": "2026-11-21T20:45:23.206Z"
     },
     {
       "id": "mem_1795293923232_usr_1795293922798_ecbf5d6c",
@@ -2470,7 +2355,11 @@
       "communityId": "comm_1795293923149",
       "role": "member",
       "joinedAt": "2026-11-21T20:45:23.232Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:45:23.232Z",
+      "lastVerifiedAt": "2026-11-21T20:45:23.232Z"
     },
     {
       "id": "mem_1795293957615_owner",
@@ -2478,7 +2367,11 @@
       "communityId": "comm_1795293957614",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:45:57.615Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:45:57.615Z",
+      "lastVerifiedAt": "2026-11-21T20:45:57.615Z"
     },
     {
       "id": "mem_1795293957641_usr_1795293957417_c32b4f02",
@@ -2486,7 +2379,11 @@
       "communityId": "comm_1795293957614",
       "role": "member",
       "joinedAt": "2026-11-21T20:45:57.641Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:45:57.641Z",
+      "lastVerifiedAt": "2026-11-21T20:45:57.641Z"
     },
     {
       "id": "mem_1795293957663_usr_1795293957479_c648faf4",
@@ -2494,7 +2391,11 @@
       "communityId": "comm_1795293957614",
       "role": "member",
       "joinedAt": "2026-11-21T20:45:57.663Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:45:57.663Z",
+      "lastVerifiedAt": "2026-11-21T20:45:57.663Z"
     },
     {
       "id": "mem_1795293957688_usr_1795293957548_2e8d74e3",
@@ -2502,7 +2403,11 @@
       "communityId": "comm_1795293957614",
       "role": "member",
       "joinedAt": "2026-11-21T20:45:57.688Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:45:57.688Z",
+      "lastVerifiedAt": "2026-11-21T20:45:57.688Z"
     },
     {
       "id": "mem_1795294003724_owner",
@@ -2510,7 +2415,11 @@
       "communityId": "comm_1795294003724",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:46:43.724Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:46:43.724Z",
+      "lastVerifiedAt": "2026-11-21T20:46:43.724Z"
     },
     {
       "id": "mem_1795294003753_usr_1795294003206_2d2499fc",
@@ -2518,7 +2427,11 @@
       "communityId": "comm_1795294003724",
       "role": "member",
       "joinedAt": "2026-11-21T20:46:43.753Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:46:43.753Z",
+      "lastVerifiedAt": "2026-11-21T20:46:43.753Z"
     },
     {
       "id": "mem_1795294003777_usr_1795294003273_a9a59df9",
@@ -2526,7 +2439,11 @@
       "communityId": "comm_1795294003724",
       "role": "member",
       "joinedAt": "2026-11-21T20:46:43.777Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:46:43.777Z",
+      "lastVerifiedAt": "2026-11-21T20:46:43.777Z"
     },
     {
       "id": "mem_1795294003810_usr_1795294003346_235709a9",
@@ -2534,7 +2451,11 @@
       "communityId": "comm_1795294003724",
       "role": "member",
       "joinedAt": "2026-11-21T20:46:43.810Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:46:43.810Z",
+      "lastVerifiedAt": "2026-11-21T20:46:43.810Z"
     },
     {
       "id": "mem_1795294036810_owner",
@@ -2542,7 +2463,11 @@
       "communityId": "comm_1795294036810",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:47:16.810Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:47:16.810Z",
+      "lastVerifiedAt": "2026-11-21T20:47:16.810Z"
     },
     {
       "id": "mem_1795294036841_usr_1795294036579_71704899",
@@ -2550,7 +2475,11 @@
       "communityId": "comm_1795294036810",
       "role": "member",
       "joinedAt": "2026-11-21T20:47:16.841Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:47:16.841Z",
+      "lastVerifiedAt": "2026-11-21T20:47:16.841Z"
     },
     {
       "id": "mem_1795294036863_usr_1795294036638_a75d0439",
@@ -2558,7 +2487,11 @@
       "communityId": "comm_1795294036810",
       "role": "member",
       "joinedAt": "2026-11-21T20:47:16.863Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:47:16.863Z",
+      "lastVerifiedAt": "2026-11-21T20:47:16.863Z"
     },
     {
       "id": "mem_1795294036892_usr_1795294036734_e5fc063a",
@@ -2566,7 +2499,11 @@
       "communityId": "comm_1795294036810",
       "role": "member",
       "joinedAt": "2026-11-21T20:47:16.892Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "manual",
+      "verifiedAt": "2026-11-21T20:47:16.892Z",
+      "lastVerifiedAt": "2026-11-21T20:47:16.892Z"
     },
     {
       "id": "mem_1795294060575_owner",
@@ -2574,7 +2511,11 @@
       "communityId": "comm_1795294060575",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:47:40.575Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:47:40.575Z",
+      "lastVerifiedAt": "2026-11-21T20:47:40.575Z"
     },
     {
       "id": "mem_1795294060578_owner",
@@ -2582,7 +2523,11 @@
       "communityId": "comm_1795294060578",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:47:40.578Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:47:40.578Z",
+      "lastVerifiedAt": "2026-11-21T20:47:40.578Z"
     },
     {
       "id": "mem_1795294074620_owner",
@@ -2590,7 +2535,11 @@
       "communityId": "comm_1795294074620",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:47:54.620Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:47:54.620Z",
+      "lastVerifiedAt": "2026-11-21T20:47:54.620Z"
     },
     {
       "id": "mem_1795294074622_owner",
@@ -2598,7 +2547,11 @@
       "communityId": "comm_1795294074622",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:47:54.622Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:47:54.622Z",
+      "lastVerifiedAt": "2026-11-21T20:47:54.622Z"
     },
     {
       "id": "mem_1795294096905_owner",
@@ -2606,7 +2559,11 @@
       "communityId": "comm_1795294096905",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:48:16.905Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:48:16.905Z",
+      "lastVerifiedAt": "2026-11-21T20:48:16.905Z"
     },
     {
       "id": "mem_1795294096908_owner",
@@ -2614,10 +2571,52 @@
       "communityId": "comm_1795294096908",
       "role": "community_owner",
       "joinedAt": "2026-11-21T20:48:16.908Z",
-      "onboardingStatus": "first_action_completed"
+      "onboardingStatus": "first_action_completed",
+      "status": "verified",
+      "verificationMethod": "owner_created",
+      "verifiedAt": "2026-11-21T20:48:16.908Z",
+      "lastVerifiedAt": "2026-11-21T20:48:16.908Z"
     }
   ],
   "requests": [
+    {
+      "communityId": "comm_devforge",
+      "creatorId": "usr_sarah",
+      "title": "Discord Modal Request 1796298379495",
+      "description": "Need audit of Discord role permission checks in Guild.",
+      "category": "cat_tech",
+      "skillsRequired": [
+        "Discord API",
+        "TypeScript"
+      ],
+      "priority": "urgent",
+      "deadline": "2026-12-10T11:46:19.504Z",
+      "status": "open",
+      "visibility": "community",
+      "id": "req_1796298379504",
+      "createdAt": "2026-12-03T11:46:19.504Z",
+      "updatedAt": "2026-12-03T11:46:19.504Z"
+    },
+    {
+      "communityId": "comm_devforge",
+      "creatorId": "usr_sarah",
+      "title": "TG Bot Queue Audit 1796298378754",
+      "description": "Inspect delivery queue retries and document webhook throughput metrics.",
+      "category": "cat_tech",
+      "skillsRequired": [
+        "TypeScript",
+        "Cloudflare"
+      ],
+      "priority": "high",
+      "deadline": "2026-12-10T11:46:18.880Z",
+      "status": "in_progress",
+      "visibility": "community",
+      "id": "req_1796298378880",
+      "createdAt": "2026-12-03T11:46:18.880Z",
+      "updatedAt": "2026-12-03T11:46:19.388Z",
+      "assignedOfferId": "off_1796298379366",
+      "assignedMemberId": "usr_1796298378466_619272e5"
+    },
     {
       "communityId": "comm_1795294096905",
       "creatorId": "usr_disc_1795294096905",
@@ -2856,6 +2855,20 @@
     }
   ],
   "offers": [
+    {
+      "requestId": "req_1796298378880",
+      "communityId": "comm_devforge",
+      "memberId": "usr_1796298378466_619272e5",
+      "proposedHelp": "Bot Test Member offered to help via Telegram Bot.",
+      "skills": [],
+      "experienceDescription": "Community member focused on collaborative outcomes.",
+      "availability": "Flexible",
+      "estimatedHours": 3,
+      "portfolioLinks": [],
+      "id": "off_1796298379366",
+      "status": "accepted",
+      "createdAt": "2026-12-03T11:46:19.366Z"
+    },
     {
       "requestId": "req_1795294096926",
       "communityId": "comm_1795294096905",
@@ -3200,6 +3213,34 @@
     }
   ],
   "tasks": [
+    {
+      "id": "tsk_1796298379388",
+      "communityId": "comm_devforge",
+      "requestId": "req_1796298378880",
+      "title": "Deliver: TG Bot Queue Audit 1796298378754",
+      "description": "Bot Test Member offered to help via Telegram Bot.",
+      "expectedOutput": "Completed work with attached verifiable evidence.",
+      "outputExpected": "Completed work with attached verifiable evidence.",
+      "acceptanceCriteria": "Meets agreed parameters and peer review signoff.",
+      "assigneeId": "usr_1796298378466_619272e5",
+      "deadline": "2026-12-10T11:46:18.880Z",
+      "status": "in_progress",
+      "checklist": [
+        {
+          "id": "chk_1_1796298379388",
+          "item": "Execute initial milestone",
+          "completed": false
+        },
+        {
+          "id": "chk_2_1796298379388",
+          "item": "Submit evidence URL for peer review",
+          "completed": false
+        }
+      ],
+      "evidenceIds": [],
+      "rewardRecognition": "Verified Peer Outcome Certificate",
+      "createdAt": "2026-12-03T11:46:19.388Z"
+    },
     {
       "id": "tsk_1795294096973",
       "communityId": "comm_1795294096905",
@@ -3547,7 +3588,7 @@
       "acceptanceCriteria": "Passes Discord verification check without timeouts; verified with test payload.",
       "assigneeId": "usr_alex",
       "deadline": "2026-11-12T23:59:59Z",
-      "status": "in_progress",
+      "status": "completed",
       "checklist": [
         {
           "id": "chk_01",
@@ -3565,7 +3606,9 @@
           "completed": false
         }
       ],
-      "evidenceIds": [],
+      "evidenceIds": [
+        "cnt_1796298379046"
+      ],
       "rewardRecognition": "DevForge Core Contributor Badge",
       "createdAt": "2026-10-06T10:00:00Z"
     },
@@ -3631,6 +3674,24 @@
     }
   ],
   "commitments": [
+    {
+      "id": "com_1796298379388",
+      "communityId": "comm_devforge",
+      "agreedWhat": "Deliver outcome for \"TG Bot Queue Audit 1796298378754\"",
+      "committedById": "usr_1796298378466_619272e5",
+      "expectingDeliveryId": "usr_sarah",
+      "relatedRequestId": "req_1796298378880",
+      "deadline": "2026-12-10T11:46:18.880Z",
+      "status": "active",
+      "history": [
+        {
+          "timestamp": "2026-12-03T11:46:19.388Z",
+          "note": "Offer accepted; commitment formalized.",
+          "authorId": "usr_1796298378466_619272e5"
+        }
+      ],
+      "createdAt": "2026-12-03T11:46:19.388Z"
+    },
     {
       "id": "com_1795294096980",
       "communityId": "comm_1795294096905",
@@ -3850,6 +3911,16 @@
   ],
   "intents": [
     {
+      "communityId": "comm_devforge",
+      "memberId": "usr_1796298378466_619272e5",
+      "intentType": "volunteer",
+      "targetTitle": "Implement Ed25519 Interaction Endpoint for Discord",
+      "targetId": "tsk_01",
+      "id": "int_1796298378939",
+      "status": "declared",
+      "createdAt": "2026-12-03T11:46:18.939Z"
+    },
+    {
       "id": "int_01",
       "communityId": "comm_devforge",
       "memberId": "usr_tariq",
@@ -3861,6 +3932,81 @@
     }
   ],
   "contributions": [
+    {
+      "communityId": "comm_devforge",
+      "memberId": "usr_sarah",
+      "categoryId": "cat_tech",
+      "title": "Discord Modal Contrib 1796298379515",
+      "description": "Full modal flow verified",
+      "evidence": [
+        {
+          "id": "evi_1796298379525",
+          "type": "link",
+          "url": "https://github.com/devforge/discord-fix/pull/18",
+          "description": "Submitted via Community OS Bot",
+          "submittedAt": "2026-12-03T11:46:19.525Z"
+        }
+      ],
+      "id": "cnt_1796298379526",
+      "submissionDate": "2026-12-03T11:46:19.526Z",
+      "reviewStatus": "verified",
+      "revisionHistory": [
+        {
+          "timestamp": "2026-12-03T11:46:19.526Z",
+          "actorId": "usr_sarah",
+          "status": "pending",
+          "note": "Initial contribution submitted with evidence.",
+          "evidenceUrls": [
+            "https://github.com/devforge/discord-fix/pull/18"
+          ]
+        },
+        {
+          "timestamp": "2026-12-03T11:46:19.558Z",
+          "actorId": "usr_sarah",
+          "status": "verified",
+          "note": "Verified by Sarah Al-Mansoor via Discord"
+        }
+      ],
+      "firstPartyConfirmed": true,
+      "secondPartyConfirmed": true,
+      "sharingValidity": true,
+      "reviewerId": "usr_sarah",
+      "decisionReason": "Verified by Sarah Al-Mansoor via Discord",
+      "lockedAt": "2026-12-03T11:46:19.558Z"
+    },
+    {
+      "id": "cnt_1796298379046",
+      "communityId": "comm_devforge",
+      "memberId": "usr_1796298378466_619272e5",
+      "categoryId": "cat_tech",
+      "title": "Completed Task: Implement Ed25519 Interaction Endpoint for Discord",
+      "description": "TG Evidence Delivery 1796298378977",
+      "relatedTaskId": "tsk_01",
+      "evidence": [
+        {
+          "id": "evi_1796298379046",
+          "type": "link",
+          "url": "https://github.com/devforge/bot-repair/pull/99",
+          "description": "Task completion deliverable link",
+          "submittedAt": "2026-12-03T11:46:19.046Z"
+        }
+      ],
+      "submissionDate": "2026-12-03T11:46:19.046Z",
+      "reviewStatus": "rejected",
+      "firstPartyConfirmed": true,
+      "secondPartyConfirmed": false,
+      "sharingValidity": true,
+      "reviewerId": "usr_sarah",
+      "decisionReason": "Include benchmark screenshot before verification.",
+      "revisionHistory": [
+        {
+          "timestamp": "2026-12-03T11:46:19.107Z",
+          "actorId": "usr_sarah",
+          "status": "rejected",
+          "note": "Include benchmark screenshot before verification."
+        }
+      ]
+    },
     {
       "id": "cnt_1795294096963",
       "communityId": "comm_1795294096905",
@@ -4334,6 +4480,22 @@
   ],
   "outcomes": [
     {
+      "id": "out_1796298379558",
+      "communityId": "comm_devforge",
+      "objective": "Discord Modal Contrib 1796298379515",
+      "participatingMemberIds": [
+        "usr_sarah",
+        "usr_sarah"
+      ],
+      "deliveredResult": "Full modal flow verified",
+      "confirmationStatus": "verified",
+      "evidenceUrls": [
+        "https://github.com/devforge/discord-fix/pull/18"
+      ],
+      "date": "2026-12-03",
+      "shareable": true
+    },
+    {
       "id": "out_1795294037975",
       "communityId": "comm_1795294036810",
       "objective": "Completed Task: Quick bot evidence attachment task",
@@ -4383,6 +4545,16 @@
     }
   ],
   "portfolioItems": [
+    {
+      "id": "port_1796298379558",
+      "userId": "usr_sarah",
+      "outcomeRecordId": "out_1796298379558",
+      "title": "Discord Modal Contrib 1796298379515",
+      "roleDescription": "Verified Contributor",
+      "communityName": "DevForge Builders",
+      "featured": true,
+      "isPublic": true
+    },
     {
       "id": "port_1795294037975",
       "userId": "usr_1795294036638_a75d0439",
@@ -5078,12 +5250,12 @@
       "location": "Discord Stage #architecture-sync",
       "rsvps": [
         {
-          "userId": "usr_sarah",
-          "timestamp": "2026-11-02T09:00:00Z"
-        },
-        {
           "userId": "usr_alex",
           "timestamp": "2026-11-02T10:15:00Z"
+        },
+        {
+          "userId": "usr_1796298378466_619272e5",
+          "timestamp": "2026-12-03T11:46:19.201Z"
         }
       ],
       "confirmedAttendees": []
@@ -5213,6 +5385,86 @@
     }
   ],
   "notifications": [
+    {
+      "id": "ntf_brev_1796298379562",
+      "userId": "usr_sarah",
+      "communityId": "comm_devforge",
+      "title": "Contribution Approved & Verified: Discord Modal Contrib 1796298379515",
+      "message": "Reviewer Sarah Al-Mansoor: Verified by Sarah Al-Mansoor via Discord",
+      "linkUrl": "/?tab=trust",
+      "type": "review",
+      "read": false,
+      "channelAttempts": {
+        "inApp": true,
+        "discord": false,
+        "telegram": false
+      },
+      "createdAt": "2026-12-03T11:46:19.562Z"
+    },
+    {
+      "id": "ntf_rev_1796298379558",
+      "userId": "usr_sarah",
+      "communityId": "comm_devforge",
+      "title": "Outcome Verified: Discord Modal Contrib 1796298379515",
+      "message": "Verified by Sarah Al-Mansoor via Discord",
+      "linkUrl": "/passport",
+      "type": "review",
+      "read": false,
+      "channelAttempts": {
+        "inApp": true,
+        "discord": false,
+        "telegram": false
+      },
+      "createdAt": "2026-12-03T11:46:19.558Z"
+    },
+    {
+      "id": "ntf_boff_1796298379370",
+      "userId": "usr_sarah",
+      "communityId": "comm_devforge",
+      "title": "New Offer on \"TG Bot Queue Audit 1796298378754\"",
+      "message": "Bot Test Member offered to help: \"Bot Test Member offered to help via Telegram Bot.\"",
+      "linkUrl": "/?tab=requests",
+      "type": "offer",
+      "read": false,
+      "channelAttempts": {
+        "inApp": true,
+        "discord": false,
+        "telegram": false
+      },
+      "createdAt": "2026-12-03T11:46:19.370Z"
+    },
+    {
+      "id": "notif_1796298379046",
+      "userId": "usr_sarah",
+      "communityId": "comm_devforge",
+      "title": "Task Deliverable Ready for Review",
+      "message": "Task \"Implement Ed25519 Interaction Endpoint for Discord\" was marked completed with evidence (cnt_1796298379046).",
+      "linkUrl": "/contributions",
+      "type": "review",
+      "read": false,
+      "channelAttempts": {
+        "inApp": true,
+        "discord": true,
+        "telegram": true
+      },
+      "createdAt": "2026-12-03T11:46:19.046Z"
+    },
+    {
+      "id": "ntf_vol_1796298378942",
+      "userId": "usr_sarah",
+      "communityId": "comm_devforge",
+      "title": "Task Volunteer: Implement Ed25519 Interaction Endpoint for Discord",
+      "message": "Bot Test Member volunteered for task \"Implement Ed25519 Interaction Endpoint for Discord\".",
+      "linkUrl": "/?tab=tasks",
+      "type": "task",
+      "read": false,
+      "channelAttempts": {
+        "inApp": true,
+        "discord": false,
+        "telegram": false
+      },
+      "createdAt": "2026-12-03T11:46:18.942Z"
+    },
     {
       "id": "ntf_tsk_1795294096910",
       "userId": "usr_disc_1795294096905",
@@ -6111,6 +6363,94 @@
     }
   ],
   "auditLogs": [
+    {
+      "id": "aud_del_1796298379682",
+      "communityId": "all",
+      "actorId": "system_privacy",
+      "action": "account_deleted",
+      "details": "Account usr_1796298378466_619272e5 permanently deleted by user request.",
+      "timestamp": "2026-12-03T11:46:19.682Z"
+    },
+    {
+      "id": "aud_botcfg_1796298379649",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "bot_settings_updated",
+      "details": "Updated discord bot settings & channel mapping for DevForge Builders",
+      "timestamp": "2026-12-03T11:46:19.649Z"
+    },
+    {
+      "id": "aud_1796298379558",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "contribution_verified",
+      "details": "Verified contribution \"Discord Modal Contrib 1796298379515\" for member usr_sarah",
+      "timestamp": "2026-12-03T11:46:19.558Z"
+    },
+    {
+      "id": "aud_breq_1796298379508",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "bot_help_request_created",
+      "details": "Sarah Al-Mansoor created help request \"Discord Modal Request 1796298379495\" via bot",
+      "timestamp": "2026-12-03T11:46:19.508Z"
+    },
+    {
+      "id": "aud_1796298379504",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "request_created",
+      "details": "Created NeedSignal request: \"Discord Modal Request 1796298379495\"",
+      "timestamp": "2026-12-03T11:46:19.504Z"
+    },
+    {
+      "id": "aud_1796298379388",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "offer_accepted",
+      "details": "Accepted offer off_1796298379366 from usr_1796298378466_619272e5; created task tsk_1796298379388",
+      "timestamp": "2026-12-03T11:46:19.388Z"
+    },
+    {
+      "id": "aud_1796298379107",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "contribution_rejected",
+      "details": "Rejected contribution \"Completed Task: Implement Ed25519 Interaction Endpoint for Discord\": Include benchmark screenshot before verification.",
+      "timestamp": "2026-12-03T11:46:19.107Z"
+    },
+    {
+      "id": "aud_1796298378934",
+      "communityId": "comm_devforge",
+      "actorId": "usr_1796298378466_619272e5",
+      "action": "community_joined",
+      "details": "User usr_1796298378466_619272e5 joined community comm_devforge (telegram_group_check)",
+      "timestamp": "2026-12-03T11:46:18.934Z"
+    },
+    {
+      "id": "aud_breq_1796298378884",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "bot_help_request_created",
+      "details": "Sarah Al-Mansoor created help request \"TG Bot Queue Audit 1796298378754\" via bot",
+      "timestamp": "2026-12-03T11:46:18.884Z"
+    },
+    {
+      "id": "aud_1796298378880",
+      "communityId": "comm_devforge",
+      "actorId": "usr_sarah",
+      "action": "request_created",
+      "details": "Created NeedSignal request: \"TG Bot Queue Audit 1796298378754\"",
+      "timestamp": "2026-12-03T11:46:18.880Z"
+    },
+    {
+      "id": "aud_1796298378745",
+      "communityId": "all",
+      "actorId": "usr_1796298378466_619272e5",
+      "action": "identity_linked",
+      "details": "Linked verified telegram account (@bot_test_member) via one-time challenge",
+      "timestamp": "2026-12-03T11:46:18.745Z"
+    },
     {
       "id": "aud_1795294096980",
       "communityId": "comm_1795294096905",
@@ -7314,7 +7654,7 @@
       "isUsed": true
     }
   ],
-  "dataMode": "demo",
+  "dataMode": "production",
   "pendingCheckouts": [
     {
       "id": "chk_1795293762811_0b2871",
@@ -7582,6 +7922,51 @@
     }
   ],
   "processedInteractionIds": [
+    "dc_dc_int_1796298379627_8",
+    "dc_dc_int_1796298379608_8c",
+    "dc_dc_int_1796298379593_8b",
+    "dc_dc_int_1796298379577_8a",
+    "dc_dc_int_1796298379548_7",
+    "dc_dc_int_1796298379515_6",
+    "dc_dc_int_1796298379495_5",
+    "dc_dc_int_1796298379476_4",
+    "dc_dc_int_1796298379459_3",
+    "dc_dc_int_1796298379442_2",
+    "dc_dc_int_1796298379424_1",
+    "tg_815970",
+    "tg_815969",
+    "tg_815968",
+    "tg_815967",
+    "tg_815966",
+    "tg_815965",
+    "tg_815964",
+    "tg_815963",
+    "tg_815962",
+    "tg_815961",
+    "tg_815960",
+    "tg_815959",
+    "tg_815958",
+    "tg_815957",
+    "tg_815956",
+    "tg_815955",
+    "tg_815954",
+    "tg_815953",
+    "tg_815952",
+    "tg_815951",
+    "tg_815950",
+    "tg_815949",
+    "tg_815948",
+    "tg_815947",
+    "tg_815946",
+    "tg_815945",
+    "tg_815944",
+    "tg_815943",
+    "tg_815942",
+    "tg_815941",
+    "tg_815940",
+    "tg_815939",
+    "tg_815938",
+    "tg_815937",
     "tg_1795294038108",
     "tg_1795294038034",
     "tg_1795294037984",
@@ -7621,6 +8006,865 @@
       "createdAt": "2026-11-21T20:44:04.762Z",
       "expiresAt": "2026-11-21T20:59:04.762Z",
       "isUsed": true
+    }
+  ],
+  "externalAuthAccounts": [
+    {
+      "id": "ext_dc_8941029381",
+      "userId": "usr_sarah",
+      "provider": "discord",
+      "providerUserId": "8941029381",
+      "providerUsername": "sarah_arch#1029",
+      "linkedAt": "2026-01-12T14:30:00Z"
+    },
+    {
+      "id": "ext_tg_77182910",
+      "userId": "usr_sarah",
+      "provider": "telegram",
+      "providerUserId": "77182910",
+      "providerUsername": "sarah_steward",
+      "linkedAt": "2026-01-12T14:30:00Z"
+    },
+    {
+      "id": "ext_dc_449102931",
+      "userId": "usr_alex",
+      "provider": "discord",
+      "providerUserId": "449102931",
+      "providerUsername": "alex_chen#3341",
+      "linkedAt": "2026-02-03T11:20:00Z"
+    },
+    {
+      "id": "ext_tg_99210492",
+      "userId": "usr_alex",
+      "provider": "telegram",
+      "providerUserId": "99210492",
+      "providerUsername": "alexchen_dev",
+      "linkedAt": "2026-02-03T11:20:00Z"
+    },
+    {
+      "id": "ext_tg_66190241",
+      "userId": "usr_tariq",
+      "provider": "telegram",
+      "providerUserId": "66190241",
+      "providerUsername": "tariq_nour",
+      "linkedAt": "2026-02-16T15:00:00Z"
+    },
+    {
+      "id": "ext_dc_77201934",
+      "userId": "usr_maya",
+      "provider": "discord",
+      "providerUserId": "77201934",
+      "providerUsername": "maya_coordinator",
+      "linkedAt": "2026-02-22T09:15:00Z"
+    },
+    {
+      "id": "ext_tg_88921029",
+      "userId": "usr_tg_tg_88921029",
+      "provider": "telegram",
+      "providerUserId": "88921029",
+      "providerUsername": "tariq_builder",
+      "linkedAt": "2026-11-21T20:42:32.866Z"
+    },
+    {
+      "id": "ext_tg_883843398",
+      "userId": "usr_1795293841865_2013eabb",
+      "provider": "telegram",
+      "providerUserId": "883843398",
+      "providerUsername": "alice_qa",
+      "linkedAt": "2026-11-21T20:44:04.262Z"
+    },
+    {
+      "id": "ext_tg_9911843281",
+      "userId": "usr_1795293842025_65be797c",
+      "provider": "telegram",
+      "providerUserId": "9911843281",
+      "providerUsername": "charlie_tg",
+      "linkedAt": "2026-11-21T20:44:03.364Z"
+    },
+    {
+      "id": "ext_tg_883923782",
+      "userId": "usr_1795293922568_3a0b6f9a",
+      "provider": "telegram",
+      "providerUserId": "883923782",
+      "providerUsername": "alice_qa",
+      "linkedAt": "2026-11-21T20:45:24.168Z"
+    },
+    {
+      "id": "ext_tg_9911923677",
+      "userId": "usr_1795293922719_93372ae2",
+      "provider": "telegram",
+      "providerUserId": "9911923677",
+      "providerUsername": "charlie_tg",
+      "linkedAt": "2026-11-21T20:45:23.754Z"
+    },
+    {
+      "id": "ext_tg_883958407",
+      "userId": "usr_1795293957336_fab0a2e5",
+      "provider": "telegram",
+      "providerUserId": "883958407",
+      "providerUsername": "alice_qa",
+      "linkedAt": "2026-11-21T20:45:58.425Z"
+    },
+    {
+      "id": "ext_tg_9911958302",
+      "userId": "usr_1795293957479_c648faf4",
+      "provider": "telegram",
+      "providerUserId": "9911958302",
+      "providerUsername": "charlie_tg",
+      "linkedAt": "2026-11-21T20:45:58.387Z"
+    },
+    {
+      "id": "ext_tg_884004393",
+      "userId": "usr_1795294003120_8d1a9ade",
+      "provider": "telegram",
+      "providerUserId": "884004393",
+      "providerUsername": "alice_qa",
+      "linkedAt": "2026-11-21T20:46:45.580Z"
+    },
+    {
+      "id": "ext_tg_9911004283",
+      "userId": "usr_1795294003273_a9a59df9",
+      "provider": "telegram",
+      "providerUserId": "9911004283",
+      "providerUsername": "charlie_tg",
+      "linkedAt": "2026-11-21T20:46:44.366Z"
+    },
+    {
+      "id": "ext_tg_884037693",
+      "userId": "usr_1795294036504_12f376cd",
+      "provider": "telegram",
+      "providerUserId": "884037693",
+      "providerUsername": "alice_qa",
+      "linkedAt": "2026-11-21T20:47:17.714Z"
+    },
+    {
+      "id": "ext_tg_9911037578",
+      "userId": "usr_1795294036638_a75d0439",
+      "provider": "telegram",
+      "providerUserId": "9911037578",
+      "providerUsername": "charlie_tg",
+      "linkedAt": "2026-11-21T20:47:17.671Z"
+    },
+    {
+      "id": "ext_dc_disc_1795294060575",
+      "userId": "usr_disc_1795294060575",
+      "provider": "discord",
+      "providerUserId": "disc_1795294060575",
+      "providerUsername": "disc_tester",
+      "linkedAt": "2026-11-21T20:47:40.575Z"
+    },
+    {
+      "id": "ext_dc_disc_1795294074619",
+      "userId": "usr_disc_1795294074619",
+      "provider": "discord",
+      "providerUserId": "disc_1795294074619",
+      "providerUsername": "disc_tester",
+      "linkedAt": "2026-11-21T20:47:54.619Z"
+    },
+    {
+      "id": "ext_dc_disc_1795294096905",
+      "userId": "usr_disc_1795294096905",
+      "provider": "discord",
+      "providerUserId": "disc_1795294096905",
+      "providerUsername": "disc_tester",
+      "linkedAt": "2026-11-21T20:48:16.905Z"
+    }
+  ],
+  "communityConnections": [
+    {
+      "id": "cc_dc_discord_guild_devforge",
+      "communityId": "comm_devforge",
+      "platform": "discord",
+      "externalChatId": "discord_guild_devforge",
+      "externalChatName": "DevForge Builders Discord",
+      "connectionStatus": "connected",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_sarah",
+      "connectedAt": "2026-01-10T10:00:00Z",
+      "lastVerifiedAt": "2026-10-30T11:00:00Z"
+    },
+    {
+      "id": "cc_tg_tg_group_devforge",
+      "communityId": "comm_devforge",
+      "platform": "telegram",
+      "externalChatId": "tg_group_devforge",
+      "externalChatName": "DevForge Builders Telegram",
+      "connectionStatus": "connected_and_verified",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_sarah",
+      "connectedAt": "2026-01-10T10:00:00Z",
+      "lastVerifiedAt": "2026-10-30T11:05:00Z",
+      "permissions": [
+        "can_delete_messages",
+        "can_pin_messages"
+      ],
+      "lastCheckedAt": "2026-12-03T11:46:19.256Z",
+      "externalChatTitle": "DevForge Builders Telegram"
+    },
+    {
+      "id": "cc_dc_discord_guild_aicreators",
+      "communityId": "comm_aicreators",
+      "platform": "discord",
+      "externalChatId": "discord_guild_aicreators",
+      "externalChatName": "AI Creators Hub",
+      "connectionStatus": "connected",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_tariq",
+      "connectedAt": "2026-02-15T12:30:00Z",
+      "lastVerifiedAt": "2026-10-30T09:30:00Z"
+    },
+    {
+      "id": "cc_tg_tg_group_ai_creators",
+      "communityId": "comm_aicreators",
+      "platform": "telegram",
+      "externalChatId": "tg_group_ai_creators",
+      "externalChatName": "AI Creators Telegram Community",
+      "connectionStatus": "connected",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_tariq",
+      "connectedAt": "2026-02-15T12:30:00Z",
+      "lastVerifiedAt": "2026-10-30T10:15:00Z"
+    },
+    {
+      "id": "cc_tg_tg_group_civic_support",
+      "communityId": "comm_civic",
+      "platform": "telegram",
+      "externalChatId": "tg_group_civic_support",
+      "externalChatName": "Civic Aid Volunteers",
+      "connectionStatus": "connected",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_maya",
+      "connectedAt": "2026-02-20T08:30:00Z",
+      "lastVerifiedAt": "2026-10-30T08:00:00Z"
+    },
+    {
+      "id": "cc_tg_-10099887766",
+      "communityId": "comm_1795293842697",
+      "platform": "telegram",
+      "externalChatId": "-10099887766",
+      "externalChatName": "QA Group",
+      "connectionStatus": "connected_and_verified",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_1795293841865_2013eabb",
+      "connectedAt": "2026-11-21T20:44:02.697Z",
+      "lastVerifiedAt": "2026-11-21T20:44:04.814Z"
+    },
+    {
+      "id": "cc_dc_guild_1_1795294096905",
+      "communityId": "comm_1795294096905",
+      "platform": "discord",
+      "externalChatId": "guild_1_1795294096905",
+      "externalChatName": "Free Guild",
+      "connectionStatus": "connected",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "usr_disc_1795294096905",
+      "connectedAt": "2026-11-21T20:48:16.905Z",
+      "lastVerifiedAt": "2026-11-21T20:48:16.905Z"
+    }
+  ],
+  "externalMemberships": [],
+  "membershipEntryTickets": [
+    {
+      "id": "tkt_1796298379311_08c4e38d",
+      "tokenHash": "cdfd27315ee4a724d54d11d719c4fe4044952d6e77448f44d66557828e5914e0",
+      "platform": "telegram",
+      "externalUserId": "88104430",
+      "externalChatId": "tg_group_devforge",
+      "communityId": "comm_devforge",
+      "userId": "usr_1796298378466_619272e5",
+      "status": "active",
+      "createdAt": "2026-12-03T11:46:19.311Z",
+      "expiresAt": "2026-12-03T11:56:19.311Z"
+    },
+    {
+      "id": "tkt_1796298379294_9a53b194",
+      "tokenHash": "4bba2a6506f3b61ce0a60bd9f54bd6292246346f0e546fb771e9c29c39dd7b53",
+      "platform": "telegram",
+      "externalUserId": "88104430",
+      "externalChatId": "tg_group_devforge",
+      "communityId": "comm_devforge",
+      "userId": "usr_1796298378466_619272e5",
+      "status": "active",
+      "createdAt": "2026-12-03T11:46:19.294Z",
+      "expiresAt": "2026-12-03T11:56:19.294Z"
+    }
+  ],
+  "botConversationStates": [],
+  "botInteractionLogs": [
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "command",
+      "actionName": "/unknown_slash_xyz",
+      "status": "rejected",
+      "errorMessage": "Unknown command",
+      "latencyMs": 6,
+      "id": "blog_1796298379636_c9ac",
+      "createdAt": "2026-12-03T11:46:19.636Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "callback",
+      "actionName": "rsvp_event",
+      "status": "ok",
+      "latencyMs": 9,
+      "id": "blog_1796298379621_7767",
+      "createdAt": "2026-12-03T11:46:19.621Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "command",
+      "actionName": "/events",
+      "status": "ok",
+      "latencyMs": 6,
+      "id": "blog_1796298379602_4a97",
+      "createdAt": "2026-12-03T11:46:19.602Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_1029384756",
+      "interactionType": "modal",
+      "actionName": "modal_offer:req_1796298379504",
+      "status": "rejected",
+      "latencyMs": 5,
+      "id": "blog_1796298379587_f007",
+      "createdAt": "2026-12-03T11:46:19.587Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "callback",
+      "actionName": "review_verify",
+      "status": "ok",
+      "latencyMs": 10,
+      "id": "blog_1796298379562_41e8",
+      "createdAt": "2026-12-03T11:46:19.562Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "modal",
+      "actionName": "modal_contribution_custom",
+      "status": "ok",
+      "latencyMs": 12,
+      "id": "blog_1796298379531_0a3c",
+      "createdAt": "2026-12-03T11:46:19.531Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "modal",
+      "actionName": "modal_help_request",
+      "status": "ok",
+      "latencyMs": 10,
+      "id": "blog_1796298379508_f593",
+      "createdAt": "2026-12-03T11:46:19.508Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "select",
+      "actionName": "select_task_detail:tsk_01",
+      "status": "ok",
+      "latencyMs": 7,
+      "id": "blog_1796298379489_1388",
+      "createdAt": "2026-12-03T11:46:19.489Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "command",
+      "actionName": "/tasks",
+      "status": "ok",
+      "latencyMs": 7,
+      "id": "blog_1796298379470_817a",
+      "createdAt": "2026-12-03T11:46:19.470Z"
+    },
+    {
+      "platform": "discord",
+      "communityId": "comm_devforge",
+      "externalUserId": "discord_8941029381",
+      "userId": "usr_sarah",
+      "interactionType": "command",
+      "actionName": "/mytasks",
+      "status": "ok",
+      "latencyMs": 6,
+      "id": "blog_1796298379452_8e12",
+      "createdAt": "2026-12-03T11:46:19.452Z"
+    },
+    {
+      "platform": "discord",
+      "externalUserId": "discord_8941029381",
+      "interactionType": "command",
+      "actionName": "tasks",
+      "status": "rejected",
+      "errorMessage": "Unlinked Discord guild",
+      "latencyMs": 6,
+      "id": "blog_1796298379434_a77c",
+      "createdAt": "2026-12-03T11:46:19.434Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "offer_acc",
+      "status": "ok",
+      "latencyMs": 8,
+      "id": "blog_1796298379394_95c1",
+      "createdAt": "2026-12-03T11:46:19.394Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "offer_quick",
+      "status": "ok",
+      "latencyMs": 5,
+      "id": "blog_1796298379370_277d",
+      "createdAt": "2026-12-03T11:46:19.370Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/status",
+      "status": "ok",
+      "latencyMs": 1,
+      "id": "blog_1796298379352_a9d7",
+      "createdAt": "2026-12-03T11:46:19.352Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "88104430",
+      "interactionType": "command",
+      "actionName": "/start:mycontributions",
+      "status": "ok",
+      "latencyMs": 1,
+      "id": "blog_1796298379337_b38b",
+      "createdAt": "2026-12-03T11:46:19.337Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/mycontributions:privacy_dm",
+      "status": "ok",
+      "latencyMs": 1,
+      "id": "blog_1796298379324_82a6",
+      "createdAt": "2026-12-03T11:46:19.324Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/hub:entry_ticket",
+      "status": "ok",
+      "latencyMs": 0,
+      "id": "blog_1796298379308_fc1e",
+      "createdAt": "2026-12-03T11:46:19.308Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/hub:entry_ticket",
+      "status": "ok",
+      "latencyMs": 0,
+      "id": "blog_1796298379291_3a25",
+      "createdAt": "2026-12-03T11:46:19.291Z"
+    },
+    {
+      "platform": "telegram",
+      "chatId": "tg_group_devforge",
+      "externalUserId": "77182910",
+      "interactionType": "membership",
+      "actionName": "my_chat_member:administrator",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1796298379260_5eee",
+      "createdAt": "2026-12-03T11:46:19.260Z"
+    },
+    {
+      "platform": "telegram",
+      "chatId": "tg_group_devforge",
+      "externalUserId": "77182910",
+      "interactionType": "membership",
+      "actionName": "my_chat_member:kicked",
+      "status": "ok",
+      "latencyMs": 6,
+      "id": "blog_1796298379227_9ef7",
+      "createdAt": "2026-12-03T11:46:19.227Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "rsvp_evt",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1796298379204_be53",
+      "createdAt": "2026-12-03T11:46:19.204Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/events",
+      "status": "ok",
+      "latencyMs": 1,
+      "id": "blog_1796298379173_dc01",
+      "createdAt": "2026-12-03T11:46:19.173Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:review_reason",
+      "status": "ok",
+      "latencyMs": 8,
+      "id": "blog_1796298379113_a55a",
+      "createdAt": "2026-12-03T11:46:19.113Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "rev_rej",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1796298379092_14f7",
+      "createdAt": "2026-12-03T11:46:19.092Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "wiz_cnt_confirm",
+      "status": "ok",
+      "latencyMs": 11,
+      "id": "blog_1796298379054_16c1",
+      "createdAt": "2026-12-03T11:46:19.054Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:contribution:evidence_url",
+      "status": "ok",
+      "latencyMs": 7,
+      "id": "blog_1796298379025_d7d2",
+      "createdAt": "2026-12-03T11:46:19.025Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:contribution:evidence_url",
+      "status": "rejected",
+      "errorMessage": "Invalid evidence URL: must be a public http:// or https:// link (javascript:, data:, file:, and internal network hosts are blocked).",
+      "latencyMs": 1,
+      "id": "blog_1796298379004_edde",
+      "createdAt": "2026-12-03T11:46:19.005Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:contribution:summary",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1796298378992_8a80",
+      "createdAt": "2026-12-03T11:46:18.992Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "ev_start",
+      "status": "ok",
+      "latencyMs": 5,
+      "id": "blog_1796298378972_b5af",
+      "createdAt": "2026-12-03T11:46:18.972Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "task_vol",
+      "status": "ok",
+      "latencyMs": 9,
+      "id": "blog_1796298378942_c99d",
+      "createdAt": "2026-12-03T11:46:18.943Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "88104430",
+      "userId": "usr_1796298378466_619272e5",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "task_detail",
+      "status": "ok",
+      "latencyMs": 1,
+      "id": "blog_1796298378920_b7b0",
+      "createdAt": "2026-12-03T11:46:18.920Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "wiz_hr_confirm",
+      "status": "ok",
+      "latencyMs": 9,
+      "id": "blog_1796298378888_3179",
+      "createdAt": "2026-12-03T11:46:18.888Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "callback",
+      "actionName": "wiz_hr_pri",
+      "status": "ok",
+      "latencyMs": 5,
+      "id": "blog_1796298378857_3fe4",
+      "createdAt": "2026-12-03T11:46:18.857Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:help_request:skills",
+      "status": "ok",
+      "latencyMs": 13,
+      "id": "blog_1796298378839_ab31",
+      "createdAt": "2026-12-03T11:46:18.839Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:help_request:description",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1796298378813_5398",
+      "createdAt": "2026-12-03T11:46:18.813Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "message",
+      "actionName": "wizard:help_request:title",
+      "status": "ok",
+      "latencyMs": 5,
+      "id": "blog_1796298378793_acea",
+      "createdAt": "2026-12-03T11:46:18.793Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/help_request:wizard_start",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1796298378775_6925",
+      "createdAt": "2026-12-03T11:46:18.776Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "88104430",
+      "chatId": "88104430",
+      "interactionType": "command",
+      "actionName": "/connect:personal",
+      "status": "ok",
+      "latencyMs": 5,
+      "id": "blog_1796298378749_3e5b",
+      "createdAt": "2026-12-03T11:46:18.749Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "77182910",
+      "interactionType": "command",
+      "actionName": "/passport",
+      "status": "ok",
+      "latencyMs": 2,
+      "id": "blog_1796298378718_f2c0",
+      "createdAt": "2026-12-03T11:46:18.718Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/mytasks:privacy_dm",
+      "status": "ok",
+      "latencyMs": 2,
+      "id": "blog_1796298378702_5301",
+      "createdAt": "2026-12-03T11:46:18.702Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/nonexistent_cmd_xyz",
+      "status": "rejected",
+      "errorMessage": "Unknown command",
+      "latencyMs": 1,
+      "id": "blog_1796298378687_8118",
+      "createdAt": "2026-12-03T11:46:18.687Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/info",
+      "status": "ok",
+      "latencyMs": 2,
+      "id": "blog_1796298378670_84a4",
+      "createdAt": "2026-12-03T11:46:18.670Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_devforge",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "tg_group_devforge",
+      "interactionType": "command",
+      "actionName": "/info",
+      "status": "ok",
+      "latencyMs": 1,
+      "id": "blog_1796298378629_5ded",
+      "createdAt": "2026-12-03T11:46:18.629Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "99999991",
+      "chatId": "99999991",
+      "interactionType": "command",
+      "actionName": "/passport",
+      "status": "rejected",
+      "errorMessage": "Unlinked user",
+      "latencyMs": 1,
+      "id": "blog_1796298378609_8f1d",
+      "createdAt": "2026-12-03T11:46:18.609Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "77182910",
+      "userId": "usr_sarah",
+      "chatId": "-99998888777",
+      "interactionType": "command",
+      "actionName": "/tasks",
+      "status": "rejected",
+      "errorMessage": "Unlinked Telegram group",
+      "latencyMs": 2,
+      "id": "blog_1796298378585_e06e",
+      "createdAt": "2026-12-03T11:46:18.585Z"
     }
   ]
 }

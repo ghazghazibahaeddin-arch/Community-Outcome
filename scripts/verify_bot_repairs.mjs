@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import { spawn } from 'child_process';
 
 const SELF_HOST = process.argv.includes('--self-host');
+const SKIP_BUILD = process.argv.includes('--skip-build');
 const PORT_3000_URL = 'http://127.0.0.1:3000';
 const SELF_HOST_PORT = 3099;
 
@@ -152,17 +153,21 @@ async function runSuite() {
       APP_URL: baseUrl
     };
 
-    console.log(`[INFO] Building isolated test bundle in .next-test (keeps dev .next untouched)...`);
-    await new Promise((resolve, reject) => {
-      const builder = spawn('./node_modules/.bin/next', ['build'], { env: testEnv, stdio: 'pipe' });
-      let buildOut = '';
-      builder.stdout?.on('data', (d) => { buildOut += d.toString(); });
-      builder.stderr?.on('data', (d) => { buildOut += d.toString(); });
-      builder.on('close', (code) => {
-        if (code === 0) resolve(true);
-        else reject(new Error(`Isolated test build failed (exit ${code}):\n${buildOut.slice(-1500)}`));
+    if (!SKIP_BUILD) {
+      console.log(`[INFO] Building isolated test bundle in .next-test (keeps dev .next untouched)...`);
+      await new Promise((resolve, reject) => {
+        const builder = spawn('./node_modules/.bin/next', ['build'], { env: testEnv, stdio: 'pipe' });
+        let buildOut = '';
+        builder.stdout?.on('data', (d) => { buildOut += d.toString(); });
+        builder.stderr?.on('data', (d) => { buildOut += d.toString(); });
+        builder.on('close', (code) => {
+          if (code === 0) resolve(true);
+          else reject(new Error(`Isolated test build failed (exit ${code}):\n${buildOut.slice(-1500)}`));
+        });
       });
-    });
+    } else {
+      console.log(`[INFO] Reusing existing .next-test build (--skip-build)...`);
+    }
 
     console.log(`[INFO] Starting isolated production test server on ${baseUrl} with ephemeral Ed25519 + TG webhook secret...`);
     let childLogs = '';
@@ -811,6 +816,161 @@ async function runSuite() {
       'Telegram: my_chat_member administrator restores botMembership=true & botIsAdmin=true'
     );
 
+    // 2j. /hub full menu + entryTicket + bilingual Arabic + /mycontributions + /status + offer_quick/offer_acc
+    const hubGroupRes = await jsonPost(
+      baseUrl,
+      '/api/telegram/webhook',
+      {
+        update_id: updateSeq++,
+        message: {
+          message_id: 126,
+          chat: { id: 'tg_group_devforge', type: 'supergroup', title: 'DevForge Builders Telegram' },
+          from: { id: newMemberTgId },
+          text: '/hub'
+        }
+      },
+      '',
+      tgHeaders
+    );
+    const hubMarkupStr = JSON.stringify(hubGroupRes.data?.reply_markup || {});
+    check(
+      hubMarkupStr.includes('/api/auth/telegram/entry?ticket=') &&
+        hubMarkupStr.includes('menu_mycontributions') &&
+        hubMarkupStr.includes('menu_offer_help') &&
+        hubMarkupStr.includes('menu_events') &&
+        hubMarkupStr.includes('menu_new_request'),
+      'Telegram: /hub in linked group includes single-use entryTicket + Offer Help + My Contributions + full menu'
+    );
+
+    const hubArabicRes = await jsonPost(
+      baseUrl,
+      '/api/telegram/webhook',
+      {
+        update_id: updateSeq++,
+        message: {
+          message_id: 127,
+          chat: { id: 'tg_group_devforge', type: 'supergroup', title: 'DevForge Builders Telegram' },
+          from: { id: newMemberTgId, language_code: 'ar' },
+          text: '/hub'
+        }
+      },
+      '',
+      tgHeaders
+    );
+    check(
+      String(hubArabicRes.data?.text || '').includes('مركز المجتمع') &&
+        JSON.stringify(hubArabicRes.data?.reply_markup || {}).includes('مساهماتي'),
+      'Telegram: Bilingual Arabic detection renders localized Arabic /hub menu'
+    );
+
+    const groupMyContribsRes = await jsonPost(
+      baseUrl,
+      '/api/telegram/webhook',
+      {
+        update_id: updateSeq++,
+        message: {
+          message_id: 128,
+          chat: { id: 'tg_group_devforge', type: 'supergroup', title: 'DevForge Builders Telegram' },
+          from: { id: newMemberTgId },
+          text: '/mycontributions'
+        }
+      },
+      '',
+      tgHeaders
+    );
+    check(
+      String(groupMyContribsRes.data?.text || '').includes('Privacy Protected') &&
+        JSON.stringify(groupMyContribsRes.data?.reply_markup || {}).includes('?start=mycontributions'),
+      'Telegram: /mycontributions in group enforces DM privacy + instructs Start private bot DM when unsent'
+    );
+
+    const privMyContribsRes = await jsonPost(
+      baseUrl,
+      '/api/telegram/webhook',
+      {
+        update_id: updateSeq++,
+        message: {
+          message_id: 129,
+          chat: { id: newMemberTgId, type: 'private' },
+          from: { id: newMemberTgId },
+          text: '/start mycontributions'
+        }
+      },
+      '',
+      tgHeaders
+    );
+    check(
+      String(privMyContribsRes.data?.text || '').includes('My Contributions') &&
+        String(privMyContribsRes.data?.text || '').includes('rejected'),
+      'Telegram: /start mycontributions in private DM renders contributor status & review feedback'
+    );
+
+    const statusGroupRes = await jsonPost(
+      baseUrl,
+      '/api/telegram/webhook',
+      {
+        update_id: updateSeq++,
+        message: {
+          message_id: 130,
+          chat: { id: 'tg_group_devforge', type: 'supergroup', title: 'DevForge Builders Telegram' },
+          from: { id: 77182910 },
+          text: '/status'
+        }
+      },
+      '',
+      tgHeaders
+    );
+    check(
+      String(statusGroupRes.data?.text || '').includes('DevForge Builders') &&
+        String(statusGroupRes.data?.text || '').includes('Bot Permissions') &&
+        String(statusGroupRes.data?.text || '').includes('Chat ID'),
+      'Telegram: /status reports community link, Chat ID, Bot Permissions & Webhook health'
+    );
+
+    if (createdReq) {
+      const offerQuickRes = await jsonPost(
+        baseUrl,
+        '/api/telegram/webhook',
+        {
+          update_id: updateSeq++,
+          callback_query: {
+            id: `cb_${updateSeq}`,
+            from: { id: newMemberTgId },
+            data: `offer_quick:${createdReq.id}`,
+            message: { message_id: 131, chat: { id: 'tg_group_devforge', type: 'supergroup' } }
+          }
+        },
+        '',
+        tgHeaders
+      );
+      const offerAccMatch = JSON.stringify(offerQuickRes.data?.reply_markup || {}).match(/offer_acc:([A-Za-z0-9_-]+)/);
+      check(
+        String(offerQuickRes.data?.text || '').includes('Helper Offer Submitted') && Boolean(offerAccMatch),
+        'Telegram: offer_quick submits offer and exposes Owner Accept/Decline callbacks'
+      );
+      if (offerAccMatch) {
+        const offerAccRes = await jsonPost(
+          baseUrl,
+          '/api/telegram/webhook',
+          {
+            update_id: updateSeq++,
+            callback_query: {
+              id: `cb_${updateSeq}`,
+              from: { id: 77182910 },
+              data: `offer_acc:${offerAccMatch[1]}`,
+              message: { message_id: 132, chat: { id: 'tg_group_devforge', type: 'supergroup' } }
+            }
+          },
+          '',
+          tgHeaders
+        );
+        check(
+          String(offerAccRes.data?.text || '').includes('Offer accepted'),
+          'Telegram: Owner offer_acc accepts offer & generates QuestLoop deliverable'
+        );
+      }
+    }
+
     // -----------------------------------------------------------------------
     // 3. DISCORD BOT HTTP INTERACTIONS (ED25519 SIGNED)
     // -----------------------------------------------------------------------
@@ -1051,6 +1211,144 @@ async function runSuite() {
         );
       }
 
+      // /hub returns full 9-button hub & btn_* / menu_* components work end-to-end
+      const dcHubRes = await sendSignedDiscordInteraction(
+        baseUrl,
+        {
+          id: `dc_int_${Date.now()}_hub`,
+          type: 2,
+          guild_id: 'discord_guild_devforge',
+          member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+          data: { name: 'hub' }
+        },
+        dcPrivateKey
+      );
+      const dcHubStr = JSON.stringify(dcHubRes.data || {});
+      check(
+        dcHubRes.res.status === 200 &&
+          dcHubStr.includes('menu_open_help_modal') &&
+          dcHubStr.includes('menu_requests') &&
+          dcHubStr.includes('menu_offer_help') &&
+          dcHubStr.includes('menu_tasks') &&
+          dcHubStr.includes('menu_mytasks') &&
+          dcHubStr.includes('menu_passport') &&
+          dcHubStr.includes('menu_open_contrib_modal') &&
+          dcHubStr.includes('menu_events'),
+        'Discord: /hub renders full 2-row 9-button interactive hub'
+      );
+
+      const dcOfferPicker = await sendSignedDiscordInteraction(
+        baseUrl,
+        {
+          id: `dc_int_${Date.now()}_offerpick`,
+          type: 3,
+          guild_id: 'discord_guild_devforge',
+          member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+          data: { component_type: 2, custom_id: 'menu_offer_help' }
+        },
+        dcPrivateKey
+      );
+      check(
+        dcOfferPicker.res.status === 200 && dcOfferPicker.data?.data?.flags === 64,
+        'Discord Button: menu_offer_help opens private request picker'
+      );
+
+      const dcBtnReq = await sendSignedDiscordInteraction(
+        baseUrl,
+        {
+          id: `dc_int_${Date.now()}_btnreq`,
+          type: 3,
+          guild_id: 'discord_guild_devforge',
+          member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+          data: { component_type: 2, custom_id: 'btn_requests' }
+        },
+        dcPrivateKey
+      );
+      check(
+        dcBtnReq.res.status === 200 && JSON.stringify(dcBtnReq.data).includes('NeedSignal Requests'),
+        'Discord Button: btn_requests alias renders NeedSignal requests'
+      );
+
+      const dcBtnPass = await sendSignedDiscordInteraction(
+        baseUrl,
+        {
+          id: `dc_int_${Date.now()}_btnpass`,
+          type: 3,
+          guild_id: 'discord_guild_devforge',
+          member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+          data: { component_type: 2, custom_id: 'menu_passport' }
+        },
+        dcPrivateKey
+      );
+      check(
+        dcBtnPass.res.status === 200 &&
+          dcBtnPass.data?.data?.flags === 64 &&
+          JSON.stringify(dcBtnPass.data).includes('Member Passport'),
+        'Discord Button: menu_passport responds ephemerally with Member Passport card'
+      );
+
+      const dcMyStatus = await sendSignedDiscordInteraction(
+        baseUrl,
+        {
+          id: `dc_int_${Date.now()}_mystatus`,
+          type: 3,
+          guild_id: 'discord_guild_devforge',
+          member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+          data: { component_type: 2, custom_id: 'menu_mycontributions' }
+        },
+        dcPrivateKey
+      );
+      check(
+        dcMyStatus.res.status === 200 &&
+          dcMyStatus.data?.data?.flags === 64 &&
+          JSON.stringify(dcMyStatus.data).includes('My Activity & Status'),
+        'Discord Button: menu_mycontributions tracks requests, offers & contributions privately'
+      );
+
+      // Polls & Decisions voting inside Discord
+      const dcPollsRes = await sendSignedDiscordInteraction(
+        baseUrl,
+        {
+          id: `dc_int_${Date.now()}_polls`,
+          type: 3,
+          guild_id: 'discord_guild_devforge',
+          member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+          data: { component_type: 2, custom_id: 'menu_polls' }
+        },
+        dcPrivateKey
+      );
+      const pollVoteMatch = JSON.stringify(dcPollsRes.data || {}).match(/vote_poll:([A-Za-z0-9_-]+:[A-Za-z0-9_-]+)/);
+      check(dcPollsRes.res.status === 200, 'Discord Button: menu_polls responds cleanly');
+      if (pollVoteMatch) {
+        const dcVoteRes = await sendSignedDiscordInteraction(
+          baseUrl,
+          {
+            id: `dc_int_${Date.now()}_vote`,
+            type: 3,
+            guild_id: 'discord_guild_devforge',
+            member: { user: { id: 'discord_8941029381', username: 'sarah_arch' } },
+            data: { component_type: 2, custom_id: `vote_poll:${pollVoteMatch[1]}` }
+          },
+          dcPrivateKey
+        );
+        check(
+          dcVoteRes.res.status === 200 && JSON.stringify(dcVoteRes.data).includes('Vote Recorded'),
+          'Discord Button: vote_poll casts & persists poll vote'
+        );
+      }
+
+      // Publish-menu API test
+      const pubMenuRes = await jsonPost(
+        baseUrl,
+        '/api/discord/publish-menu',
+        { communityId: 'comm_devforge' },
+        sarahCookie
+      );
+      check(
+        pubMenuRes.res.status === 200 && pubMenuRes.data?.success === true,
+        'Owner API: POST /api/discord/publish-menu publishes unified 9-button Hub embed'
+      );
+
       // Unknown command ephemeral error
       const dcUnknown = await sendSignedDiscordInteraction(
         baseUrl,
@@ -1084,6 +1382,12 @@ async function runSuite() {
           platform: 'discord',
           channelId: 'ch_devforge_ops',
           channelName: 'devforge-ops',
+          requestsChannelId: 'ch_devforge_requests',
+          requestsChannelName: 'help-requests',
+          tasksChannelId: 'ch_devforge_tasks',
+          tasksChannelName: 'questloop-tasks',
+          announcementsChannelId: 'ch_devforge_ann',
+          announcementsChannelName: 'announcements',
           serviceSettings: {
             autoBroadcastRequests: true,
             autoBroadcastTasks: true,
@@ -1097,8 +1401,11 @@ async function runSuite() {
     check(
       saveCfgRes.res.status === 200 &&
         saveCfgRes.data?.result?.community?.discordConfig?.channelName === 'devforge-ops' &&
+        saveCfgRes.data?.result?.community?.discordConfig?.requestsChannelId === 'ch_devforge_requests' &&
+        saveCfgRes.data?.result?.community?.discordConfig?.tasksChannelId === 'ch_devforge_tasks' &&
+        saveCfgRes.data?.result?.community?.discordConfig?.announcementsChannelId === 'ch_devforge_ann' &&
         saveCfgRes.data?.result?.readiness?.mappingValid === true,
-      'Owner API: update_bot_settings persists channel mapping & service toggles'
+      'Owner API: update_bot_settings persists per-workflow Discord channel mapping & service toggles'
     );
 
     const diagRes = await jsonPost(

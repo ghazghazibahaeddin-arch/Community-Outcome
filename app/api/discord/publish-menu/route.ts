@@ -1,9 +1,10 @@
 // Community OS — Publish In-Guild Interactive Menu Embed with Buttons
 import { NextRequest, NextResponse } from 'next/server';
-import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase, persistDatabaseNow } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
+import { buildDiscordHubMessage } from '@/lib/services/botDomainService';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
-import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
+import { getRuntimeEnv } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
@@ -20,7 +21,7 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
@@ -38,87 +39,17 @@ export async function POST(req: NextRequest, _context?: any) {
 
     const targetChannelId = channelId?.trim() || community.discordConfig.channelId || 'ch_actions_main';
     const appUrl = getVerifiedAppUrl(env);
-    const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
     const token = env.DISCORD_BOT_TOKEN;
-
-    const payload = {
-      embeds: [
-        {
-          title: `🌟 Community OS Hub — ${community.name}`,
-          description:
-            `Welcome to **${community.name}**!\n\n` +
-            `This server is connected directly to Community OS. Use the interactive buttons below to explore open needs, pick up QuestLoop tasks, and submit verified deliverables.`,
-          color: 0x6366f1, // indigo
-          fields: [
-            {
-              name: '🚀 Web Action Hub',
-              value: `[Open Interactive Workspace](${hubLink})`,
-              inline: true
-            },
-            {
-              name: '🛡️ Trust & Verification',
-              value: 'Cryptographically Anchored',
-              inline: true
-            },
-            {
-              name: '💬 Slash Commands',
-              value: 'Type `/help` or `/requests` anywhere',
-              inline: false
-            }
-          ],
-          footer: {
-            text: 'Community OS · Autonomous Outcomes & Peer Review'
-          },
-          timestamp: new Date().toISOString()
-        }
-      ],
-      components: [
-        {
-          type: 1, // ActionRow
-          components: [
-            hubLink.startsWith('https://')
-              ? {
-                  type: 2, // Button
-                  style: 5, // Link
-                  label: '🚀 Open Web Hub',
-                  url: hubLink
-                }
-              : {
-                  type: 2,
-                  style: 2,
-                  label: '🚀 Hub Info',
-                  custom_id: 'btn_hub'
-                },
-            {
-              type: 2,
-              style: 1, // Primary (blurple)
-              label: '🆘 NeedSignal Requests',
-              custom_id: 'btn_requests'
-            },
-            {
-              type: 2,
-              style: 2, // Secondary (gray)
-              label: '📋 QuestLoop Tasks',
-              custom_id: 'btn_tasks'
-            },
-            {
-              type: 2,
-              style: 2,
-              label: '🎖️ My Passport',
-              custom_id: 'btn_passport'
-            }
-          ]
-        }
-      ]
-    };
+    const payload = buildDiscordHubMessage(community, null, appUrl);
 
     let messageId = `msg_dc_${Date.now()}`;
     let deliveryStatus = 'simulated';
+    const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
 
-    // If bot token is configured and channelId is a real Discord snowflake (17-20 digits), call Discord API
-    if (token && /^\d{17,20}$/.test(targetChannelId)) {
+    // If bot token is configured and channelId is a real Discord snowflake (17-22 digits), call Discord API
+    if (token && /^\d{17,22}$/.test(targetChannelId)) {
       try {
-        const discordRes = await fetch(`https://discord.com/api/v10/channels/${targetChannelId}/messages`, {
+        const discordRes = await fetch(`${dcBase}/channels/${targetChannelId}/messages`, {
           method: 'POST',
           headers: {
             Authorization: `Bot ${token.trim()}`,

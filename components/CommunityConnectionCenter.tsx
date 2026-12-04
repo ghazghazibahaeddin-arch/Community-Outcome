@@ -69,11 +69,18 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const [isPublishingDiscordMenu, setIsPublishingDiscordMenu] = useState(false);
   const [isLoadingChannels, setIsLoadingChannels] = useState(false);
   const [discordChannels, setDiscordChannels] = useState<{ id: string; name: string; type: number }[]>([]);
+  const [manageableGuilds, setManageableGuilds] = useState<Array<{ id: string; name: string; isOwner: boolean }>>([]);
   const [discordInstallUrl, setDiscordInstallUrl] = useState<string | null>(null);
   const [discordGuildInput, setDiscordGuildInput] = useState(community.discordConfig?.serverId || '');
   const [discordGuildNameInput, setDiscordGuildNameInput] = useState(community.discordConfig?.serverName || '');
   const [discordChannelInput, setDiscordChannelInput] = useState(community.discordConfig?.channelId || '');
   const [discordChannelNameInput, setDiscordChannelNameInput] = useState(community.discordConfig?.channelName || '');
+  const [requestsChannelInput, setRequestsChannelInput] = useState(community.discordConfig?.requestsChannelId || '');
+  const [requestsChannelNameInput, setRequestsChannelNameInput] = useState(community.discordConfig?.requestsChannelName || '');
+  const [tasksChannelInput, setTasksChannelInput] = useState(community.discordConfig?.tasksChannelId || '');
+  const [tasksChannelNameInput, setTasksChannelNameInput] = useState(community.discordConfig?.tasksChannelName || '');
+  const [announcementsChannelInput, setAnnouncementsChannelInput] = useState(community.discordConfig?.announcementsChannelId || '');
+  const [announcementsChannelNameInput, setAnnouncementsChannelNameInput] = useState(community.discordConfig?.announcementsChannelName || '');
   const [discordStatusMsg, setDiscordStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [discordLiveCheck, setDiscordLiveCheck] = useState<IntegrationCheckResult | null>(null);
   const [discordServiceSettings, setDiscordServiceSettings] = useState<BotServiceSettings>({
@@ -90,6 +97,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const [telegramWebhookUrl, setTelegramWebhookUrl] = useState<string | null>(null);
   const [telegramWebhookError, setTelegramWebhookError] = useState<string | null>(null);
   const [telegramPendingUpdates, setTelegramPendingUpdates] = useState<number | null>(null);
+  const [telegramMissingAllowedUpdates, setTelegramMissingAllowedUpdates] = useState<string[]>([]);
   const [telegramChallenge, setTelegramChallenge] = useState<{
     code: string;
     command: string;
@@ -158,6 +166,12 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       setDiscordGuildNameInput(community.discordConfig?.serverName || '');
       setDiscordChannelInput(community.discordConfig?.channelId || '');
       setDiscordChannelNameInput(community.discordConfig?.channelName || '');
+      setRequestsChannelInput(community.discordConfig?.requestsChannelId || '');
+      setRequestsChannelNameInput(community.discordConfig?.requestsChannelName || '');
+      setTasksChannelInput(community.discordConfig?.tasksChannelId || '');
+      setTasksChannelNameInput(community.discordConfig?.tasksChannelName || '');
+      setAnnouncementsChannelInput(community.discordConfig?.announcementsChannelId || '');
+      setAnnouncementsChannelNameInput(community.discordConfig?.announcementsChannelName || '');
       setDiscordServiceSettings({ ...DEFAULT_SERVICE_SETTINGS, ...(community.discordConfig?.serviceSettings || {}) });
       setTelegramServiceSettings({ ...DEFAULT_SERVICE_SETTINGS, ...(community.telegramConfig?.serviceSettings || {}) });
       setDiscordReadiness(community.discordConfig?.readiness || null);
@@ -174,24 +188,40 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
     community.discordConfig?.serverName,
     community.discordConfig?.channelId,
     community.discordConfig?.channelName,
+    community.discordConfig?.requestsChannelId,
+    community.discordConfig?.requestsChannelName,
+    community.discordConfig?.tasksChannelId,
+    community.discordConfig?.tasksChannelName,
+    community.discordConfig?.announcementsChannelId,
+    community.discordConfig?.announcementsChannelName,
     community.discordConfig?.serviceSettings,
     community.discordConfig?.readiness,
     community.telegramConfig?.serviceSettings,
     community.telegramConfig?.readiness
   ]);
 
-  // Load Discord install URL, channels, Telegram webhook info & diagnostics on mount
+  // Load Discord install URL, manageable servers, channels, Telegram webhook info & diagnostics on mount
   useEffect(() => {
     let active = true;
     const fetchInitialInfo = async () => {
       try {
-        const res = await fetch(`/api/discord/connect?communityId=${community.id}`);
+        const initialGuild = (community.discordConfig?.serverId || '').trim();
+        const res = await fetch(`/api/discord/connect?communityId=${community.id}${initialGuild ? `&guildId=${encodeURIComponent(initialGuild)}` : ''}`);
         const data = await res.json();
         if (active && data.success && data.installUrl) {
           setDiscordInstallUrl(data.installUrl);
         }
       } catch (err) {
         console.warn('[CommunityConnectionCenter] failed loading discord connect url:', err);
+      }
+      try {
+        const discRes = await fetch('/api/member/discovery', { credentials: 'include' });
+        const discData = await discRes.json();
+        if (active && discData?.success && Array.isArray(discData.discovery?.manageableDiscordGuilds)) {
+          setManageableGuilds(discData.discovery.manageableDiscordGuilds);
+        }
+      } catch {
+        // ignore if discovery unavailable
       }
       if (community.discordConfig?.serverId) {
         try {
@@ -213,6 +243,15 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
           if (typeof tgData.webhookInfo.pending_update_count === 'number') {
             setTelegramPendingUpdates(tgData.webhookInfo.pending_update_count);
           }
+          const allowed = Array.isArray(tgData.webhookInfo.allowed_updates)
+            ? tgData.webhookInfo.allowed_updates.map(String)
+            : [];
+          const missing = !tgData.webhookInfo.url
+            ? []
+            : Array.isArray(tgData.webhookInfo.allowed_updates)
+            ? ['my_chat_member', 'chat_member'].filter((u) => !allowed.includes(u))
+            : ['chat_member'];
+          setTelegramMissingAllowedUpdates(missing);
         }
       } catch (err) {
         console.warn('[CommunityConnectionCenter] failed loading telegram webhook info:', err);
@@ -358,7 +397,13 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
           serverId: discordGuildInput.trim(),
           serverName: discordGuildNameInput.trim() || undefined,
           channelId: discordChannelInput.trim() || undefined,
-          channelName: discordChannelNameInput.trim() || undefined
+          channelName: discordChannelNameInput.trim() || undefined,
+          requestsChannelId: requestsChannelInput.trim() || undefined,
+          requestsChannelName: requestsChannelNameInput.trim() || undefined,
+          tasksChannelId: tasksChannelInput.trim() || undefined,
+          tasksChannelName: tasksChannelNameInput.trim() || undefined,
+          announcementsChannelId: announcementsChannelInput.trim() || undefined,
+          announcementsChannelName: announcementsChannelNameInput.trim() || undefined
         })
       });
       const data = await res.json();
@@ -442,6 +487,20 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       setTelegramWebhookUrl(whUrl);
       setTelegramWebhookError(whError);
       if (whPending !== null) setTelegramPendingUpdates(whPending);
+      if (Array.isArray(data?.result?.missingAllowedUpdates)) {
+        setTelegramMissingAllowedUpdates(data.result.missingAllowedUpdates);
+      } else if (whData?.webhookInfo) {
+        const allowed = Array.isArray(whData.webhookInfo.allowed_updates)
+          ? whData.webhookInfo.allowed_updates.map(String)
+          : [];
+        setTelegramMissingAllowedUpdates(
+          !whUrl
+            ? []
+            : Array.isArray(whData.webhookInfo.allowed_updates)
+            ? ['my_chat_member', 'chat_member'].filter((u) => !allowed.includes(u))
+            : ['chat_member']
+        );
+      }
 
       if (data.success && data.result) {
         setTelegramLiveCheck(data.result);
@@ -488,6 +547,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       }
       setTelegramWebhookUrl(data.webhookUrl || null);
       setTelegramWebhookError(data.webhookInfo?.last_error_message || null);
+      setTelegramMissingAllowedUpdates([]);
       if (typeof data.webhookInfo?.pending_update_count === 'number') {
         setTelegramPendingUpdates(data.webhookInfo.pending_update_count);
       }
@@ -557,7 +617,13 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             ...(platform === 'discord'
               ? {
                   channelId: discordChannelInput.trim(),
-                  channelName: discordChannelNameInput.trim()
+                  channelName: discordChannelNameInput.trim(),
+                  requestsChannelId: requestsChannelInput.trim(),
+                  requestsChannelName: requestsChannelNameInput.trim(),
+                  tasksChannelId: tasksChannelInput.trim(),
+                  tasksChannelName: tasksChannelNameInput.trim(),
+                  announcementsChannelId: announcementsChannelInput.trim(),
+                  announcementsChannelName: announcementsChannelNameInput.trim()
                 }
               : {}),
             serviceSettings: platform === 'discord' ? discordServiceSettings : telegramServiceSettings
@@ -1282,20 +1348,71 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
             {/* Server Verification & Channel Selector Form */}
             <form onSubmit={handleConnectDiscordGuild} className="border-t border-slate-800 pt-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                  {isRtl ? 'ربط معرف خادم Discord وقناة الإعلانات/التفاعل' : 'Link Server ID & Designated Target Channel'}
+                  {isRtl ? 'اختيار خادم Discord وتخصيص قنوات الطلبات والمهام والإعلانات' : 'Select Discord Server & Designate Workflow Channels'}
                 </h4>
-                <button
-                  type="button"
-                  onClick={handleFetchDiscordChannels}
-                  disabled={isLoadingChannels || (!discordGuildInput.trim() && !community.discordConfig?.serverId)}
-                  className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${isLoadingChannels ? 'animate-spin' : ''}`} />
-                  <span>{isRtl ? 'جلب قنوات الخادم' : 'Load Text Channels'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`/api/discord/connect?mode=user&redirect=true&intent=owner&returnTo=${encodeURIComponent(`/?tab=owner&section=connect`)}`}
+                    className="flex items-center gap-1.5 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/15 px-2.5 py-1 text-[11px] font-semibold text-[#b4beff] hover:bg-[#5865F2]/25"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>{isRtl ? 'ربط Discord لجلب خوادمك' : 'Connect Discord to List Your Servers'}</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleFetchDiscordChannels}
+                    disabled={isLoadingChannels || (!discordGuildInput.trim() && !community.discordConfig?.serverId)}
+                    className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${isLoadingChannels ? 'animate-spin' : ''}`} />
+                    <span>{isRtl ? 'جلب قنوات الخادم' : 'Load Text Channels'}</span>
+                  </button>
+                </div>
               </div>
+
+              {manageableGuilds.length > 0 && (
+                <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-bold text-indigo-300 uppercase">
+                      {isRtl ? `خوادم Discord التي تملك صلاحية إدارتها (${manageableGuilds.length})` : `Your Manageable Discord Servers (${manageableGuilds.length})`}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {isRtl ? 'اختر خادماً لتثبيت البوت وربطه تلقائياً' : 'Pick a server to pre-fill Guild ID & Bot Install link'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {manageableGuilds.map((g) => {
+                      const selected = discordGuildInput.trim() === g.id;
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={async () => {
+                            setDiscordGuildInput(g.id);
+                            setDiscordGuildNameInput(g.name);
+                            try {
+                              const r = await fetch(`/api/discord/connect?communityId=${community.id}&guildId=${encodeURIComponent(g.id)}`);
+                              const d = await r.json();
+                              if (d?.success && d.installUrl) setDiscordInstallUrl(d.installUrl);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            selected
+                              ? 'border-[#5865F2] bg-[#5865F2]/25 text-white'
+                              : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          {g.name} {g.isOwner ? '★' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -1327,7 +1444,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
                 <div>
                   <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                    Target Actions Channel
+                    Default Hub / Fallback Channel
                   </label>
                   {discordChannels.length > 0 ? (
                     <select
@@ -1339,7 +1456,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                       }}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
                     >
-                      <option value="">-- Select Text Channel --</option>
+                      <option value="">-- Select Default Channel --</option>
                       {discordChannels.map((ch) => (
                         <option key={ch.id} value={ch.id}>
                           #{ch.name} ({ch.id})
@@ -1358,9 +1475,108 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                 </div>
               </div>
 
+              {/* Dedicated Channels for Requests, Tasks & Announcements */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                    {isRtl ? 'قناة الطلبات (Requests Channel)' : 'Help Requests Channel (Optional)'}
+                  </label>
+                  {discordChannels.length > 0 ? (
+                    <select
+                      value={requestsChannelInput}
+                      onChange={(e) => {
+                        const selected = discordChannels.find((c) => c.id === e.target.value);
+                        setRequestsChannelInput(e.target.value);
+                        setRequestsChannelNameInput(selected?.name || '');
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Same as Default Channel</option>
+                      {discordChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={requestsChannelInput}
+                      onChange={(e) => setRequestsChannelInput(e.target.value)}
+                      placeholder="Defaults to Default Channel"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                    {isRtl ? 'قناة المهام والمساهمات (Tasks Channel)' : 'Tasks & Contributions Channel (Optional)'}
+                  </label>
+                  {discordChannels.length > 0 ? (
+                    <select
+                      value={tasksChannelInput}
+                      onChange={(e) => {
+                        const selected = discordChannels.find((c) => c.id === e.target.value);
+                        setTasksChannelInput(e.target.value);
+                        setTasksChannelNameInput(selected?.name || '');
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Same as Default Channel</option>
+                      {discordChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={tasksChannelInput}
+                      onChange={(e) => setTasksChannelInput(e.target.value)}
+                      placeholder="Defaults to Default Channel"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                    {isRtl ? 'قناة الإعلانات والفعاليات (Announcements)' : 'Announcements & Events Channel (Optional)'}
+                  </label>
+                  {discordChannels.length > 0 ? (
+                    <select
+                      value={announcementsChannelInput}
+                      onChange={(e) => {
+                        const selected = discordChannels.find((c) => c.id === e.target.value);
+                        setAnnouncementsChannelInput(e.target.value);
+                        setAnnouncementsChannelNameInput(selected?.name || '');
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Same as Default Channel</option>
+                      {discordChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={announcementsChannelInput}
+                      onChange={(e) => setAnnouncementsChannelInput(e.target.value)}
+                      placeholder="Defaults to Default Channel"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                    />
+                  )}
+                </div>
+              </div>
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-slate-500">
-                  Tip: Enable Developer Mode in Discord Settings to copy Server ID, then click Load Text Channels to pick #general or #community-os.
+                  Tip: Connect Discord to auto-list servers you manage, or paste Guild ID, then click Load Text Channels to route Requests, Tasks & Announcements.
                 </span>
                 <button
                   type="submit"
@@ -1495,7 +1711,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
           {renderReadinessChecklist('telegram', telegramReadiness)}
 
-          {(!telegramWebhookUrl || telegramWebhookError) && (
+          {(!telegramWebhookUrl || telegramWebhookError || telegramMissingAllowedUpdates.length > 0) && (
             <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-950/30 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
@@ -1503,14 +1719,20 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                   <div className="font-bold">
                     {telegramWebhookError
                       ? isRtl ? 'تم اكتشاف خطأ في Webhook تيلغرام' : 'Telegram Webhook Error Detected'
-                      : isRtl ? 'الـ Webhook غير مسجّل على تيلغرام حالياً' : 'Telegram Webhook Not Registered'}
+                      : !telegramWebhookUrl
+                      ? isRtl ? 'الـ Webhook غير مسجّل على تيلغرام حالياً' : 'Telegram Webhook Not Registered'
+                      : isRtl ? 'تحديثات العضوية غير مفعّلة في Webhook تيلغرام' : 'Telegram Webhook Missing Membership Events'}
                   </div>
                   <div className="text-amber-200/80 mt-0.5">
                     {telegramWebhookError
                       ? telegramWebhookError
+                      : !telegramWebhookUrl
+                      ? isRtl
+                        ? 'لن يرد البوت تلقائياً على الأوامر في تيلغرام حتى تضغط "تفعيل Webhook الآن" لربطه بـ Cloudflare.'
+                        : 'The bot will not auto-reply in Telegram until you click "Sync Telegram Webhook" to bind Telegram to your Cloudflare API.'
                       : isRtl
-                      ? 'لن يرد البوت تلقائياً على الأوامر في تيلغرام حتى تضغط "تفعيل Webhook الآن" لربطه بـ Cloudflare.'
-                      : 'The bot will not auto-reply in Telegram until you click "Sync Telegram Webhook" to bind Telegram to your Cloudflare API.'}
+                      ? `التحديثات (${telegramMissingAllowedUpdates.join(', ')}) غير مدرجة في Webhook. اضغط إعادة المزامنة لتتبع صلاحيات البوت وخروج/دخول الأعضاء تلقائياً.`
+                      : `Missing allowed_updates (${telegramMissingAllowedUpdates.join(', ')}). Re-sync the webhook to track live bot admin changes and member joins/leaves.`}
                   </div>
                 </div>
               </div>
@@ -1521,7 +1743,11 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                 className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Wrench className={`h-3.5 w-3.5 ${isSyncingTelegramWebhook ? 'animate-spin' : ''}`} />
-                <span>{isRtl ? 'تفعيل Webhook الآن' : 'Activate Webhook Now'}</span>
+                <span>
+                  {!telegramWebhookUrl
+                    ? isRtl ? 'تفعيل Webhook الآن' : 'Activate Webhook Now'
+                    : isRtl ? 'مزامنة Webhook + الأوامر' : 'Resync Webhook Events'}
+                </span>
               </button>
             </div>
           )}
@@ -1768,7 +1994,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                 { cmd: '/connect OS-XXXX', desc: 'Member command to bind personal Telegram account' },
                 { cmd: '/requests & /help_request', desc: 'Browse requests or launch 4-step request wizard' },
                 { cmd: '/tasks', desc: 'Inspect tasks, claim, volunteer & submit evidence' },
-                { cmd: '/mytasks', desc: 'Private DM view of your assigned tasks (safe in groups)' },
+                { cmd: '/mytasks & /mycontributions', desc: 'Private DM view of your assigned tasks & contribution statuses' },
                 { cmd: '/passport', desc: 'Private DM view of verified skills & outcomes' },
                 { cmd: '/contribution', desc: 'Guided SourceTrail proof submission & peer review' },
                 { cmd: '/events & /info', desc: 'View community events (RSVP) and rules/stats' },

@@ -7,6 +7,11 @@ import { getRuntimeEnv } from '@/lib/env';
 
 interface DiscordDiscoveryCookiePayload {
   userId?: string;
+  manageableGuilds?: Array<{
+    id: string;
+    name: string;
+    isOwner: boolean;
+  }>;
   unintegratedGuilds?: Array<{
     guildId: string;
     guildName: string;
@@ -87,6 +92,7 @@ export async function GET(req: NextRequest, _context?: any) {
         activeCommunityId,
         verifiedCommunities,
         inactiveMemberships: context.inactiveMemberships,
+        manageableDiscordGuilds: matchesUser ? cookiePayload?.manageableGuilds || [] : [],
         unintegratedDiscordGuilds: matchesUser ? cookiePayload?.unintegratedGuilds || [] : [],
         blockedOrRevokedNotices: matchesUser ? cookiePayload?.blockedOrRevoked || [] : []
       }

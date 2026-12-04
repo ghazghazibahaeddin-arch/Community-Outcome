@@ -79,7 +79,10 @@ import {
   BotConversationState,
   BotInteractionLog,
   BotServiceSettings,
-  BotReadinessChecklist
+  BotReadinessChecklist,
+  BillingWorkspace,
+  MonthlyActiveMemberEntry,
+  MonthlyActiveWarning
 } from '../types';
 
 export interface DatabaseSchema {
@@ -123,6 +126,9 @@ export interface DatabaseSchema {
   identityChallenges?: IdentityChallenge[];
   groupConnectionChallenges?: GroupConnectionChallenge[];
   subscriptions?: CommunitySubscription[];
+  billingWorkspaces?: BillingWorkspace[];
+  monthlyActiveMembersLedger?: MonthlyActiveMemberEntry[];
+  monthlyActiveWarnings?: MonthlyActiveWarning[];
   webhookEvents?: PaymentWebhookEvent[];
   referrals?: ReferralRecord[];
   pendingCheckouts?: PendingCheckout[];
@@ -1514,6 +1520,9 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     identityChallenges: [],
     groupConnectionChallenges: [],
     subscriptions: [],
+    billingWorkspaces: [],
+    monthlyActiveMembersLedger: [],
+    monthlyActiveWarnings: [],
     webhookEvents: [],
     referrals: [],
     pendingCheckouts: [],
@@ -1528,9 +1537,24 @@ export function getEmptyProductionSchema(): DatabaseSchema {
   };
 }
 
+function isWorkspaceProActive(db: DatabaseSchema, ownerUserId: string): boolean {
+  const ws = (db.billingWorkspaces || []).find((w) => w.ownerUserId === ownerUserId);
+  if (!ws || ws.tier !== 'pro') return false;
+  const activeStatus = ws.status === 'active' || (ws.status === 'canceled' && Boolean(ws.cancelAtPeriodEnd));
+  if (!activeStatus) return false;
+  if (ws.currentPeriodEnd && new Date(ws.currentPeriodEnd) < new Date()) return false;
+  return true;
+}
+
 function isCommunityProActive(db: DatabaseSchema, communityId: string): boolean {
+  const comm = (db.communities || []).find((c) => c.id === communityId);
+  if (comm?.ownerId && (db.billingWorkspaces || []).some((w) => w.ownerUserId === comm.ownerId)) {
+    return isWorkspaceProActive(db, comm.ownerId);
+  }
   const sub = (db.subscriptions || []).find((s) => s.communityId === communityId);
-  if (!sub || sub.tier !== 'pro' || sub.status !== 'active') return false;
+  if (!sub || sub.tier !== 'pro') return false;
+  const activeStatus = sub.status === 'active' || (sub.status === 'canceled' && Boolean(sub.cancelAtPeriodEnd));
+  if (!activeStatus) return false;
   if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) return false;
   return true;
 }
@@ -1732,6 +1756,17 @@ export async function ensureDatabaseHydrated(
         if (remote.tasks?.length) db.tasks = mergeById(db.tasks, remote.tasks, 'id');
         if (remote.contributions?.length) db.contributions = mergeById(db.contributions, remote.contributions, 'id');
         if (remote.subscriptions?.length) db.subscriptions = mergeById(db.subscriptions || [], remote.subscriptions, 'id');
+        if (remote.billingWorkspaces?.length) db.billingWorkspaces = mergeById(db.billingWorkspaces || [], remote.billingWorkspaces, 'id');
+        if (remote.monthlyActiveMembersLedger?.length) {
+          db.monthlyActiveMembersLedger = mergeById(
+            db.monthlyActiveMembersLedger || [],
+            remote.monthlyActiveMembersLedger,
+            'id'
+          );
+        }
+        if (remote.monthlyActiveWarnings?.length) {
+          db.monthlyActiveWarnings = mergeById(db.monthlyActiveWarnings || [], remote.monthlyActiveWarnings, 'id');
+        }
         if (remote.referrals?.length) db.referrals = mergeById(db.referrals || [], remote.referrals, 'id');
         if (remote.identityChallenges?.length) db.identityChallenges = mergeById(db.identityChallenges || [], remote.identityChallenges, 'id');
         if (remote.groupConnectionChallenges?.length) {
@@ -1851,6 +1886,9 @@ export function getDatabase(): DatabaseSchema {
     if (!db.events) db.events = [];
     if (!db.auditLogs) db.auditLogs = [];
     if (!db.pendingCheckouts) db.pendingCheckouts = [];
+    if (!db.billingWorkspaces) db.billingWorkspaces = [];
+    if (!db.monthlyActiveMembersLedger) db.monthlyActiveMembersLedger = [];
+    if (!db.monthlyActiveWarnings) db.monthlyActiveWarnings = [];
     if (!db.scheduledPosts) db.scheduledPosts = [];
     if (!db.communityApiKeys) db.communityApiKeys = [];
     if (!db.outboundWebhooks) db.outboundWebhooks = [];
@@ -2251,6 +2289,43 @@ export const dbOperations = {
     const user = db.users.find(u => u.id === userId);
     if (!user) return null;
     user.passport = { ...user.passport, ...passport };
+    // Merge any unlinked external MAM ledger rows (e.g. tg:<id> / discord:<id>) for the current month
+    // into canonical user:<userId> so linked Telegram + Discord under 1 account never double-count.
+    if (Array.isArray(db.monthlyActiveMembersLedger) && db.monthlyActiveMembersLedger.length > 0) {
+      const extKey = `${platform === 'telegram' ? 'tg' : 'discord'}:${cleanId}`;
+      const canonicalKey = `user:${userId}`;
+      const nowD = new Date();
+      const currentMonthKey = `${nowD.getUTCFullYear()}-${String(nowD.getUTCMonth() + 1).padStart(2, '0')}`;
+      const affectedWorkspaces = new Set(
+        db.monthlyActiveMembersLedger
+          .filter((e) => e.monthKey === currentMonthKey && e.identityKey === extKey)
+          .map((e) => e.workspaceId)
+      );
+      for (const wsId of affectedWorkspaces) {
+        const extEntry = db.monthlyActiveMembersLedger.find(
+          (e) => e.workspaceId === wsId && e.monthKey === currentMonthKey && e.identityKey === extKey
+        );
+        if (!extEntry) continue;
+        const userEntry = db.monthlyActiveMembersLedger.find(
+          (e) =>
+            e.workspaceId === wsId &&
+            e.monthKey === currentMonthKey &&
+            (e.identityKey === canonicalKey || e.userId === userId)
+        );
+        if (userEntry) {
+          userEntry.identityKey = canonicalKey;
+          userEntry.userId = userId;
+          if (extEntry.firstSeenAt < userEntry.firstSeenAt) userEntry.firstSeenAt = extEntry.firstSeenAt;
+          if (extEntry.lastSeenAt > userEntry.lastSeenAt) userEntry.lastSeenAt = extEntry.lastSeenAt;
+          db.monthlyActiveMembersLedger = db.monthlyActiveMembersLedger.filter((e) => e.id !== extEntry.id);
+        } else {
+          extEntry.identityKey = canonicalKey;
+          extEntry.userId = userId;
+          extEntry.lastSeenAt = nowIso;
+        }
+      }
+    }
+
     saveDatabase(db);
     return user;
   },
@@ -3910,6 +3985,12 @@ export const dbOperations = {
     patch: {
       channelId?: string;
       channelName?: string;
+      requestsChannelId?: string;
+      requestsChannelName?: string;
+      tasksChannelId?: string;
+      tasksChannelName?: string;
+      announcementsChannelId?: string;
+      announcementsChannelName?: string;
       serviceSettings?: BotServiceSettings;
       readiness?: Partial<BotReadinessChecklist>;
       lastE2eTestedAt?: string;
@@ -3921,6 +4002,12 @@ export const dbOperations = {
     if (platform === 'discord') {
       if (patch.channelId !== undefined) comm.discordConfig.channelId = patch.channelId || undefined;
       if (patch.channelName !== undefined) comm.discordConfig.channelName = patch.channelName || undefined;
+      if (patch.requestsChannelId !== undefined) comm.discordConfig.requestsChannelId = patch.requestsChannelId || undefined;
+      if (patch.requestsChannelName !== undefined) comm.discordConfig.requestsChannelName = patch.requestsChannelName || undefined;
+      if (patch.tasksChannelId !== undefined) comm.discordConfig.tasksChannelId = patch.tasksChannelId || undefined;
+      if (patch.tasksChannelName !== undefined) comm.discordConfig.tasksChannelName = patch.tasksChannelName || undefined;
+      if (patch.announcementsChannelId !== undefined) comm.discordConfig.announcementsChannelId = patch.announcementsChannelId || undefined;
+      if (patch.announcementsChannelName !== undefined) comm.discordConfig.announcementsChannelName = patch.announcementsChannelName || undefined;
       if (patch.serviceSettings) {
         comm.discordConfig.serviceSettings = {
           ...(comm.discordConfig.serviceSettings || {}),
@@ -4769,10 +4856,13 @@ export const dbOperations = {
     // Real Discord broadcast when enabled and community + token configured
     if (channels.discord) {
       const dcToken = env.DISCORD_BOT_TOKEN?.trim();
-      const dcChannelId = comm?.discordConfig?.channelId?.trim();
+      const dcChannelId = (
+        comm?.discordConfig?.announcementsChannelId || comm?.discordConfig?.channelId || ''
+      ).trim();
+      const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
       if (dcToken && dcChannelId && /^\d{17,20}$/.test(dcChannelId)) {
         try {
-          const dcRes = await fetch(`https://discord.com/api/v10/channels/${dcChannelId}/messages`, {
+          const dcRes = await fetch(`${dcBase}/channels/${dcChannelId}/messages`, {
             method: 'POST',
             headers: {
               Authorization: `Bot ${dcToken}`,
@@ -5588,9 +5678,12 @@ export const dbOperations = {
 
   createPendingCheckout: (input: {
     communityId: string;
+    billingWorkspaceId?: string;
+    ownerUserId?: string;
     userId: string;
     planId: string;
     checkoutUrl: string;
+    whopCheckoutConfigId?: string;
   }): PendingCheckout => {
     const db = getDatabase();
     if (!db.pendingCheckouts) db.pendingCheckouts = [];
@@ -5598,10 +5691,13 @@ export const dbOperations = {
     const checkout: PendingCheckout = {
       id: `chk_${now}_${crypto.randomBytes(3).toString('hex')}`,
       communityId: input.communityId,
+      billingWorkspaceId: input.billingWorkspaceId,
+      ownerUserId: input.ownerUserId,
       userId: input.userId,
       planId: input.planId,
       provider: 'whop',
       checkoutUrl: input.checkoutUrl,
+      whopCheckoutConfigId: input.whopCheckoutConfigId,
       status: 'pending',
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + 24 * 60 * 60 * 1000).toISOString()
@@ -5614,6 +5710,8 @@ export const dbOperations = {
 
   findPendingCheckoutForWebhook: (params: {
     checkoutId?: string;
+    whopCheckoutConfigId?: string;
+    billingWorkspaceId?: string;
     communityId?: string;
     userId?: string;
     planId?: string;
@@ -5621,22 +5719,34 @@ export const dbOperations = {
     const db = getDatabase();
     const nowIso = new Date().toISOString();
     const list = db.pendingCheckouts || [];
+    if (params.whopCheckoutConfigId) {
+      const byCfg = list.find(
+        (c) => c.whopCheckoutConfigId === params.whopCheckoutConfigId && c.status === 'pending' && c.expiresAt > nowIso
+      );
+      if (byCfg) return byCfg;
+    }
     if (params.checkoutId) {
       const byId = list.find(
-        c => c.id === params.checkoutId && c.status === 'pending' && c.expiresAt > nowIso
+        (c) => c.id === params.checkoutId && c.status === 'pending' && c.expiresAt > nowIso
       );
       if (byId) return byId;
     }
+    if (params.billingWorkspaceId) {
+      const byWs = list.find(
+        (c) => c.billingWorkspaceId === params.billingWorkspaceId && c.status === 'pending' && c.expiresAt > nowIso
+      );
+      if (byWs) return byWs;
+    }
     if (params.communityId) {
       const byComm = list.find(
-        c => c.communityId === params.communityId && c.status === 'pending' && c.expiresAt > nowIso
+        (c) => c.communityId === params.communityId && c.status === 'pending' && c.expiresAt > nowIso
       );
       if (byComm) return byComm;
     }
     if (params.userId) {
       const byUser = list.find(
-        c =>
-          c.userId === params.userId &&
+        (c) =>
+          (c.userId === params.userId || c.ownerUserId === params.userId) &&
           c.status === 'pending' &&
           c.expiresAt > nowIso &&
           (!params.planId || c.planId === params.planId)
@@ -5646,17 +5756,313 @@ export const dbOperations = {
     return null;
   },
 
-  completePendingCheckout: (communityId: string, checkoutId?: string) => {
+  completePendingCheckout: (communityId: string, checkoutId?: string, billingWorkspaceId?: string) => {
     const db = getDatabase();
     if (!db.pendingCheckouts) return;
     const nowIso = new Date().toISOString();
-    db.pendingCheckouts.forEach(c => {
-      if ((checkoutId && c.id === checkoutId) || (!checkoutId && c.communityId === communityId && c.status === 'pending')) {
+    db.pendingCheckouts.forEach((c) => {
+      const matches =
+        (checkoutId && c.id === checkoutId) ||
+        (billingWorkspaceId && c.billingWorkspaceId === billingWorkspaceId && c.status === 'pending') ||
+        (!checkoutId && c.communityId === communityId && c.status === 'pending');
+      if (matches) {
         c.status = 'completed';
         c.completedAt = nowIso;
       }
     });
     saveDatabase(db);
+  },
+
+  getOrCreateBillingWorkspace: (ownerUserId: string): BillingWorkspace => {
+    const db = getDatabase();
+    if (!db.billingWorkspaces) db.billingWorkspaces = [];
+    let ws = db.billingWorkspaces.find((w) => w.ownerUserId === ownerUserId);
+    const nowIso = new Date().toISOString();
+    if (ws) {
+      if (ws.tier === 'pro' && ws.currentPeriodEnd && new Date() > new Date(ws.currentPeriodEnd)) {
+        if (ws.status === 'active' || (ws.status === 'canceled' && ws.cancelAtPeriodEnd)) {
+          ws.tier = 'free';
+          ws.status = ws.cancelAtPeriodEnd ? 'canceled' : 'expired';
+          ws.cancelAtPeriodEnd = false;
+          ws.amountUsd = 0;
+          ws.updatedAt = nowIso;
+          saveDatabase(db);
+        }
+      }
+      return ws;
+    }
+
+    // Backfill from owner's existing subscription if any
+    const ownedComms = (db.communities || []).filter((c) => c.ownerId === ownerUserId);
+    const ownedCommIds = new Set(ownedComms.map((c) => c.id));
+    const existingProSub = (db.subscriptions || []).find(
+      (s) =>
+        ownedCommIds.has(s.communityId) &&
+        s.tier === 'pro' &&
+        (s.status === 'active' || s.status === 'past_due' || (s.status === 'canceled' && s.cancelAtPeriodEnd))
+    );
+    const periodEnd = existingProSub?.currentPeriodEnd || new Date(Date.now() + 365 * 86400000).toISOString();
+    ws = {
+      id: `ws_${ownerUserId}`,
+      ownerUserId,
+      tier: existingProSub?.tier || 'free',
+      status: existingProSub?.status || 'active',
+      provider: existingProSub?.provider || 'manual',
+      providerCustomerId: existingProSub?.providerCustomerId,
+      providerSubscriptionId: existingProSub?.providerSubscriptionId,
+      providerPlanId: existingProSub?.providerPlanId,
+      amountUsd: existingProSub?.amountUsd ?? 0,
+      currency: existingProSub?.currency || 'USD',
+      billingInterval: 'month',
+      currentPeriodStart: existingProSub?.currentPeriodStart || nowIso,
+      currentPeriodEnd: periodEnd,
+      cancelAtPeriodEnd: existingProSub?.cancelAtPeriodEnd ?? false,
+      canceledAt: existingProSub?.canceledAt,
+      lastPaymentEventId: existingProSub?.lastPaymentEventId,
+      lastPaymentAt: existingProSub?.lastPaymentAt,
+      communityMode: ownedComms.length > 1 ? 'separate' : 'unified',
+      activeTelegramGroupIds: [],
+      activeDiscordServerIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    db.billingWorkspaces.push(ws);
+    saveDatabase(db);
+    return ws;
+  },
+
+  setWorkspaceCommunityMode: (
+    ownerUserId: string,
+    mode: 'unified' | 'separate'
+  ): { workspace: BillingWorkspace; ownerCommunities: Community[] } => {
+    const db = getDatabase();
+    const ws = dbOperations.getOrCreateBillingWorkspace(ownerUserId);
+    ws.communityMode = mode === 'separate' ? 'separate' : 'unified';
+    ws.updatedAt = new Date().toISOString();
+    db.auditLogs.unshift({
+      id: `aud_mode_${Date.now()}`,
+      communityId: db.communities.find((c) => c.ownerId === ownerUserId)?.id || 'all',
+      actorId: ownerUserId,
+      action: 'workspace_community_mode_updated',
+      details: `Set owner workspace community mode to ${ws.communityMode}`,
+      timestamp: ws.updatedAt
+    });
+    saveDatabase(db);
+    return {
+      workspace: ws,
+      ownerCommunities: (db.communities || []).filter((c) => c.ownerId === ownerUserId)
+    };
+  },
+
+  moveConnectionToCommunity: (
+    actorOwnerId: string,
+    params: {
+      platform: 'telegram' | 'discord';
+      externalId: string;
+      targetCommunityId: string;
+    }
+  ): { success: boolean; error?: string; community?: Community | null } => {
+    const db = getDatabase();
+    const targetComm = (db.communities || []).find((c) => c.id === params.targetCommunityId);
+    if (!targetComm) return { success: false, error: 'Target community not found' };
+    if (targetComm.ownerId !== actorOwnerId) {
+      return { success: false, error: 'Forbidden: Target community belongs to a different owner' };
+    }
+
+    const extId = String(params.externalId || '').trim();
+    if (!extId) return { success: false, error: 'Missing external chat or guild ID' };
+    const nowIso = new Date().toISOString();
+
+    if (params.platform === 'telegram') {
+      const sourceComms = (db.communities || []).filter(
+        (c) =>
+          c.telegramConfig?.groupId === extId ||
+          (c.connectedTelegramGroups || []).some((g) => g.groupId === extId)
+      );
+      if (sourceComms.some((c) => c.ownerId && c.ownerId !== actorOwnerId)) {
+        return { success: false, error: 'Forbidden: Telegram group is owned by a different owner' };
+      }
+      let movedMeta: { groupTitle?: string; channelId?: string; status?: any; permissions?: string[]; botIsAdmin?: boolean; botMembership?: boolean; connectedAt?: string } = {};
+      for (const sc of sourceComms) {
+        if (sc.id === targetComm.id) {
+          return { success: true, community: targetComm };
+        }
+        const entry = (sc.connectedTelegramGroups || []).find((g) => g.groupId === extId);
+        if (entry) {
+          movedMeta = {
+            groupTitle: entry.groupTitle,
+            channelId: entry.channelId,
+            status: entry.status,
+            permissions: entry.permissions,
+            botIsAdmin: entry.botIsAdmin,
+            botMembership: entry.botMembership,
+            connectedAt: entry.connectedAt
+          };
+        } else if (sc.telegramConfig?.groupId === extId) {
+          movedMeta = {
+            groupTitle: sc.telegramConfig.groupTitle,
+            channelId: sc.telegramConfig.channelId,
+            status: sc.telegramConfig.status,
+            permissions: sc.telegramConfig.permissions,
+            botIsAdmin: sc.telegramConfig.botIsAdmin,
+            botMembership: sc.telegramConfig.botMembership,
+            connectedAt: sc.createdAt
+          };
+        }
+        sc.connectedTelegramGroups = (sc.connectedTelegramGroups || []).filter((g) => g.groupId !== extId);
+        if (sc.telegramConfig?.groupId === extId) {
+          const nextPrimary = sc.connectedTelegramGroups[0];
+          sc.telegramConfig = nextPrimary
+            ? {
+                connected: true,
+                groupId: nextPrimary.groupId,
+                groupTitle: nextPrimary.groupTitle,
+                channelId: nextPrimary.channelId,
+                status: nextPrimary.status,
+                lastChecked: nowIso,
+                permissions: nextPrimary.permissions,
+                botIsAdmin: nextPrimary.botIsAdmin,
+                botMembership: nextPrimary.botMembership
+              }
+            : { connected: false, status: 'not_configured' };
+        }
+      }
+
+      if (!targetComm.connectedTelegramGroups) targetComm.connectedTelegramGroups = [];
+      if (!targetComm.connectedTelegramGroups.some((g) => g.groupId === extId)) {
+        targetComm.connectedTelegramGroups.push({
+          groupId: extId,
+          groupTitle: movedMeta.groupTitle || `Telegram Group (${extId})`,
+          channelId: movedMeta.channelId,
+          status: movedMeta.status || 'connected',
+          connectedAt: movedMeta.connectedAt || nowIso,
+          permissions: movedMeta.permissions,
+          botIsAdmin: movedMeta.botIsAdmin,
+          botMembership: movedMeta.botMembership
+        });
+      }
+      if (!targetComm.telegramConfig?.connected || !targetComm.telegramConfig?.groupId) {
+        targetComm.telegramConfig = {
+          connected: true,
+          groupId: extId,
+          groupTitle: movedMeta.groupTitle || `Telegram Group (${extId})`,
+          channelId: movedMeta.channelId,
+          status: movedMeta.status || 'connected',
+          lastChecked: nowIso,
+          permissions: movedMeta.permissions,
+          botIsAdmin: movedMeta.botIsAdmin,
+          botMembership: movedMeta.botMembership
+        };
+      }
+    } else {
+      const sourceComms = (db.communities || []).filter(
+        (c) =>
+          c.discordConfig?.serverId === extId ||
+          (c.connectedDiscordServers || []).some((s) => s.serverId === extId)
+      );
+      if (sourceComms.some((c) => c.ownerId && c.ownerId !== actorOwnerId)) {
+        return { success: false, error: 'Forbidden: Discord server is owned by a different owner' };
+      }
+      let movedMeta: { serverName?: string; channelId?: string; status?: any; permissions?: string[]; missingPermissions?: string[]; botPresence?: boolean; connectedAt?: string } = {};
+      for (const sc of sourceComms) {
+        if (sc.id === targetComm.id) {
+          return { success: true, community: targetComm };
+        }
+        const entry = (sc.connectedDiscordServers || []).find((s) => s.serverId === extId);
+        if (entry) {
+          movedMeta = {
+            serverName: entry.serverName,
+            channelId: entry.channelId,
+            status: entry.status,
+            permissions: entry.permissions,
+            missingPermissions: entry.missingPermissions,
+            botPresence: entry.botPresence,
+            connectedAt: entry.connectedAt
+          };
+        } else if (sc.discordConfig?.serverId === extId) {
+          movedMeta = {
+            serverName: sc.discordConfig.serverName,
+            channelId: sc.discordConfig.channelId,
+            status: sc.discordConfig.status,
+            permissions: sc.discordConfig.permissions,
+            missingPermissions: sc.discordConfig.missingPermissions,
+            botPresence: sc.discordConfig.botPresence,
+            connectedAt: sc.createdAt
+          };
+        }
+        sc.connectedDiscordServers = (sc.connectedDiscordServers || []).filter((s) => s.serverId !== extId);
+        if (sc.discordConfig?.serverId === extId) {
+          const nextPrimary = sc.connectedDiscordServers[0];
+          sc.discordConfig = nextPrimary
+            ? {
+                connected: true,
+                serverId: nextPrimary.serverId,
+                serverName: nextPrimary.serverName,
+                channelId: nextPrimary.channelId,
+                status: nextPrimary.status,
+                lastChecked: nowIso,
+                permissions: nextPrimary.permissions,
+                missingPermissions: nextPrimary.missingPermissions,
+                botPresence: nextPrimary.botPresence
+              }
+            : { connected: false, status: 'not_configured' };
+        }
+      }
+
+      if (!targetComm.connectedDiscordServers) targetComm.connectedDiscordServers = [];
+      if (!targetComm.connectedDiscordServers.some((s) => s.serverId === extId)) {
+        targetComm.connectedDiscordServers.push({
+          serverId: extId,
+          serverName: movedMeta.serverName || `Discord Server (${extId})`,
+          channelId: movedMeta.channelId,
+          status: movedMeta.status || 'connected',
+          connectedAt: movedMeta.connectedAt || nowIso,
+          permissions: movedMeta.permissions,
+          missingPermissions: movedMeta.missingPermissions,
+          botPresence: movedMeta.botPresence
+        });
+      }
+      if (!targetComm.discordConfig?.connected || !targetComm.discordConfig?.serverId) {
+        targetComm.discordConfig = {
+          connected: true,
+          serverId: extId,
+          serverName: movedMeta.serverName || `Discord Server (${extId})`,
+          channelId: movedMeta.channelId,
+          status: movedMeta.status || 'connected',
+          lastChecked: nowIso,
+          permissions: movedMeta.permissions,
+          missingPermissions: movedMeta.missingPermissions,
+          botPresence: movedMeta.botPresence
+        };
+      }
+    }
+
+    if (db.communityConnections) {
+      for (const cc of db.communityConnections) {
+        if (cc.platform === params.platform && cc.externalChatId === extId) {
+          cc.communityId = targetComm.id;
+          cc.lastVerifiedAt = nowIso;
+        }
+      }
+    }
+    if (db.externalMemberships) {
+      for (const em of db.externalMemberships) {
+        if (em.platform === params.platform && em.externalChatId === extId) {
+          em.communityId = targetComm.id;
+        }
+      }
+    }
+
+    db.auditLogs.unshift({
+      id: `aud_move_${Date.now()}`,
+      communityId: targetComm.id,
+      actorId: actorOwnerId,
+      action: 'connection_moved_community',
+      details: `Moved ${params.platform} connection ${extId} to community ${targetComm.name}`,
+      timestamp: nowIso
+    });
+    saveDatabase(db);
+    return { success: true, community: targetComm };
   },
 
   getScheduledPosts: (communityId?: string): ScheduledPost[] => {
@@ -6403,7 +6809,8 @@ export const dbOperations = {
   syncDiscordUserGuildMemberships: (
     userId: string,
     discordUserId: string,
-    userGuilds: Array<{ id: string; name?: string; owner?: boolean; permissions?: string }>
+    userGuilds: Array<{ id: string; name?: string; owner?: boolean; permissions?: string }>,
+    options?: { mamBlockedCommunityIds?: Map<string, string> }
   ) => {
     const db = getDatabase();
     if (!db.memberships) db.memberships = [];
@@ -6411,8 +6818,26 @@ export const dbOperations = {
     const nowIso = new Date().toISOString();
     const cleanDcId = normalizeExternalUserId('discord', discordUserId);
     const guildMap = new Map<string, { id: string; name?: string }>();
+    const manageableGuilds: Array<{ id: string; name: string; isOwner: boolean }> = [];
     for (const g of userGuilds) {
-      if (g?.id) guildMap.set(String(g.id).trim(), { id: String(g.id).trim(), name: g.name });
+      if (g?.id) {
+        const gid = String(g.id).trim();
+        const gName = String(g.name || `Discord Server (${gid})`);
+        guildMap.set(gid, { id: gid, name: gName });
+        let canManage = Boolean(g.owner);
+        if (!canManage && g.permissions) {
+          try {
+            const perms = BigInt(g.permissions);
+            // ADMINISTRATOR (0x8) or MANAGE_GUILD (0x20)
+            canManage = (perms & BigInt(0x28)) !== BigInt(0);
+          } catch {
+            // ignore malformed permissions string
+          }
+        }
+        if (canManage) {
+          manageableGuilds.push({ id: gid, name: gName, isOwner: Boolean(g.owner) });
+        }
+      }
     }
 
     const eligibleCommunities: Community[] = [];
@@ -6470,6 +6895,16 @@ export const dbOperations = {
             guildId: matchedGuildId,
             guildName: gName,
             reason: !botInstalled ? 'bot_not_installed' : 'integration_inactive'
+          });
+          continue;
+        }
+
+        const mamBlockedReason = options?.mamBlockedCommunityIds?.get(comm.id);
+        if (mamBlockedReason) {
+          blockedOrRevoked.push({
+            community: comm,
+            status: 'pending',
+            reason: mamBlockedReason
           });
           continue;
         }
@@ -6554,7 +6989,8 @@ export const dbOperations = {
     return {
       eligibleCommunities,
       blockedOrRevoked,
-      unintegratedGuilds
+      unintegratedGuilds,
+      manageableGuilds
     };
   },
 

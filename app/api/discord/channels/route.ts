@@ -7,8 +7,8 @@ import { getRuntimeEnv } from '@/lib/env';
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    await ensureDatabaseHydrated(env, { scope: 'auth' });
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
@@ -47,7 +47,8 @@ export async function GET(req: NextRequest, _context?: any) {
       );
     }
 
-    const res = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(serverId)}/channels`, {
+    const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
+    const res = await fetch(`${dcBase}/guilds/${encodeURIComponent(serverId)}/channels`, {
       headers: {
         Authorization: `Bot ${token}`,
         'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'

@@ -214,7 +214,7 @@ export async function sendTelegramDirectMessage(
   text: string,
   inlineKeyboard?: Array<Array<{ text: string; url?: string; callback_data?: string }>>,
   explicitEnv?: CloudflareEnv
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; needsBotStart?: boolean }> {
   const env = getRuntimeEnv(explicitEnv);
   const botToken = (env.TELEGRAM_BOT_TOKEN || '').trim();
   const cleanId = String(telegramUserId || '').replace(/^tg_/, '').trim();
@@ -231,7 +231,121 @@ export async function sendTelegramDirectMessage(
     payload.reply_markup = { inline_keyboard: inlineKeyboard };
   }
   const res = await callTelegramBotApi(botToken, 'sendMessage', payload, env);
-  return { ok: Boolean(res.ok), error: res.description };
+  const desc = String(res.description || '');
+  const needsBotStart =
+    !res.ok &&
+    (res.error_code === 403 ||
+      /bot can't initiate|chat not found|bot was blocked|user is deactivated|forbidden/i.test(desc));
+  return { ok: Boolean(res.ok), error: res.description, needsBotStart };
+}
+
+const DISCORD_REQUIRED_PERM_BITS: Array<{ flag: bigint; label: string }> = [
+  { flag: BigInt(1024), label: 'View Channels' },
+  { flag: BigInt(2048), label: 'Send Messages' },
+  { flag: BigInt(16384), label: 'Embed Links' },
+  { flag: BigInt(65536), label: 'Read Message History' },
+  { flag: BigInt(2147483648), label: 'Use Application Commands' }
+];
+
+export async function inspectDiscordGuildPermissions(
+  guildId: string,
+  token: string,
+  appId: string,
+  discordApiBase = 'https://discord.com/api/v10'
+): Promise<{
+  botPresent: boolean;
+  serverName?: string;
+  firstChannel?: { id: string; name: string };
+  channels: { id: string; name: string; type: number }[];
+  grantedPermissions: string[];
+  missingPermissions: string[];
+  error?: string;
+}> {
+  const headers = {
+    Authorization: `Bot ${token.trim()}`,
+    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+  };
+  const apiBase = discordApiBase.replace(/\/$/, '');
+
+  try {
+    const guildRes = await fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}`, { headers });
+    if (!guildRes.ok) {
+      return {
+        botPresent: false,
+        channels: [],
+        grantedPermissions: [],
+        missingPermissions: DISCORD_REQUIRED_PERM_BITS.map((p) => p.label),
+        error: `Discord API HTTP ${guildRes.status}`
+      };
+    }
+    const guildJson = (await guildRes.json()) as any;
+    const serverName = guildJson?.name ? String(guildJson.name) : undefined;
+
+    let granted: string[] = [];
+    const missing: string[] = [];
+
+    const [memberRes, rolesRes, channelsRes] = await Promise.all([
+      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(appId)}`, { headers }).catch(() => null),
+      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/roles`, { headers }).catch(() => null),
+      fetch(`${apiBase}/guilds/${encodeURIComponent(guildId)}/channels`, { headers }).catch(() => null)
+    ]);
+
+    if (memberRes?.ok && rolesRes?.ok) {
+      const memberJson = (await memberRes.json()) as any;
+      const rolesJson = (await rolesRes.json()) as any[];
+      const memberRoleIds = new Set<string>(Array.isArray(memberJson?.roles) ? memberJson.roles : []);
+      let combined = BigInt(0);
+      for (const r of Array.isArray(rolesJson) ? rolesJson : []) {
+        if (String(r.id) === String(guildId) || memberRoleIds.has(String(r.id))) {
+          try {
+            combined |= BigInt(r.permissions || '0');
+          } catch {
+            // ignore malformed permissions
+          }
+        }
+      }
+      const isAdmin = (combined & BigInt(8)) === BigInt(8);
+      for (const p of DISCORD_REQUIRED_PERM_BITS) {
+        if (isAdmin || (combined & p.flag) === p.flag) {
+          granted.push(p.label);
+        } else {
+          missing.push(p.label);
+        }
+      }
+    } else {
+      granted = DISCORD_REQUIRED_PERM_BITS.map((p) => p.label);
+    }
+
+    let channels: { id: string; name: string; type: number }[] = [];
+    if (channelsRes?.ok) {
+      const chList = (await channelsRes.json()) as any[];
+      channels = (Array.isArray(chList) ? chList : [])
+        .filter((ch) => ch && (ch.type === 0 || ch.type === 5))
+        .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))
+        .map((ch) => ({
+          id: String(ch.id),
+          name: String(ch.name || 'channel'),
+          type: Number(ch.type)
+        }));
+    }
+
+    return {
+      botPresent: true,
+      serverName,
+      firstChannel: channels[0] ? { id: channels[0].id, name: channels[0].name } : undefined,
+      channels,
+      grantedPermissions: granted,
+      missingPermissions: missing
+    };
+  } catch (err: any) {
+    return {
+      botPresent: false,
+      channels: [],
+      grantedPermissions: [],
+      missingPermissions: DISCORD_REQUIRED_PERM_BITS.map((p) => p.label),
+      error: err?.message || 'Discord network error'
+    };
+  }
 }
 
 export async function sendDiscordChannelMessage(
@@ -250,7 +364,8 @@ export async function sendDiscordChannelMessage(
       method: 'POST',
       headers: {
         Authorization: `Bot ${botToken}`,
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
       },
       body: JSON.stringify(payload)
     });
@@ -262,6 +377,104 @@ export async function sendDiscordChannelMessage(
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Discord network error' };
   }
+}
+
+export async function sendDiscordDirectMessage(
+  discordUserId: string,
+  payload: { content?: string; embeds?: any[]; components?: any[] },
+  explicitEnv?: CloudflareEnv
+): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+  const env = getRuntimeEnv(explicitEnv);
+  const botToken = (env.DISCORD_BOT_TOKEN || '').trim();
+  const cleanId = String(discordUserId || '').replace(/^discord_/i, '').trim();
+  const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
+  if (!botToken || !cleanId || !/^\d{15,22}$/.test(cleanId)) {
+    return { ok: false, error: 'Missing Discord bot token or valid numeric Discord user ID.' };
+  }
+  const headers = {
+    Authorization: `Bot ${botToken}`,
+    'Content-Type': 'application/json',
+    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+  };
+  try {
+    const dmRes = await fetch(`${dcBase}/users/@me/channels`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ recipient_id: cleanId })
+    });
+    const dmData = (await dmRes.json().catch(() => ({}))) as any;
+    if (!dmRes.ok || !dmData?.id) {
+      return { ok: false, error: dmData?.message || `Discord DM open HTTP ${dmRes.status}` };
+    }
+    const msgRes = await fetch(`${dcBase}/channels/${encodeURIComponent(String(dmData.id))}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    const msgData = (await msgRes.json().catch(() => ({}))) as any;
+    if (!msgRes.ok) {
+      return { ok: false, error: msgData?.message || `Discord DM send HTTP ${msgRes.status}` };
+    }
+    return { ok: true, messageId: msgData?.id ? String(msgData.id) : undefined };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Discord DM network error' };
+  }
+}
+
+export function buildDiscordHubMessage(
+  community: Community,
+  linkedUser: User | null,
+  appUrl: string
+): { embeds: any[]; components: any[] } {
+  const db = getDatabase();
+  const cleanBase = appUrl.replace(/\/$/, '');
+  const hubLink = `${cleanBase}/l/${getCommunityHubSlug(community, db.links)}`;
+  const openRequests = db.requests.filter(
+    (r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status)
+  ).length;
+  const activeTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').length;
+  const upcomingEvents = db.events.filter((e) => e.communityId === community.id).length;
+
+  const openWebBtn = hubLink.startsWith('https://')
+    ? { type: 2, style: 5, label: '🚀 Open Community OS', url: hubLink }
+    : { type: 2, style: 2, label: '🚀 Community OS Info', custom_id: 'menu_info' };
+
+  return {
+    embeds: [
+      {
+        title: `🌐 ${community.name} — Community OS Hub`,
+        description:
+          `• **Open Help Requests**: ${openRequests}\n` +
+          `• **Active QuestLoop Tasks**: ${activeTasks}\n` +
+          `• **Events & Polls**: ${upcomingEvents}\n` +
+          `• **Your Profile**: ${linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)'}\n\n` +
+          `Use the buttons below to create requests, offer help, claim tasks, submit proof, and view your private Passport.`,
+        color: 0x5865f2,
+        footer: { text: `Community ID: ${community.id} · Synced with Community OS` }
+      }
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 1, label: '➕ Request Help', custom_id: 'menu_open_help_modal' },
+          { type: 2, style: 1, label: '🆘 Browse Requests', custom_id: 'menu_requests' },
+          { type: 2, style: 3, label: '🤝 Offer Help', custom_id: 'menu_offer_help' },
+          { type: 2, style: 1, label: '📋 Open Tasks', custom_id: 'menu_tasks' },
+          { type: 2, style: 2, label: '🎯 My Tasks', custom_id: 'menu_mytasks' }
+        ]
+      },
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 2, label: '🎖️ My Passport', custom_id: 'menu_passport' },
+          { type: 2, style: 3, label: '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
+          { type: 2, style: 2, label: '📅 Events', custom_id: 'menu_events' },
+          openWebBtn
+        ]
+      }
+    ]
+  };
 }
 
 export async function broadcastCommunityAlert(input: {
@@ -283,9 +496,19 @@ export async function broadcastCommunityAlert(input: {
   let discordSent = false;
   let telegramSent = false;
 
+  const resolveDiscordTargetChannel = (): string => {
+    const cfg = input.community.discordConfig;
+    if (!cfg) return '';
+    if (input.category === 'request') return (cfg.requestsChannelId || cfg.channelId || '').trim();
+    if (input.category === 'task' || input.category === 'contribution') return (cfg.tasksChannelId || cfg.channelId || '').trim();
+    if (input.category === 'event') return (cfg.announcementsChannelId || cfg.channelId || '').trim();
+    return (cfg.channelId || '').trim();
+  };
+  const discordTargetChannel = resolveDiscordTargetChannel();
+
   const shouldBroadcastDiscord = (() => {
     const cfg = input.community.discordConfig;
-    if (!cfg?.connected || !cfg.channelId) return false;
+    if (!cfg?.connected || !discordTargetChannel) return false;
     const s = cfg.serviceSettings;
     if (input.category === 'request' && s?.autoBroadcastRequests === false) return false;
     if (input.category === 'task' && s?.autoBroadcastTasks === false) return false;
@@ -293,7 +516,7 @@ export async function broadcastCommunityAlert(input: {
     return true;
   })();
 
-  if (shouldBroadcastDiscord && input.community.discordConfig.channelId) {
+  if (shouldBroadcastDiscord && discordTargetChannel) {
     const components: any[] = [];
     const buttons: any[] = [];
     if (input.discordCustomId && input.discordButtonLabel) {
@@ -313,7 +536,7 @@ export async function broadcastCommunityAlert(input: {
     components.push({ type: 1, components: buttons });
 
     const res = await sendDiscordChannelMessage(
-      input.community.discordConfig.channelId,
+      discordTargetChannel,
       {
         embeds: [
           {
@@ -354,13 +577,18 @@ export async function broadcastCommunityAlert(input: {
 
     const esc = (s: string) =>
       String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const tgRes = await callTelegramBotApi(tgToken, 'sendMessage', {
-      chat_id: input.community.telegramConfig.groupId,
-      text: `📢 <b>${esc(input.title)}</b>\n\n${esc(input.body)}\n\n<i>Community: ${esc(input.community.name)}</i>`,
-      parse_mode: 'HTML',
-      disable_web_page_preview: true,
-      reply_markup: { inline_keyboard: [keyboardRow] }
-    });
+    const tgRes = await callTelegramBotApi(
+      tgToken,
+      'sendMessage',
+      {
+        chat_id: input.community.telegramConfig.groupId,
+        text: `📢 <b>${esc(input.title)}</b>\n\n${esc(input.body)}\n\n<i>Community: ${esc(input.community.name)}</i>`,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: [keyboardRow] }
+      },
+      env
+    );
     telegramSent = Boolean(tgRes.ok);
   }
 
@@ -424,13 +652,14 @@ export async function submitBotHelpRequest(input: {
   return { ok: true, request };
 }
 
-export function submitBotOfferForRequest(input: {
+export async function submitBotOfferForRequest(input: {
   community: Community;
   actor: User;
   requestId: string;
   proposal: string;
   skills?: string[];
-}): { ok: true; offer: Offer; request: NeedSignalRequest } | { ok: false; error: string } {
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; offer: Offer; request: NeedSignalRequest } | { ok: false; error: string }> {
   const db = getDatabase();
   const request = db.requests.find((r) => r.id === input.requestId);
   if (!request || request.communityId !== input.community.id) {
@@ -468,6 +697,57 @@ export function submitBotOfferForRequest(input: {
   });
 
   if (request.creatorId && request.creatorId !== input.actor.id) {
+    const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const creator = db.users.find((u) => u.id === request.creatorId);
+    let tgSent = false;
+    let dcSent = false;
+    if (creator?.identities?.telegramId) {
+      const dm = await sendTelegramDirectMessage(
+        creator.identities.telegramId,
+        `🤝 <b>New Help Offer Received</b>\n\n` +
+          `<b>Request:</b> ${esc(request.title)}\n` +
+          `<b>Community:</b> ${esc(input.community.name)}\n` +
+          `<b>Helper:</b> ${esc(input.actor.name)}\n` +
+          `<b>Proposal:</b> ${esc(offer.proposedHelp.slice(0, 260))}`,
+        [
+          [
+            { text: '✅ Accept Offer', callback_data: `offer_acc:${offer.id}` },
+            { text: '❌ Decline', callback_data: `offer_dec:${offer.id}` }
+          ]
+        ],
+        input.explicitEnv
+      ).catch(() => ({ ok: false }));
+      tgSent = Boolean(dm.ok);
+    }
+    if (creator?.identities?.discordId) {
+      const dcDm = await sendDiscordDirectMessage(
+        creator.identities.discordId,
+        {
+          embeds: [
+            {
+              title: `🤝 New Help Offer on "${request.title}"`,
+              description:
+                `**Community:** ${input.community.name}\n` +
+                `**Helper:** ${input.actor.name}\n` +
+                `**Proposal:** ${offer.proposedHelp.slice(0, 400)}`,
+              color: 0x3b82f6
+            }
+          ],
+          components: [
+            {
+              type: 1,
+              components: [
+                { type: 2, style: 3, label: '✅ Accept Offer', custom_id: `offer_acc:${offer.id}` },
+                { type: 2, style: 4, label: '❌ Decline', custom_id: `offer_dec:${offer.id}` }
+              ]
+            }
+          ]
+        },
+        input.explicitEnv
+      ).catch(() => ({ ok: false }));
+      dcSent = Boolean(dcDm.ok);
+    }
+
     db.notifications.unshift({
       id: `ntf_boff_${Date.now()}`,
       userId: request.creatorId,
@@ -477,7 +757,7 @@ export function submitBotOfferForRequest(input: {
       linkUrl: '/?tab=requests',
       type: 'offer',
       read: false,
-      channelAttempts: { inApp: true, discord: false, telegram: false },
+      channelAttempts: { inApp: true, discord: dcSent, telegram: tgSent },
       createdAt: new Date().toISOString()
     });
   }
@@ -485,13 +765,14 @@ export function submitBotOfferForRequest(input: {
   return { ok: true, offer, request };
 }
 
-export function decideBotOffer(input: {
+export async function decideBotOffer(input: {
   community: Community;
   actor: User;
   offerId: string;
   decision: 'accept' | 'decline';
   reason?: string;
-}): { ok: true; message: string; taskId?: string } | { ok: false; error: string } {
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; message: string; taskId?: string } | { ok: false; error: string }> {
   const db = getDatabase();
   const offer = db.offers.find((o) => o.id === input.offerId);
   if (!offer || offer.communityId !== input.community.id) {
@@ -506,11 +787,77 @@ export function decideBotOffer(input: {
     return { ok: false, error: 'Only community staff or the request creator can accept or decline offers.' };
   }
 
+  const helper = db.users.find((u) => u.id === offer.memberId);
+  const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
   if (input.decision === 'accept') {
     const res = dbOperations.acceptOffer(offer.id);
     if (!res) return { ok: false, error: 'Offer could not be located.' };
     if ('error' in res) return { ok: false, error: res.error || 'Offer conflict.' };
     const createdTask = (res as any).task as PlanTask | undefined;
+    if (helper?.identities?.telegramId && helper.id !== input.actor.id) {
+      await sendTelegramDirectMessage(
+        helper.identities.telegramId,
+        `✅ <b>Your Help Offer Was Accepted!</b>\n\n` +
+          `<b>Request:</b> ${esc(request?.title || offer.requestId)}\n` +
+          `<b>Community:</b> ${esc(input.community.name)}\n` +
+          `<b>Accepted by:</b> ${esc(input.actor.name)}\n` +
+          (createdTask ? `A QuestLoop deliverable task is now assigned to you.` : ''),
+        createdTask ? [[{ text: '📌 Open Task Details', callback_data: `task_detail:${createdTask.id}` }]] : undefined,
+        input.explicitEnv
+      ).catch(() => {});
+    }
+    if (helper?.identities?.discordId && helper.id !== input.actor.id) {
+      await sendDiscordDirectMessage(
+        helper.identities.discordId,
+        {
+          embeds: [
+            {
+              title: '✅ Your Help Offer Was Accepted!',
+              description:
+                `**Request:** ${request?.title || offer.requestId}\n` +
+                `**Community:** ${input.community.name}\n` +
+                `**Accepted by:** ${input.actor.name}\n` +
+                (createdTask ? `A QuestLoop deliverable task is now assigned to you.` : ''),
+              color: 0x10b981
+            }
+          ],
+          components: createdTask
+            ? [
+                {
+                  type: 1,
+                  components: [
+                    { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${createdTask.id}` },
+                    { type: 2, style: 2, label: '📊 Task Status', custom_id: `task_status:${createdTask.id}` }
+                  ]
+                }
+              ]
+            : undefined
+        },
+        input.explicitEnv
+      ).catch(() => {});
+    }
+    if (request?.creatorId && request.creatorId !== input.actor.id && request.creatorId !== helper?.id) {
+      const creator = db.users.find((u) => u.id === request.creatorId);
+      if (creator?.identities?.discordId) {
+        await sendDiscordDirectMessage(
+          creator.identities.discordId,
+          {
+            embeds: [
+              {
+                title: '🤝 Offer Accepted for Your Request',
+                description:
+                  `**Request:** ${request.title}\n` +
+                  `**Helper:** ${helper?.name || offer.memberId}\n` +
+                  `**Reviewed by:** ${input.actor.name}`,
+                color: 0x10b981
+              }
+            ]
+          },
+          input.explicitEnv
+        ).catch(() => {});
+      }
+    }
     return {
       ok: true,
       message: `Offer accepted! QuestLoop deliverable created and commitment logged.`,
@@ -523,6 +870,33 @@ export function decideBotOffer(input: {
   }
   const declined = dbOperations.declineOffer(offer.id, input.actor.id, input.reason);
   if (!declined) return { ok: false, error: 'Unable to decline offer.' };
+  if (helper?.identities?.telegramId && helper.id !== input.actor.id) {
+    await sendTelegramDirectMessage(
+      helper.identities.telegramId,
+      `ℹ️ <b>Offer Update</b>\n\n` +
+        `Your offer on <b>${esc(request?.title || offer.requestId)}</b> in <b>${esc(input.community.name)}</b> was declined.` +
+        (input.reason ? `\n<b>Note:</b> ${esc(input.reason)}` : ''),
+      undefined,
+      input.explicitEnv
+    ).catch(() => {});
+  }
+  if (helper?.identities?.discordId && helper.id !== input.actor.id) {
+    await sendDiscordDirectMessage(
+      helper.identities.discordId,
+      {
+        embeds: [
+          {
+            title: 'ℹ️ Help Offer Update',
+            description:
+              `Your offer on **${request?.title || offer.requestId}** in **${input.community.name}** was declined.` +
+              (input.reason ? `\n**Note:** ${input.reason}` : ''),
+            color: 0xf59e0b
+          }
+        ]
+      },
+      input.explicitEnv
+    ).catch(() => {});
+  }
   return { ok: true, message: 'Offer declined and contributor notified.' };
 }
 
@@ -771,6 +1145,39 @@ export async function reviewBotContribution(input: {
         ? 'Rejected'
         : 'Revision / More Info Requested';
 
+  const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let tgDelivered = false;
+  let dcDelivered = false;
+  if (contributor?.identities?.telegramId) {
+    const dmRes = await sendTelegramDirectMessage(
+      contributor.identities.telegramId,
+      `📣 <b>Contribution ${label}</b>\n\n<b>${esc(contribution.title)}</b>\nCommunity: ${esc(input.community.name)}\nReviewer: ${esc(input.actor.name)}\nNote: ${esc(finalReason)}`,
+      [[{ text: '📜 My Contributions', callback_data: 'menu_mycontributions' }]],
+      input.explicitEnv
+    ).catch(() => ({ ok: false }));
+    tgDelivered = Boolean(dmRes.ok);
+  }
+  if (contributor?.identities?.discordId) {
+    const dcRes = await sendDiscordDirectMessage(
+      contributor.identities.discordId,
+      {
+        embeds: [
+          {
+            title: `📣 Contribution ${label}`,
+            description:
+              `**${contribution.title}**\n` +
+              `**Community:** ${input.community.name}\n` +
+              `**Reviewer:** ${input.actor.name}\n` +
+              `**Note:** ${finalReason}`,
+            color: input.decision === 'verified' ? 0x10b981 : input.decision === 'rejected' ? 0xef4444 : 0xf59e0b
+          }
+        ]
+      },
+      input.explicitEnv
+    ).catch(() => ({ ok: false }));
+    dcDelivered = Boolean(dcRes.ok);
+  }
+
   db.notifications.unshift({
     id: `ntf_brev_${Date.now()}`,
     userId: contribution.memberId,
@@ -780,18 +1187,9 @@ export async function reviewBotContribution(input: {
     linkUrl: '/?tab=trust',
     type: 'review',
     read: false,
-    channelAttempts: { inApp: true, discord: false, telegram: false },
+    channelAttempts: { inApp: true, discord: dcDelivered, telegram: tgDelivered },
     createdAt: new Date().toISOString()
   });
-
-  if (contributor?.identities?.telegramId) {
-    await sendTelegramDirectMessage(
-      contributor.identities.telegramId,
-      `📣 <b>Contribution ${label}</b>\n\n<b>${contribution.title}</b>\nCommunity: ${input.community.name}\nReviewer: ${input.actor.name}\nNote: ${finalReason}`,
-      undefined,
-      input.explicitEnv
-    ).catch(() => {});
-  }
 
   return { ok: true, contribution: result as Contribution };
 }
@@ -882,18 +1280,23 @@ export async function sendOwnerBotTestMessage(
     }
     const appUrl = (env.APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
     const hubSlug = getCommunityHubSlug(community);
-    const tgRes = await callTelegramBotApi(botToken, 'sendMessage', {
-      chat_id: groupId,
-      text:
-        `✅ <b>Community OS Connection Test</b>\n\n` +
-        `Community: <b>${community.name}</b>\n` +
-        `Triggered by: ${actor?.name || actorId}\n` +
-        `Bot interactive commands and callbacks are ready in this group.`,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [[{ text: 'Open Community Hub', url: `${appUrl}/l/${hubSlug}` }]]
-      }
-    });
+    const tgRes = await callTelegramBotApi(
+      botToken,
+      'sendMessage',
+      {
+        chat_id: groupId,
+        text:
+          `✅ <b>Community OS Connection Test</b>\n\n` +
+          `Community: <b>${community.name}</b>\n` +
+          `Triggered by: ${actor?.name || actorId}\n` +
+          `Bot interactive commands and callbacks are ready in this group.`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[{ text: 'Open Community Hub', url: `${appUrl}/l/${hubSlug}` }]]
+        }
+      },
+      env
+    );
 
     dbOperations.addBotInteractionLog({
       platform: 'telegram',
