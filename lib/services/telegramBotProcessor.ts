@@ -23,6 +23,12 @@ import {
 } from '@/lib/services/botDomainService';
 import { Community, NeedSignalRequest, User } from '@/lib/types';
 import { validateEvidenceUrl } from '@/lib/services/validation';
+import {
+  isExternalConnectionPausedForCommunity,
+  MEMBER_CAPACITY_MESSAGE,
+  trackMonthlyActiveMemberForCommunity,
+  verifyCommunityEntitlement
+} from '@/lib/services/subscriptionService';
 
 export const TELEGRAM_BOT_COMMANDS = [
   { command: 'start', description: 'Open Community OS hub menu' },
@@ -971,6 +977,24 @@ export async function processTelegramUpdate(
     }
 
     if (
+      isGroupChat &&
+      community &&
+      cbChatId !== undefined &&
+      isExternalConnectionPausedForCommunity(community.id, 'telegram', String(cbChatId))
+    ) {
+      await answerCallback(token, cb.id, isAr ? 'هذا الربط متوقف مؤقتاً' : 'This group connection is paused', true, env);
+      logCallback('rejected', 'Paused Telegram group connection');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? '⏸️ اتصال مجموعة تيليغرام هذه متوقف مؤقتاً في إعدادات مساحة عمل المجتمع.'
+          : '⏸️ This Telegram group connection is currently paused in the workspace active connection settings.',
+        parse_mode: 'HTML'
+      };
+    }
+
+    if (
       !linkedUser &&
       !cbData.startsWith('menu_requests') &&
       !cbData.startsWith('menu_offer_help') &&
@@ -1047,6 +1071,40 @@ export async function processTelegramUpdate(
     }
 
     const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+
+    const isParticipationCallback =
+      cbData === 'menu_new_request' ||
+      cbData === 'wiz_hr_confirm' ||
+      cbData === 'menu_contribution' ||
+      cbData.startsWith('ev_start:') ||
+      cbData.startsWith('complete_task:') ||
+      cbData === 'wiz_cnt_confirm' ||
+      cbData.startsWith('task_vol:') ||
+      cbData.startsWith('claim_task:') ||
+      cbData.startsWith('offer_req:') ||
+      cbData.startsWith('offer_quick:') ||
+      cbData.startsWith('rsvp_evt:');
+
+    if (isParticipationCallback && (linkedUser || telegramUserId)) {
+      const mamCbCheck = await trackMonthlyActiveMemberForCommunity({
+        communityId: community.id,
+        userId: linkedUser?.id,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!mamCbCheck.allowed) {
+        const capacityMsg = mamCbCheck.memberMessage || MEMBER_CAPACITY_MESSAGE;
+        await answerCallback(token, cb.id, capacityMsg, true, env);
+        logCallback('rejected', 'Workspace MAM capacity reached');
+        return {
+          method: 'sendMessage',
+          chat_id: cbChatId,
+          text: `⚠️ ${escapeHtml(capacityMsg)}`,
+          parse_mode: 'HTML'
+        };
+      }
+    }
 
     if (cbData === 'menu_home') {
       await answerCallback(token, cb.id, isAr ? 'تم تحديث المركز' : 'Hub updated', false, env);
@@ -1503,7 +1561,7 @@ export async function processTelegramUpdate(
 
       const result = cbData.startsWith('claim_task:')
         ? await claimBotTask({ community, actor: linkedUser, taskId, explicitEnv: env })
-        : volunteerBotTask({ community, actor: linkedUser, taskId });
+        : await volunteerBotTask({ community, actor: linkedUser, taskId, explicitEnv: env });
 
       if (!result.ok) {
         await answerCallback(token, cb.id, result.error, true);
@@ -1731,7 +1789,7 @@ export async function processTelegramUpdate(
     // Event RSVP Toggle
     if (cbData.startsWith('rsvp_evt:') && linkedUser) {
       const eventId = cbData.slice('rsvp_evt:'.length);
-      const res = toggleBotEventRsvp({ community, actor: linkedUser, eventId });
+      const res = await toggleBotEventRsvp({ community, actor: linkedUser, eventId, explicitEnv: env });
       if (!res.ok) {
         await answerCallback(token, cb.id, res.error, true);
         return { ok: true };
@@ -1803,6 +1861,26 @@ export async function processTelegramUpdate(
     return { ok: true, ignored: true };
   }
 
+  if (
+    isGroupChat &&
+    community &&
+    !['/connect', '/status', '/cancel', '/help'].includes(normalizedCmd) &&
+    isExternalConnectionPausedForCommunity(community.id, 'telegram', String(chatId))
+  ) {
+    logMessage('rejected', normalizedCmd || 'group_message', 'Paused Telegram group connection');
+    if (normalizedCmd.startsWith('/')) {
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? '⏸️ اتصال مجموعة تيليغرام هذه متوقف مؤقتاً في إعدادات مساحة عمل المجتمع.'
+          : '⏸️ This Telegram group connection is currently paused in the workspace active connection settings.',
+        parse_mode: 'HTML'
+      };
+    }
+    return { ok: true, ignored: true };
+  }
+
   // Handle /cancel regardless of wizard step
   if (normalizedCmd === '/cancel') {
     if (telegramUserId) {
@@ -1822,6 +1900,23 @@ export async function processTelegramUpdate(
     const activeState = dbOperations.getBotConversationState('telegram', telegramUserId, String(chatId));
     if (activeState) {
       const targetComm = db.communities.find((c) => c.id === (activeState.communityId || community.id)) || community;
+      const mamWizardCheck = await trackMonthlyActiveMemberForCommunity({
+        communityId: targetComm.id,
+        userId: linkedUser.id,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!mamWizardCheck.allowed) {
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        logMessage('rejected', 'wizard:mam_cap', 'Workspace MAM capacity reached');
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: `⚠️ ${escapeHtml(mamWizardCheck.memberMessage || MEMBER_CAPACITY_MESSAGE)}`,
+          parse_mode: 'HTML'
+        };
+      }
       const targetHubLink = `${appUrl}/l/${getCommunityHubSlug(targetComm, db.links)}`;
 
       if (activeState.flow === 'help_request') {
@@ -2278,6 +2373,25 @@ export async function processTelegramUpdate(
       }
 
       const groupTitle = message.chat?.title || 'Telegram Group';
+      const pendingChallenge = (db.groupConnectionChallenges || []).find(
+        (ch) => ch.code.toUpperCase() === codeArg.toUpperCase() && !ch.isUsed
+      );
+      if (pendingChallenge) {
+        const groupEntCheck = verifyCommunityEntitlement(
+          pendingChallenge.communityId,
+          'telegram_group_connect',
+          String(chatId)
+        );
+        if (!groupEntCheck.allowed) {
+          logMessage('rejected', '/connect:group_cap', groupEntCheck.reason || 'Telegram group limit reached');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: `⛔ <b>Plan Limit Reached</b>: ${escapeHtml(groupEntCheck.reason || 'Workspace Telegram group limit reached.')}`,
+            parse_mode: 'HTML'
+          };
+        }
+      }
       const verifyRes = dbOperations.verifyTelegramGroupConnection(
         codeArg,
         String(chatId),
@@ -2405,6 +2519,22 @@ export async function processTelegramUpdate(
 
   // Allow /hub or /community inside a linked Telegram group even before Login Widget sign-in so bot issues a single-use cryptographic entry ticket
   if ((normalizedCmd === '/hub' || normalizedCmd === '/community') && isGroupChat && community && telegramUserId) {
+    const mamGroupHub = await trackMonthlyActiveMemberForCommunity({
+      communityId: community.id,
+      userId: linkedUser?.id,
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      explicitEnv: env
+    });
+    if (!mamGroupHub.allowed) {
+      logMessage('rejected', normalizedCmd, 'Workspace MAM capacity reached');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: `⚠️ ${escapeHtml(mamGroupHub.memberMessage || MEMBER_CAPACITY_MESSAGE)}`,
+        parse_mode: 'HTML'
+      };
+    }
     if (linkedUser) {
       const existingMem = db.memberships.find(
         (m) => m.communityId === community.id && m.userId === linkedUser.id
@@ -2487,6 +2617,26 @@ export async function processTelegramUpdate(
         inline_keyboard: [[{ text: isAr ? '📩 فتح الخاص والضغط على Start' : '📩 Open Private Bot DM (Tap Start)', url: `https://t.me/${botUsername}?start=${key}` }]]
       }
     };
+  }
+
+  // Enforce MAM on active member participation commands (while keeping /mytasks, /mycontributions, /passport accessible)
+  if (['/hub', '/community', '/help_request', '/contribution'].includes(normalizedCmd)) {
+    const mamCmdCheck = await trackMonthlyActiveMemberForCommunity({
+      communityId: community.id,
+      userId: linkedUser.id,
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      explicitEnv: env
+    });
+    if (!mamCmdCheck.allowed) {
+      logMessage('rejected', normalizedCmd, 'Workspace MAM capacity reached');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: `⚠️ ${escapeHtml(mamCmdCheck.memberMessage || MEMBER_CAPACITY_MESSAGE)}`,
+        parse_mode: 'HTML'
+      };
+    }
   }
 
   // Verify access on community

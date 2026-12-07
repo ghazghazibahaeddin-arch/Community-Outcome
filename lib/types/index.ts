@@ -179,12 +179,19 @@ export interface Community {
     channelName?: string;
     status: string;
     connectedAt: string;
+    permissions?: string[];
+    missingPermissions?: string[];
+    botPresence?: boolean;
   }[];
   connectedTelegramGroups?: {
     groupId: string;
     groupTitle: string;
+    channelId?: string;
     status: string;
     connectedAt: string;
+    permissions?: string[];
+    botIsAdmin?: boolean;
+    botMembership?: boolean;
   }[];
   contributionCategories: {
     id: string;
@@ -796,13 +803,18 @@ export interface CommunitySubscription {
   updatedAt: string;
 }
 
+export type PriceSource = 'whop_live' | 'fallback_unverified';
+
 export interface PlanEntitlements {
   tier: PlanTier;
   name: string;
   priceMonthlyUsd: number;
+  priceSource?: PriceSource;
+  currency?: string;
   maxMonthlyActiveMembers: number;
   maxDiscordServers: number;
   maxTelegramGroups: number;
+  maxCommunities: number;
   advancedAutomations: boolean;
   scheduledPublishing: boolean;
   advancedAnalytics: boolean;
@@ -812,6 +824,79 @@ export interface PlanEntitlements {
   apiWebhooksAuditLogs: boolean;
   advancedWorkflowsPermissions: boolean;
   showPoweredByBadge: boolean;
+}
+
+export interface BillingWorkspace {
+  id: string;
+  ownerUserId: string;
+  tier: PlanTier;
+  status: SubscriptionStatus;
+  provider: PaymentProvider;
+  providerCustomerId?: string;
+  providerSubscriptionId?: string;
+  providerPlanId?: string;
+  amountUsd: number;
+  currency: string;
+  billingInterval: 'month';
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+  canceledAt?: string;
+  lastPaymentEventId?: string;
+  lastPaymentAt?: string;
+  communityMode: 'unified' | 'separate';
+  activeTelegramGroupIds: string[];
+  activeDiscordServerIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MonthlyActiveMemberEntry {
+  id: string;
+  workspaceId: string;
+  ownerUserId: string;
+  monthKey: string;
+  identityKey: string;
+  userId?: string;
+  platform: 'web' | 'telegram' | 'discord';
+  externalUserId?: string;
+  communityId?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface MonthlyActiveWarning {
+  id: string;
+  workspaceId: string;
+  monthKey: string;
+  thresholdPct: number;
+  sentAt: string;
+}
+
+export interface WorkspaceSummary {
+  workspace: BillingWorkspace;
+  effectiveTier: PlanTier;
+  monthKey: string;
+  mamUsed: number;
+  mamLimit: number;
+  mamPercentage: number;
+  mamWarningReached: boolean;
+  mamLimitReached: boolean;
+  telegramGroupsUsed: number;
+  telegramGroupsLimit: number;
+  discordServersUsed: number;
+  discordServersLimit: number;
+  communitiesUsed: number;
+  communitiesLimit: number;
+  overFreeCap: {
+    mam: boolean;
+    telegramGroups: boolean;
+    discordServers: boolean;
+    communities: boolean;
+    any: boolean;
+  };
+  pausedTelegramGroupIds: string[];
+  pausedDiscordServerIds: string[];
 }
 
 export interface PaymentWebhookEvent {
@@ -893,10 +978,13 @@ export interface ModerationAction {
 export interface PendingCheckout {
   id: string;
   communityId: string;
+  billingWorkspaceId?: string;
+  ownerUserId?: string;
   userId: string;
   planId: string;
   provider: PaymentProvider;
   checkoutUrl: string;
+  whopCheckoutConfigId?: string;
   status: 'pending' | 'completed' | 'expired' | 'canceled';
   createdAt: string;
   expiresAt: string;

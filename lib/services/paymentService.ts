@@ -1,5 +1,5 @@
 // Community OS — Modular Payment Providers Integration
-// Supports Whop (Standard Webhooks v1,<b64> + plan/tenant validation) + Gumroad modular fallback
+// Supports Whop (Standard Webhooks v1,<b64> + plan/workspace correlation + paid-through cancel) + Gumroad modular fallback
 import crypto from 'crypto';
 import { PaymentProvider, PlanTier, SubscriptionStatus } from '@/lib/types';
 import { applySubscriptionUpdate, downgradeToFree } from './subscriptionService';
@@ -13,10 +13,13 @@ export interface WebhookVerificationResult {
   eventType?: string;
   eventId?: string;
   communityId?: string;
+  billingWorkspaceId?: string;
+  ownerUserId?: string;
   checkoutId?: string;
   planId?: string;
   tier?: PlanTier;
   status?: SubscriptionStatus;
+  cancelAtPeriodEnd?: boolean;
   providerSubscriptionId?: string;
   providerCustomerId?: string;
   periodStart?: string;
@@ -31,24 +34,36 @@ const PRO_ACTIVE_ACTIONS = new Set([
   'membership.activated',
   'membership.renewed',
   'payment.succeeded',
+  'invoice.paid',
   'subscription.created',
   'subscription.activated',
   'subscription.renewed'
 ]);
 
-const DOWNGRADE_ACTIONS = new Set([
-  'membership.went_invalid',
-  'membership.canceled',
-  'membership.cancelled',
-  'membership.expired',
-  'subscription.canceled',
-  'subscription.cancelled',
-  'subscription.terminated',
-  'payment.refunded',
-  'charge.disputed'
+const CANCEL_AT_PERIOD_END_ACTIONS = new Set([
+  'membership.cancel_at_period_end_changed',
+  'membership.updated'
 ]);
 
-const PAST_DUE_ACTIONS = new Set(['payment.failed', 'invoice.payment_failed']);
+const IMMEDIATE_DOWNGRADE_ACTIONS = new Set([
+  'membership.went_invalid',
+  'membership.deactivated',
+  'membership.expired',
+  'subscription.terminated',
+  'payment.refunded',
+  'refund.created',
+  'charge.disputed',
+  'dispute.created'
+]);
+
+const CANCELED_ACTIONS = new Set([
+  'membership.canceled',
+  'membership.cancelled',
+  'subscription.canceled',
+  'subscription.cancelled'
+]);
+
+const PAST_DUE_ACTIONS = new Set(['payment.failed', 'invoice.payment_failed', 'invoice.past_due']);
 
 function decodeWhopSigningKeys(secret: string): Buffer[] {
   const trimmed = secret.trim();
@@ -93,10 +108,6 @@ function toIsoIfValid(val: unknown): string | undefined {
 
 /**
  * Verify Whop Webhook Signature (Standard Webhooks v1,<base64> + legacy sha256=<hex>)
- * Headers:
- * - 'webhook-signature' / 'x-whop-signature'
- * - 'webhook-id' / 'x-whop-event-id'
- * - 'webhook-timestamp' / 'x-whop-timestamp'
  */
 export function verifyWhopWebhook(
   rawBody: string,
@@ -155,9 +166,8 @@ export function verifyWhopWebhook(
       .filter(Boolean);
 
     let verified = false;
-
-    // 1. Standard Webhooks v1,<base64> over `${webhookId}.${timestamp}.${rawBody}`
     const stdSignedPayload = webhookId ? `${webhookId}.${timestamp}.${rawBody}` : `${timestamp}.${rawBody}`;
+
     for (const token of tokens) {
       if (token.startsWith('v1,')) {
         const providedB64 = token.slice(3).trim();
@@ -173,7 +183,6 @@ export function verifyWhopWebhook(
             verified = true;
             break;
           }
-          // Fallback without webhookId if signature was computed over `${timestamp}.${rawBody}`
           if (webhookId) {
             const altBuf = crypto.createHmac('sha256', keyBuf).update(`${timestamp}.${rawBody}`).digest();
             if (timingSafeCompareBuffers(providedBuf, altBuf)) {
@@ -186,7 +195,6 @@ export function verifyWhopWebhook(
       }
     }
 
-    // 2. Legacy hex HMAC-SHA256 (`sha256=<hex>` or raw `<hex>`)
     if (!verified) {
       const legacyPayload = `${timestamp}.${rawBody}`;
       for (const token of tokens) {
@@ -209,20 +217,47 @@ export function verifyWhopWebhook(
     }
   }
 
-  // Strict action allowlist
   const action = String(payload.action || payload.type || payload.event || '').trim().toLowerCase();
   if (!action) {
     return { valid: false, provider: 'whop', statusCode: 400, error: 'Missing Whop webhook event action' };
   }
 
+  const periodStart = toIsoIfValid(
+    payload.data?.renewal_period_start || payload.data?.current_period_start || payload.data?.created_at
+  );
+  const periodEnd = toIsoIfValid(
+    payload.data?.renewal_period_end || payload.data?.current_period_end || payload.data?.expires_at
+  );
+  const cancelAtEndFlag = Boolean(payload.data?.cancel_at_period_end);
+
   let tier: PlanTier;
   let status: SubscriptionStatus;
+  let cancelAtPeriodEnd = false;
+
   if (PRO_ACTIVE_ACTIONS.has(action)) {
     tier = 'pro';
     status = 'active';
-  } else if (DOWNGRADE_ACTIONS.has(action)) {
+  } else if (CANCEL_AT_PERIOD_END_ACTIONS.has(action)) {
+    if (cancelAtEndFlag) {
+      tier = periodEnd && new Date(periodEnd) > new Date() ? 'pro' : 'free';
+      status = 'canceled';
+      cancelAtPeriodEnd = true;
+    } else {
+      tier = 'pro';
+      status = 'active';
+      cancelAtPeriodEnd = false;
+    }
+  } else if (CANCELED_ACTIONS.has(action)) {
+    // Paid-through cancellation stays Pro until currentPeriodEnd unless period already ended or immediate revocation
+    const stillInPaidPeriod =
+      cancelAtEndFlag || (Boolean(periodEnd) && new Date(periodEnd!) > new Date() && payload.data?.immediate !== true);
+    tier = stillInPaidPeriod ? 'pro' : 'free';
+    status = 'canceled';
+    cancelAtPeriodEnd = stillInPaidPeriod;
+  } else if (IMMEDIATE_DOWNGRADE_ACTIONS.has(action)) {
     tier = 'free';
     status = 'canceled';
+    cancelAtPeriodEnd = false;
   } else if (PAST_DUE_ACTIONS.has(action)) {
     tier = 'pro';
     status = 'past_due';
@@ -230,7 +265,6 @@ export function verifyWhopWebhook(
     return { valid: false, provider: 'whop', statusCode: 400, error: `Unsupported Whop event action: ${action}` };
   }
 
-  // Validate expected Whop Plan ID when present
   const expectedPlanId = getWhopProPlanId(env);
   const payloadPlanId: string | undefined =
     payload.data?.plan_id ||
@@ -255,47 +289,77 @@ export function verifyWhopWebhook(
     payload.data?.user?.custom_fields?.community_id ||
     payload.communityId ||
     undefined;
+  const explicitWorkspaceId: string | undefined =
+    customMetadata.billing_workspace_id || customMetadata.billingWorkspaceId || undefined;
+  const explicitOwnerId: string | undefined =
+    customMetadata.owner_user_id || customMetadata.ownerUserId || undefined;
   const explicitCheckoutId: string | undefined =
     customMetadata.checkout_id || customMetadata.checkoutId || undefined;
+  const whopCheckoutConfigId: string | undefined =
+    payload.data?.checkout_configuration_id || payload.data?.checkout_id || undefined;
 
-  const providerSubscriptionId = payload.data?.id || payload.id;
+  const providerSubscriptionId = payload.data?.membership_id || payload.data?.id || payload.id;
   const providerCustomerId = payload.data?.user_id || payload.data?.user?.id || payload.user_id;
   const buyerEmail = payload.data?.user?.email || payload.data?.email || payload.email;
 
-  const periodStart = toIsoIfValid(
-    payload.data?.renewal_period_start || payload.data?.current_period_start || payload.data?.created_at
-  );
-  const periodEnd = toIsoIfValid(
-    payload.data?.renewal_period_end || payload.data?.current_period_end || payload.data?.expires_at
-  );
-
-  // Correlate tenant from explicit communityId OR pendingCheckout record (never fallback to 'comm_devforge')
+  const db = getDatabase();
   let resolvedCommunityId = explicitCommunityId;
+  let resolvedWorkspaceId = explicitWorkspaceId;
+  let resolvedOwnerId = explicitOwnerId;
   let resolvedCheckoutId = explicitCheckoutId;
-  if (!resolvedCommunityId) {
-    const db = getDatabase();
-    let matchedUserId: string | undefined;
-    if (buyerEmail) {
+
+  if (!resolvedOwnerId && resolvedWorkspaceId) {
+    const ws = (db.billingWorkspaces || []).find((w) => w.id === resolvedWorkspaceId);
+    if (ws) resolvedOwnerId = ws.ownerUserId;
+  }
+
+  if (!resolvedCommunityId || !resolvedOwnerId) {
+    let matchedUserId: string | undefined = resolvedOwnerId;
+    if (!matchedUserId && buyerEmail) {
       const buyer = db.users.find((u) => u.email.toLowerCase() === String(buyerEmail).toLowerCase());
       matchedUserId = buyer?.id;
     }
     const pending = dbOperations.findPendingCheckoutForWebhook({
       checkoutId: explicitCheckoutId,
+      whopCheckoutConfigId,
+      billingWorkspaceId: resolvedWorkspaceId,
+      communityId: resolvedCommunityId,
       userId: matchedUserId,
       planId: payloadPlanId || expectedPlanId
     });
     if (pending) {
-      resolvedCommunityId = pending.communityId;
+      resolvedCommunityId = resolvedCommunityId || pending.communityId;
+      resolvedWorkspaceId = resolvedWorkspaceId || pending.billingWorkspaceId;
+      resolvedOwnerId = resolvedOwnerId || pending.ownerUserId || pending.userId;
       resolvedCheckoutId = pending.id;
     }
   }
 
-  if (!resolvedCommunityId) {
+  // Correlate by providerSubscriptionId on renewal/cancel webhooks when metadata is omitted
+  if ((!resolvedCommunityId || !resolvedOwnerId) && providerSubscriptionId) {
+    const wsBySub = (db.billingWorkspaces || []).find((w) => w.providerSubscriptionId === providerSubscriptionId);
+    if (wsBySub) {
+      resolvedWorkspaceId = wsBySub.id;
+      resolvedOwnerId = wsBySub.ownerUserId;
+      const owned = (db.communities || []).find((c) => c.ownerId === wsBySub.ownerUserId);
+      if (owned) resolvedCommunityId = owned.id;
+    } else {
+      const subRow = (db.subscriptions || []).find((s) => s.providerSubscriptionId === providerSubscriptionId);
+      if (subRow) resolvedCommunityId = subRow.communityId;
+    }
+  }
+
+  if (!resolvedCommunityId && resolvedOwnerId) {
+    const firstOwned = (db.communities || []).find((c) => c.ownerId === resolvedOwnerId);
+    if (firstOwned) resolvedCommunityId = firstOwned.id;
+  }
+
+  if (!resolvedCommunityId && !resolvedOwnerId) {
     return {
       valid: false,
       provider: 'whop',
       statusCode: 400,
-      error: 'Unable to resolve target communityId from Whop metadata or pending checkout'
+      error: 'Unable to resolve target workspace/community from Whop metadata or pending checkout'
     };
   }
 
@@ -305,10 +369,13 @@ export function verifyWhopWebhook(
     eventType: action,
     eventId: webhookId || payload.id || `whop_evt_${Date.now()}`,
     communityId: resolvedCommunityId,
+    billingWorkspaceId: resolvedWorkspaceId,
+    ownerUserId: resolvedOwnerId,
     checkoutId: resolvedCheckoutId,
     planId: payloadPlanId || expectedPlanId,
     tier,
     status,
+    cancelAtPeriodEnd,
     providerSubscriptionId,
     providerCustomerId,
     periodStart,
@@ -318,7 +385,7 @@ export function verifyWhopWebhook(
 }
 
 /**
- * Verify Gumroad Webhook as modular backup if Whop payouts are unavailable
+ * Verify Gumroad Webhook as modular backup
  */
 export function verifyGumroadWebhook(formData: Record<string, any>, explicitEnv?: CloudflareEnv): WebhookVerificationResult {
   const env = getRuntimeEnv(explicitEnv);
@@ -366,19 +433,21 @@ export function verifyGumroadWebhook(formData: Record<string, any>, explicitEnv?
 export function processVerifiedPaymentEvent(
   verification: WebhookVerificationResult
 ): { success: boolean; message: string; duplicate?: boolean } {
-  if (!verification.valid || !verification.communityId) {
+  if (!verification.valid || (!verification.communityId && !verification.ownerUserId)) {
     return { success: false, message: verification.error || 'Invalid webhook event verification' };
   }
 
   const db = getDatabase();
-  const communityExists = db.communities.some((c) => c.id === verification.communityId);
-  if (!communityExists) {
+  const targetCommId =
+    verification.communityId ||
+    (verification.ownerUserId ? db.communities.find((c) => c.ownerId === verification.ownerUserId)?.id : undefined);
+
+  if (!targetCommId || !db.communities.some((c) => c.id === targetCommId)) {
     return { success: false, message: `Target community "${verification.communityId}" does not exist` };
   }
 
   if (!db.webhookEvents) db.webhookEvents = [];
 
-  // Idempotency check: Reject duplicate event IDs
   const existingEvent = db.webhookEvents.find(
     (e) => e.eventId === verification.eventId && e.provider === verification.provider
   );
@@ -394,10 +463,15 @@ export function processVerifiedPaymentEvent(
   const nextMonth = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
 
   if (verification.tier === 'free' || verification.status === 'canceled') {
-    downgradeToFree(verification.communityId, `Webhook event: ${verification.eventType}`);
+    downgradeToFree(targetCommId, `Webhook event: ${verification.eventType}`, {
+      cancelAtPeriodEnd: verification.cancelAtPeriodEnd,
+      currentPeriodEnd: verification.periodEnd,
+      ownerUserId: verification.ownerUserId
+    });
   } else {
     applySubscriptionUpdate({
-      communityId: verification.communityId,
+      communityId: targetCommId,
+      ownerUserId: verification.ownerUserId,
       provider: verification.provider,
       tier: verification.tier || 'pro',
       status: verification.status || 'active',
@@ -406,9 +480,10 @@ export function processVerifiedPaymentEvent(
       providerPlanId: verification.planId,
       eventId: verification.eventId,
       currentPeriodStart: verification.periodStart || now.toISOString(),
-      currentPeriodEnd: verification.periodEnd || nextMonth.toISOString()
+      currentPeriodEnd: verification.periodEnd || nextMonth.toISOString(),
+      cancelAtPeriodEnd: verification.cancelAtPeriodEnd ?? false
     });
-    dbOperations.completePendingCheckout(verification.communityId, verification.checkoutId);
+    dbOperations.completePendingCheckout(targetCommId, verification.checkoutId, verification.billingWorkspaceId);
   }
 
   db.webhookEvents.push({
@@ -416,7 +491,7 @@ export function processVerifiedPaymentEvent(
     provider: verification.provider,
     eventId: verification.eventId || `evt_${Date.now()}`,
     eventType: verification.eventType || 'unknown',
-    communityId: verification.communityId,
+    communityId: targetCommId,
     payload: verification.rawPayload,
     processed: true,
     processedAt: now.toISOString(),
@@ -424,5 +499,5 @@ export function processVerifiedPaymentEvent(
   });
 
   saveDatabase(db);
-  return { success: true, message: `Successfully processed ${verification.eventType} for ${verification.communityId}` };
+  return { success: true, message: `Successfully processed ${verification.eventType} for ${targetCommId}` };
 }

@@ -1,11 +1,18 @@
 // Community OS — Comprehensive Remediation E2E Verification Suite
 import crypto from 'crypto';
-import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import { spawn } from 'child_process';
 
-const BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:3000';
-const TG_SECRET = (process.env.TELEGRAM_WEBHOOK_SECRET || 'test_secret').trim().replace(/[^A-Za-z0-9_-]/g, '');
-const WHOP_SECRET = process.env.WHOP_WEBHOOK_SECRET || '';
-const CRON_SECRET = process.env.CRON_SECRET || '';
+const SELF_HOST = process.argv.includes('--self-host');
+const SKIP_BUILD = process.argv.includes('--skip-build');
+const SELF_HOST_PORT = 3097;
+const DB_PATH = path.resolve(process.cwd(), 'data/community_os_db.json');
+
+let BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:3000';
+const TG_SECRET = (process.env.TELEGRAM_WEBHOOK_SECRET || 'ephemeral_tg_sec_remediation').trim().replace(/[^A-Za-z0-9_-]/g, '');
+let WHOP_SECRET = process.env.WHOP_WEBHOOK_SECRET || (SELF_HOST ? `whsec_${crypto.randomBytes(24).toString('base64')}` : '');
+const CRON_SECRET = process.env.CRON_SECRET || (SELF_HOST ? 'ephemeral_cron_secret_remediation' : '');
 
 let passed = 0;
 let failed = 0;
@@ -20,11 +27,13 @@ function check(cond, msg, detail = '') {
   }
 }
 
-async function jsonPost(path, body, cookie = '', extraHeaders = {}) {
-  const res = await fetch(`${BASE_URL}${path}`, {
+async function jsonPost(pathStr, body, cookie = '', extraHeaders = {}) {
+  const isWebhook = pathStr.startsWith('/api/telegram/webhook') || pathStr.startsWith('/api/discord/interactions') || pathStr.startsWith('/api/webhooks/');
+  const res = await fetch(`${BASE_URL}${pathStr}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(!isWebhook ? { Origin: new URL(BASE_URL).origin } : {}),
       ...(cookie ? { Cookie: cookie } : {}),
       ...extraHeaders
     },
@@ -198,7 +207,7 @@ async function run() {
     headers: buildWhopHeaders(correlatedEvtId, correlatedBody),
     body: correlatedBody
   });
-  const commASubAfter = await (await fetch(`${BASE_URL}/api/billing/subscription?communityId=${commAId}`)).json();
+  const commASubAfter = await (await fetch(`${BASE_URL}/api/billing/subscription?communityId=${commAId}`, { headers: { Cookie: ownerA.cookie } })).json();
   check(
     correlatedRes.status === 200 && commASubAfter.subscription?.tier === 'pro',
     'Billing Correlation: Whop webhook matched PendingCheckout ID and upgraded Owner Alpha to Pro'
@@ -407,7 +416,65 @@ async function run() {
   if (failed > 0) process.exit(1);
 }
 
-run().catch((err) => {
+async function waitForServer(url, timeoutMs = 35000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await fetch(`${url}/api/health`);
+      if (r.ok) return true;
+    } catch {
+      // poll
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  return false;
+}
+
+async function main() {
+  const dbBackup = fs.existsSync(DB_PATH) ? fs.readFileSync(DB_PATH, 'utf8') : null;
+  let child = null;
+  try {
+    if (SELF_HOST) {
+      BASE_URL = `http://127.0.0.1:${SELF_HOST_PORT}`;
+      const testEnv = {
+        ...process.env,
+        NODE_ENV: 'production',
+        NEXT_DIST_DIR: '.next-test',
+        APP_URL: BASE_URL,
+        NEXT_PUBLIC_APP_URL: BASE_URL,
+        TELEGRAM_WEBHOOK_SECRET: TG_SECRET,
+        WHOP_WEBHOOK_SECRET: WHOP_SECRET,
+        CRON_SECRET,
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_ROLE_KEY: '',
+        SUPABASE_SECRET_KEY: ''
+      };
+      if (!SKIP_BUILD) {
+        await new Promise((resolve, reject) => {
+          const b = spawn('./node_modules/.bin/next', ['build'], { env: testEnv, stdio: 'pipe' });
+          let out = '';
+          b.stdout?.on('data', (d) => { out += d.toString(); });
+          b.stderr?.on('data', (d) => { out += d.toString(); });
+          b.on('close', (c) => (c === 0 ? resolve(true) : reject(new Error(out.slice(-1200)))));
+        });
+      }
+      let logs = '';
+      child = spawn('./node_modules/.bin/next', ['start', '-p', String(SELF_HOST_PORT)], { env: testEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      child.stdout?.on('data', (d) => { logs += d.toString(); });
+      child.stderr?.on('data', (d) => { logs += d.toString(); });
+      const ready = await waitForServer(BASE_URL, 40000);
+      if (!ready) throw new Error(`Server failed to start:\n${logs.slice(-1200)}`);
+    }
+    await run();
+  } finally {
+    if (child) child.kill('SIGTERM');
+    if (dbBackup !== null) {
+      fs.writeFileSync(DB_PATH, dbBackup, 'utf8');
+    }
+  }
+}
+
+main().catch((err) => {
   console.error('[FATAL]', err);
   process.exit(1);
 });

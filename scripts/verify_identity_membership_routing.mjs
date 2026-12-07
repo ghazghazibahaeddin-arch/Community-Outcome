@@ -527,6 +527,7 @@ async function main() {
   let child = null;
   const baseUrl = SELF_HOST ? `http://127.0.0.1:${APP_PORT}` : process.env.TEST_BASE_URL;
   const tgSecret = `ephemeral_tg_sec_${crypto.randomBytes(8).toString('hex')}`;
+  const whopSecret = `whsec_${crypto.randomBytes(24).toString('base64')}`;
 
   try {
     if (SELF_HOST) {
@@ -542,16 +543,14 @@ async function main() {
         DISCORD_API_BASE_URL: `http://127.0.0.1:${MOCK_DISCORD_PORT}`,
         DISCORD_OAUTH_BASE_URL: `http://127.0.0.1:${MOCK_DISCORD_PORT}`,
         TELEGRAM_API_BASE_URL: `http://127.0.0.1:${MOCK_TELEGRAM_PORT}`,
-        TELEGRAM_OIDC_BASE_URL: `http://127.0.0.1:${MOCK_TELEGRAM_PORT}`,
         DISCORD_CLIENT_ID: '1565501338597462099',
         DISCORD_CLIENT_SECRET: 'mock_discord_client_secret',
         DISCORD_BOT_TOKEN: 'mock_discord_bot_token',
         DISCORD_PUBLIC_KEY: pubHex,
         TELEGRAM_BOT_TOKEN: MOCK_TELEGRAM_BOT_TOKEN,
         TELEGRAM_BOT_USERNAME: 'CommunityOutcomeBot',
-        TELEGRAM_OIDC_CLIENT_ID: '9018720052',
-        TELEGRAM_OIDC_CLIENT_SECRET: 'mock_tg_oidc_secret',
         TELEGRAM_WEBHOOK_SECRET: tgSecret,
+        WHOP_WEBHOOK_SECRET: whopSecret,
         SUPABASE_URL: '',
         SUPABASE_SERVICE_ROLE_KEY: '',
         SUPABASE_SECRET_KEY: ''
@@ -598,7 +597,7 @@ async function main() {
     const sarahCookie = sarahLogin.cookie;
     check(sarahLogin.res.status === 200 && Boolean(sarahCookie), 'Setup: Sarah signed in');
 
-    // Verify Telegram Login SDK config & retired legacy OIDC authorize endpoint
+    // Verify Telegram Login Widget config & retired legacy OIDC authorize endpoint
     const tgConfigRes = await httpJson(baseUrl, '/api/auth/telegram/config', 'GET');
     const tgConfigCookies = getSetCookies(tgConfigRes.res);
     const tgNonceCookie = tgConfigCookies.find((h) => h.startsWith('cos_tg_login_nonce=')) || '';
@@ -607,21 +606,61 @@ async function main() {
     check(
       tgConfigRes.res.status === 200 &&
         tgConfigRes.data?.isConfigured === true &&
-        tgConfigRes.data?.authMode === 'telegram_login' &&
-        tgConfigRes.data?.sdkUrl === 'https://telegram.org/js/telegram-login.js' &&
-        tgConfigRes.data?.clientId === '9018720052' &&
+        tgConfigRes.data?.authMode === 'telegram_widget' &&
+        tgConfigRes.data?.widgetUrl === 'https://telegram.org/js/telegram-widget.js?22' &&
         tgConfigRes.data?.botUsername === 'CommunityOutcomeBot' &&
-        Boolean(tgConfigRes.data?.nonce) &&
-        /HttpOnly/i.test(tgNonceCookie) &&
+        !tgNonceCookie &&
         String(tgConfigRes.data?.loginEndpoint || '').endsWith('/api/auth/telegram/login'),
-      'Auth Config: /api/auth/telegram/config exposes telegram-login.js SDK config + HttpOnly nonce cookie without secrets'
+      'Auth Config: /api/auth/telegram/config exposes Telegram Login Widget config without OIDC nonce cookies'
     );
     check(
       tgAuthorizePostRes.res.status === 410 &&
         isRedirect(tgAuthorizeGetRes.res.status) &&
+        tgAuthorizeGetRes.location.includes('auth_method=telegram_widget') &&
         !tgAuthorizeGetRes.location.includes('oauth.telegram.org'),
-      'Auth Retire: Legacy OIDC /authorize redirect flow is retired (returns 410 POST & safe app redirect GET)'
+      'Auth Retire: Legacy OIDC /authorize redirect flow is retired (410 POST & widget redirect GET)'
     );
+
+    // Free plan caps Sarah at 1 community until upgraded to Pro
+    const createSecondFreeBlocked = await httpJson(baseUrl, '/api/data', 'POST', {
+      action: 'create_community',
+      payload: {
+        name: 'Builders Guild Beta',
+        description: 'Should be blocked on Free plan before Whop Pro upgrade.',
+        category: 'Engineering',
+        ownerId: 'usr_sarah'
+      }
+    }, sarahCookie);
+    check(
+      createSecondFreeBlocked.res.status === 403,
+      'Plan Cap: Free owner blocked from creating a 2nd community (403)'
+    );
+
+    // Upgrade Sarah workspace via signed Whop Standard Webhook so multi-community routing tests can create 2nd/3rd communities
+    const whopEvtId = `evt_sarah_pro_${Date.now()}`;
+    const whopTs = String(Math.floor(Date.now() / 1000));
+    const whopRawBody = JSON.stringify({
+      action: 'membership.went_valid',
+      id: whopEvtId,
+      data: {
+        id: `sub_sarah_${Date.now()}`,
+        plan_id: 'plan_EnLTk9EEABS5m',
+        custom_metadata: { community_id: 'comm_devforge', owner_user_id: 'usr_sarah' }
+      }
+    });
+    const whopKey = Buffer.from(whopSecret.replace(/^whsec_/, ''), 'base64');
+    const whopSig = crypto.createHmac('sha256', whopKey).update(`${whopEvtId}.${whopTs}.${whopRawBody}`, 'utf8').digest('base64');
+    const whopUpgradeRes = await fetch(`${baseUrl}/api/webhooks/whop`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'webhook-id': whopEvtId,
+        'webhook-timestamp': whopTs,
+        'webhook-signature': `v1,${whopSig}`
+      },
+      body: whopRawBody
+    });
+    check(whopUpgradeRes.status === 200, 'Setup: Upgraded Sarah workspace to Pro via signed Whop webhook');
 
     const createSecond = await httpJson(baseUrl, '/api/data', 'POST', {
       action: 'create_community',
@@ -633,7 +672,7 @@ async function main() {
       }
     }, sarahCookie);
     const secondCommId = createSecond.data?.result?.id;
-    check(createSecond.res.status === 200 && Boolean(secondCommId), 'Setup: Created second community Builders Guild Beta');
+    check(createSecond.res.status === 200 && Boolean(secondCommId), 'Setup: Created second community Builders Guild Beta after Pro upgrade');
 
     const SECOND_DISCORD_GUILD_ID = 'guild_beta_88201';
     const SECOND_TG_CHAT_ID = '-1008820199';
@@ -1066,82 +1105,40 @@ async function main() {
     testD.cookie = testDReloginGet.cookie;
 
     // -----------------------------------------------------------------------
-    // TEST D-SDK: Official telegram-login.js SDK (id_token JWKS + HttpOnly Nonce) Flow
+    // TEST D-WIDGET: Telegram Login Widget HMAC-SHA256 & 410 on Retired id_token
     // -----------------------------------------------------------------------
-    console.log('\n--- Test D-SDK: Official telegram-login.js id_token + JWKS + Nonce Verification ---');
-    const sdkSuccess = await runTelegramLoginSdk(baseUrl, mock, {
+    console.log('\n--- Test D-WIDGET: Telegram Login Widget HMAC-SHA256 & Retired OIDC/id_token Rejection ---');
+    const widgetSuccess = await runTelegramWidgetLogin(baseUrl, {
       id: 9910666,
-      sub: '999999999999999999', // distinct sub to confirm payload.id is used over payload.sub
-      username: 'tg_sdk_builder',
-      name: 'Tariq Telegram SDK'
+      username: 'tg_widget_builder',
+      firstName: 'Tariq',
+      lastName: 'Widget'
     });
-    const meSdk = await httpJson(baseUrl, '/api/auth/me', 'GET', null, sdkSuccess.cookie);
+    const meWidget = await httpJson(baseUrl, '/api/auth/me', 'GET', null, widgetSuccess.cookie);
     check(
-      sdkSuccess.res.status === 200 &&
-        sdkSuccess.data?.authMethod === 'telegram_login_js' &&
-        String(sdkSuccess.data?.nextUrl || '').includes('discovery=none') &&
-        meSdk.data?.authenticated === true &&
-        meSdk.data?.user?.identities?.telegramId === '9910666',
-      'Telegram Login SDK: POST /api/auth/telegram/login verifies id_token via JWKS, prefers payload.id over sub, and persists session',
-      `status=${sdkSuccess.res.status} data=${JSON.stringify(sdkSuccess.data)} me=${JSON.stringify(meSdk.data)}`
+      widgetSuccess.res.status === 200 &&
+        widgetSuccess.data?.authMethod === 'telegram_widget_hmac' &&
+        String(widgetSuccess.data?.nextUrl || '').includes('discovery=none') &&
+        meWidget.data?.authenticated === true &&
+        meWidget.data?.user?.identities?.telegramId === '9910666',
+      'Telegram Login Widget: POST /api/auth/telegram/login verifies HMAC-SHA256 widget payload and persists session',
+      `status=${widgetSuccess.res.status} data=${JSON.stringify(widgetSuccess.data)} me=${JSON.stringify(meWidget.data)}`
     );
 
-    // Replaying the exact same id_token after nonce cookie consumption must fail (401)
-    const sdkReplay = await httpJson(
-      baseUrl,
-      '/api/auth/telegram/login',
-      'POST',
-      { id_token: sdkSuccess.idToken },
-      sdkSuccess.cookie
-    );
-    check(
-      sdkReplay.res.status === 401,
-      'Telegram SDK Security: Replaying consumed id_token without fresh nonce rejected (401)'
-    );
-
-    const sdkNoCookie = await runTelegramLoginSdk(baseUrl, mock, {
-      id: 9910667,
-      omitNonceCookie: true
+    const retiredIdTokenRes = await httpJson(baseUrl, '/api/auth/telegram/login', 'POST', {
+      id_token: 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.fake'
     });
     check(
-      sdkNoCookie.res.status === 401 && !sdkNoCookie.cookie.includes('community_os_session='),
-      'Telegram SDK Security: Missing HttpOnly nonce cookie rejected (401)'
+      retiredIdTokenRes.res.status === 410,
+      'Auth Retire: Legacy id_token payload to /api/auth/telegram/login rejected with 410 Gone'
     );
 
-    const sdkBadJwt = await runTelegramLoginSdk(baseUrl, mock, {
-      id: 9910668,
-      tamperJwt: true
-    });
+    const retiredCbCodeRes = await httpManual(baseUrl, '/api/auth/telegram/callback?code=legacy_oidc_code&state=legacy');
     check(
-      sdkBadJwt.res.status === 401 && !sdkBadJwt.cookie.includes('community_os_session='),
-      'Telegram SDK Security: Tampered ID token JWT signature rejected (401)'
-    );
-
-    const sdkWrongNonce = await runTelegramLoginSdk(baseUrl, mock, {
-      id: 9910669,
-      wrongNonce: true
-    });
-    check(
-      sdkWrongNonce.res.status === 401 && !sdkWrongNonce.cookie.includes('community_os_session='),
-      'Telegram SDK Security: Mismatched ID token nonce rejected (401)'
-    );
-
-    const sdkExpiredJwt = await runTelegramLoginSdk(baseUrl, mock, {
-      id: 9910670,
-      expired: true
-    });
-    check(
-      sdkExpiredJwt.res.status === 401 && !sdkExpiredJwt.cookie.includes('community_os_session='),
-      'Telegram SDK Security: Expired ID token JWT rejected (401)'
-    );
-
-    const sdkWrongAud = await runTelegramLoginSdk(baseUrl, mock, {
-      id: 9910671,
-      wrongAudience: true
-    });
-    check(
-      sdkWrongAud.res.status === 401 && !sdkWrongAud.cookie.includes('community_os_session='),
-      'Telegram SDK Security: Wrong audience ID token JWT rejected (401)'
+      isRedirect(retiredCbCodeRes.res.status) &&
+        retiredCbCodeRes.location.includes('auth_method=telegram_widget') &&
+        !retiredCbCodeRes.location.includes('oauth.telegram.org'),
+      'Auth Retire: Legacy GET /api/auth/telegram/callback?code=... redirects cleanly to Login Widget prompt'
     );
 
     // -----------------------------------------------------------------------

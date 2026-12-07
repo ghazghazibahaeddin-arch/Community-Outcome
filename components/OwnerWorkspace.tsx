@@ -22,12 +22,14 @@ import {
   OwnerActionItem,
   UserRole,
   DataMode,
+  BillingWorkspace,
   CommunitySubscription,
   PlanEntitlements,
   ScheduledPost,
   CommunityApiKey,
   OutboundWebhook,
-  WebhookDelivery
+  WebhookDelivery,
+  WorkspaceSummary
 } from '@/lib/types';
 import {
   ShieldAlert,
@@ -98,8 +100,14 @@ interface OwnerWorkspaceProps {
       membersCount: number;
       discordServersCount: number;
       telegramGroupsCount: number;
+      communitiesCount?: number;
     };
   };
+  billingWorkspace?: BillingWorkspace;
+  workspaceSummary?: WorkspaceSummary;
+  ownedCommunities?: Community[];
+  checkoutNotice?: 'pending' | 'success' | null;
+  onDismissCheckoutNotice?: () => void;
   onRefresh: () => void;
   onSelectTab: (tab: string) => void;
   onSwitchToMemberSpace?: () => void;
@@ -146,6 +154,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   lang,
   subscription,
   entitlements,
+  billingWorkspace,
+  workspaceSummary,
+  ownedCommunities = [],
+  checkoutNotice,
+  onDismissCheckoutNotice,
   onRefresh,
   onSelectTab,
   onSwitchToMemberSpace,
@@ -1067,7 +1080,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           { id: 'config', label: 'Rules & Taxonomy' },
           { id: 'audit', label: 'Audit & Export' },
           { id: 'pro_studio', label: lang === 'ar' ? 'استوديو Pro' : 'Pro Studio', icon: Sparkles, highlight: 'indigo' },
-          { id: 'pricing', label: subscription?.tier === 'pro' ? 'Plans (PRO)' : 'Plans ($15/mo)', icon: Sparkles, highlight: 'amber' }
+          { id: 'pricing', label: (workspaceSummary?.effectiveTier || subscription?.tier) === 'pro' ? 'Plans (PRO)' : 'Plans & Billing', icon: Sparkles, highlight: 'amber' }
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeSection === tab.id;
@@ -1109,12 +1122,34 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
         </div>
       )}
 
+      {isOwnerOrAdmin &&
+        (workspaceSummary?.mamLimitReached || workspaceSummary?.mamWarningReached || workspaceSummary?.overFreeCap?.any) && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3.5 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span>
+              {workspaceSummary.mamLimitReached
+                ? `Workspace Monthly Active Members cap reached (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit}). Upgrade to Pro to expand capacity.`
+                : workspaceSummary.overFreeCap?.any
+                  ? 'Workspace exceeds Free plan caps — extra connections are paused safely until upgraded or switched.'
+                  : `Workspace approaching MAM limit (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit} · ${workspaceSummary.mamPercentage}%).`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveSection('pricing')}
+              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+            >
+              View Plans &amp; Limits
+            </button>
+          </div>
+        )}
+
       {/* SECTION: CONNECT YOUR COMMUNITY */}
       {activeSection === 'connect' && (
         <CommunityConnectionCenter
           community={community}
           currentUser={currentUser}
           currentUserRole={currentUserRole}
+          workspaceSummary={workspaceSummary}
+          ownedCommunities={ownedCommunities}
           lang={lang}
           onRefresh={onRefresh}
         />
@@ -1126,6 +1161,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           community={community}
           subscription={subscription}
           entitlements={entitlements}
+          billingWorkspace={billingWorkspace}
+          workspaceSummary={workspaceSummary}
+          ownedCommunities={ownedCommunities}
+          checkoutNotice={checkoutNotice}
+          onDismissCheckoutNotice={onDismissCheckoutNotice}
           isOwner={isOwnerOrAdmin}
           lang={lang}
           onRefresh={onRefresh}
@@ -2645,7 +2685,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               <div className="space-y-1">
                 <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                   <Sparkles className="h-4 w-4" />
-                  <span>Community Pro Required ($15/month)</span>
+                  <span>Community Pro Plan Required</span>
                 </h3>
                 <p className="text-xs text-slate-300">
                   Scheduled bot publishing, community API keys, signed outbound webhooks, and white-label branding are unlocked on Community Pro.
@@ -2656,7 +2696,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                 onClick={() => setActiveSection('pricing')}
                 className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
               >
-                Upgrade to Pro ($15/mo)
+                View Pro Plan
               </button>
             </div>
           )}

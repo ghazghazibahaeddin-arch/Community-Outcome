@@ -10,7 +10,11 @@ import {
   signCookiePayload
 } from '@/lib/services/securityConfig';
 import { sanitizeReturnTo } from '@/lib/services/validation';
-import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
+import {
+  MEMBER_CAPACITY_MESSAGE,
+  trackMonthlyActiveMemberForCommunity,
+  verifyCommunityEntitlement
+} from '@/lib/services/subscriptionService';
 import { User } from '@/lib/types';
 import { getRuntimeEnv } from '@/lib/env';
 import { getClientIp } from '@/lib/services/rateLimit';
@@ -224,7 +228,29 @@ export async function GET(req: NextRequest, _context?: any) {
         );
       }
 
-      const sync = dbOperations.syncDiscordUserGuildMemberships(existingUser.id, discordUser.id, userGuilds);
+      const mamBlocked = new Map<string, string>();
+      const guildIdSet = new Set(userGuilds.map((g) => String(g.id || '').trim()).filter(Boolean));
+      for (const comm of db.communities) {
+        if (comm.ownerId === existingUser.id) continue;
+        const hasGuildMatch =
+          (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) ||
+          (comm.connectedDiscordServers || []).some((s) => s.serverId && guildIdSet.has(s.serverId));
+        if (!hasGuildMatch) continue;
+        const mamRes = await trackMonthlyActiveMemberForCommunity({
+          communityId: comm.id,
+          userId: existingUser.id,
+          platform: 'discord',
+          externalUserId: discordUser.id,
+          explicitEnv: env
+        });
+        if (!mamRes.allowed) {
+          mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
+        }
+      }
+
+      const sync = dbOperations.syncDiscordUserGuildMemberships(existingUser.id, discordUser.id, userGuilds, {
+        mamBlockedCommunityIds: mamBlocked
+      });
       const persistRes = await persistDatabaseNow(env);
       if (!persistRes.ok) {
         return clearStateCookie(
@@ -336,8 +362,29 @@ export async function GET(req: NextRequest, _context?: any) {
       }
     }
 
-    // Reconcile verified guild memberships against active Community OS Discord servers
-    const sync = dbOperations.syncDiscordUserGuildMemberships(user.id, discordUser.id, userGuilds);
+    // Reconcile verified guild memberships against active Community OS Discord servers with atomic MAM check
+    const mamBlocked = new Map<string, string>();
+    const guildIdSet = new Set(userGuilds.map((g) => String(g.id || '').trim()).filter(Boolean));
+    for (const comm of db.communities) {
+      if (comm.ownerId === user.id) continue;
+      const hasGuildMatch =
+        (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) ||
+        (comm.connectedDiscordServers || []).some((s) => s.serverId && guildIdSet.has(s.serverId));
+      if (!hasGuildMatch) continue;
+      const mamRes = await trackMonthlyActiveMemberForCommunity({
+        communityId: comm.id,
+        userId: user.id,
+        platform: 'discord',
+        externalUserId: discordUser.id,
+        explicitEnv: env
+      });
+      if (!mamRes.allowed) {
+        mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
+      }
+    }
+    const sync = dbOperations.syncDiscordUserGuildMemberships(user.id, discordUser.id, userGuilds, {
+      mamBlockedCommunityIds: mamBlocked
+    });
     const session = createSession(user.id, req.headers.get('user-agent') || undefined, getClientIp(req), {
       provider: 'discord',
       externalUserId: discordUser.id,

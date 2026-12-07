@@ -703,65 +703,57 @@ async function runTests() {
     'Background Services: Singleton PID lock active to prevent duplicate Telegram polling workers & 409 conflicts'
   );
 
-  // 20. Telegram Auth Config: Exposes OIDC protocol, Client ID, and exact BotFather Allowed Redirect URL
+  // 20. Telegram Auth Config: Exposes Login Widget protocol and BotFather /setdomain instructions
   const tgConfigRes = await fetch(`${BASE_URL}/api/auth/telegram/config`);
   const tgConfigData = await tgConfigRes.json();
   assert(
     tgConfigData.success &&
-    tgConfigData.protocol?.includes('OpenID Connect') &&
-    tgConfigData.allowedRedirectUrl?.includes('/api/auth/telegram/callback') &&
+    tgConfigData.authMode === 'telegram_widget' &&
+    tgConfigData.widgetUrl === 'https://telegram.org/js/telegram-widget.js?22' &&
+    tgConfigData.loginEndpoint?.includes('/api/auth/telegram/login') &&
     tgConfigData.botFatherInstructions.length > 0,
-    'Authentication: Telegram config endpoint exposes official OpenID Connect protocol and exact BotFather Allowed Redirect URL'
+    'Authentication: Telegram config endpoint exposes Telegram Login Widget protocol and BotFather /setdomain guidance'
   );
 
-  // 21. Telegram OIDC Authorization Flow with PKCE S256: Generates valid auth URL and session state cookie
+  // 21. Legacy Telegram OIDC Authorize endpoint retired: safely redirects to Telegram Login Widget UI
   const tgAuthInitRes = await fetch(`${BASE_URL}/api/auth/telegram/authorize`, {
     redirect: 'manual'
   });
   const tgAuthLocation = tgAuthInitRes.headers.get('location') || '';
-  const tgStateCookieHeader = tgAuthInitRes.headers.get('set-cookie') || '';
-  const hasCodeChallenge = tgAuthLocation.includes('code_challenge=') && tgAuthLocation.includes('code_challenge_method=S256');
-  const hasStateAndNonce = tgAuthLocation.includes('state=') && tgAuthLocation.includes('nonce=');
-  const setsStateCookie = tgStateCookieHeader.includes('community_os_tg_oidc_state') && tgStateCookieHeader.includes('HttpOnly');
-
   assert(
     (tgAuthInitRes.status === 302 || tgAuthInitRes.status === 307) &&
-    tgAuthLocation.startsWith('https://oauth.telegram.org/auth') &&
-    hasCodeChallenge &&
-    hasStateAndNonce &&
-    setsStateCookie,
-    'Authentication: Telegram OIDC authorize route initiated PKCE S256 flow with code_challenge, state, nonce, and HttpOnly cookie'
+    tgAuthLocation.includes('auth_method=telegram_widget') &&
+    !tgAuthLocation.includes('oauth.telegram.org'),
+    'Authentication: Legacy Telegram OIDC /authorize safely redirects to Telegram Login Widget'
   );
 
-  // Extract OIDC state cookie to simulate callback
-  let tgOidcCookie = '';
-  const cookieMatch = tgStateCookieHeader.match(/community_os_tg_oidc_state=([^;]+)/);
-  if (cookieMatch) {
-    tgOidcCookie = `community_os_tg_oidc_state=${cookieMatch[1]}`;
-  }
-  const decodedStateJson = JSON.parse(decodeURIComponent(cookieMatch[1]));
+  // 22. Telegram Login Widget HMAC-SHA256 Verification
+  const authDateSec = Math.floor(Date.now() / 1000);
+  const botToken = process.env.TELEGRAM_BOT_TOKEN || '';
+  const tgUserFields = {
+    auth_date: authDateSec,
+    first_name: 'Telegram',
+    id: 88921029,
+    username: 'tg_88921029'
+  };
+  const checkStr = Object.keys(tgUserFields)
+    .sort()
+    .map((k) => `${k}=${tgUserFields[k]}`)
+    .join('\n');
+  const tgSecretKey = crypto.createHash('sha256').update(botToken).digest();
+  const tgHash = crypto.createHmac('sha256', tgSecretKey).update(checkStr).digest('hex');
 
-  // 22. Telegram OIDC Callback with PKCE Exchange and JWKS Signature Verification
-  const testNonce = decodedStateJson.nonce;
-  const mockCode = `mock_test_oidc_code_${testNonce}`;
-  const tgOidcCallbackRes = await fetch(
-    `${BASE_URL}/api/auth/telegram/callback?code=${mockCode}&state=${decodedStateJson.state}`,
-    {
-      headers: { Cookie: tgOidcCookie },
-      redirect: 'manual'
-    }
-  );
-  const callbackLocation = tgOidcCallbackRes.headers.get('location') || '';
-  const sessionCookieHeader = tgOidcCallbackRes.headers.get('set-cookie') || '';
+  const tgWidgetLoginRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: new URL(BASE_URL).origin },
+    body: JSON.stringify({ ...tgUserFields, hash: tgHash })
+  });
+  const sessionCookieHeader = tgWidgetLoginRes.headers.get('set-cookie') || '';
   const hasSessionCookie = sessionCookieHeader.includes('community_os_session=') && sessionCookieHeader.includes('HttpOnly');
-  const noTokenInUrl = !callbackLocation.includes('session_token=');
 
   assert(
-    (tgOidcCallbackRes.status === 302 || tgOidcCallbackRes.status === 307) &&
-    callbackLocation.includes('login_success=true') &&
-    noTokenInUrl &&
-    hasSessionCookie,
-    'Authentication: Telegram OIDC callback verified RS256 JWKS token, created user session, and set HttpOnly SameSite=Lax cookie without exposing token in URL'
+    tgWidgetLoginRes.status === 200 && hasSessionCookie,
+    'Authentication: Telegram Login Widget HMAC-SHA256 login created user session and set HttpOnly SameSite=Lax cookie'
   );
 
   // Extract session cookie from Telegram login for persistence test
@@ -772,15 +764,15 @@ async function runTests() {
   }
 
   // 23. Cookie-Only Session Persistence (No localStorage needed): Session survives across refreshes
-  const persistentDataRes = await fetch(`${BASE_URL}/api/data?communityId=comm_devforge`, {
+  const persistentDataRes = await fetch(`${BASE_URL}/api/auth/me`, {
     headers: {
       Cookie: tgSessionCookie
     }
   });
   const persistentDataJson = await persistentDataRes.json();
   assert(
-    persistentDataJson.success &&
-    persistentDataJson.data.authUser?.identities?.telegramId === 'tg_88921029',
+    persistentDataJson.authenticated &&
+    persistentDataJson.user?.identities?.telegramId === '88921029',
     'Session Persistence: HttpOnly SameSite=Lax cookie seamlessly restores authenticated session on refresh without localStorage'
   );
 
@@ -797,31 +789,29 @@ async function runTests() {
     'Security Invariant: Discord redirect URI uses fixed allowlisted APP_URL and strictly rejects untrusted Host/X-Forwarded-Host headers'
   );
 
-  // 25. Legacy HMAC Widget Deprecation: Informs callers that official OIDC flow is required
-  const legacyHmacRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+  // 25. Legacy OIDC id_token Retirement: Returns 410 directing callers to Telegram Login Widget HMAC-SHA256
+  const legacyOidcRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: '12345', hash: 'legacy_hash' })
+    headers: { 'Content-Type': 'application/json', Origin: new URL(BASE_URL).origin },
+    body: JSON.stringify({ id_token: 'legacy.oidc.token' })
   });
-  const legacyHmacData = await legacyHmacRes.json();
   assert(
-    legacyHmacRes.status === 400 && legacyHmacData.deprecated === true,
-    'Security Invariant: Legacy Telegram HMAC widget properly deprecated with 400 directing callers to official OIDC'
+    legacyOidcRes.status === 410,
+    'Security Invariant: Legacy OIDC id_token payload properly rejected with 410 Gone'
   );
 
-  // --- MONETIZATION & VIRAL GROWTH TESTS (Free + Community Pro $15/mo) ---
+  // --- MONETIZATION & VIRAL GROWTH TESTS (Free + Community Pro) ---
   console.log('\n--- Executing Monetization & Viral Growth Tests ---');
 
   // 26. Subscription Endpoint: Exposes Free Starter tier and Whop Pro checkout
-  const subRes = await fetch(`${BASE_URL}/api/billing/subscription?communityId=comm_devforge`);
+  const subRes = await fetch(`${BASE_URL}/api/billing/subscription?communityId=comm_preview`);
   const subData = await subRes.json();
   assert(
     subRes.status === 200 &&
     subData.success &&
-    subData.subscription.tier === 'free' &&
-    subData.checkout.priceMonthlyUsd === 15 &&
-    subData.checkout.checkoutUrl.includes('whop.com'),
-    'Monetization: Subscription endpoint returns active Free status, $15 pricing, and Whop Pro checkout link'
+    subData.plans?.free?.tier === 'free' &&
+    subData.checkout?.checkoutUrl?.includes('whop.com'),
+    'Monetization: Subscription endpoint returns Free Starter tier and Whop Pro checkout link'
   );
 
   // 27. Free Plan Entitlements: Enforces 1 Discord server limit on Free tier

@@ -12,8 +12,13 @@ import {
 import {
   getCommunitySubscription,
   getCommunityEntitlements,
+  getOwnerBillingWorkspace,
+  getBillingWorkspaceSummary,
+  getWhopPlanPricing,
+  trackMonthlyActiveMemberForCommunity,
   verifyCommunityEntitlement,
   trackReferralEvent,
+  MEMBER_CAPACITY_MESSAGE,
   WHOP_PRO_CHECKOUT_URL
 } from '@/lib/services/subscriptionService';
 import {
@@ -239,6 +244,9 @@ export async function GET(req: NextRequest, _context?: any) {
           identityChallenges: [],
           subscription: null,
           entitlements: null,
+          billingWorkspace: null,
+          workspaceSummary: null,
+          ownedCommunities: [],
           referrals: [],
           scheduledPosts: [],
           communityApiKeys: [],
@@ -411,7 +419,21 @@ export async function GET(req: NextRequest, _context?: any) {
         dataMode: dbOperations.getDataMode(),
         identityChallenges,
         subscription: currentCommunity ? getCommunitySubscription(currentCommunity.id) : null,
-        entitlements: currentCommunity ? getCommunityEntitlements(currentCommunity.id) : null,
+        entitlements: currentCommunity
+          ? await (async () => {
+              const rawEnt = getCommunityEntitlements(currentCommunity.id);
+              const pricing = await getWhopPlanPricing(env);
+              return {
+                ...rawEnt,
+                priceMonthlyUsd: rawEnt.tier === 'pro' ? pricing.priceMonthlyUsd : 0,
+                currency: pricing.currency,
+                priceSource: rawEnt.tier === 'pro' ? pricing.priceSource : ('fixed_free' as const)
+              };
+            })()
+          : null,
+        billingWorkspace: getOwnerBillingWorkspace(authUser.id),
+        workspaceSummary: getBillingWorkspaceSummary(currentCommunity?.ownerId || authUser.id),
+        ownedCommunities: accessibleCommunities.filter((c) => c.ownerId === authUser.id),
         referrals,
         scheduledPosts,
         communityApiKeys,
@@ -516,6 +538,26 @@ export async function POST(req: NextRequest, _context?: any) {
       return { ok: true, communityId: cid, role };
     };
 
+    const enforceMamForMemberAction = async (commId: string): Promise<NextResponse | null> => {
+      const targetComm = db.communities.find((c) => c.id === commId);
+      if (!targetComm || targetComm.ownerId === authUser!.id) {
+        return null;
+      }
+      const mamRes = await trackMonthlyActiveMemberForCommunity({
+        communityId: commId,
+        userId: authUser!.id,
+        platform: 'web',
+        explicitEnv: env
+      });
+      if (!mamRes.allowed) {
+        return NextResponse.json(
+          { success: false, error: mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE },
+          { status: 403 }
+        );
+      }
+      return null;
+    };
+
     let result: any = null;
 
     switch (action) {
@@ -542,17 +584,13 @@ export async function POST(req: NextRequest, _context?: any) {
 
         const existingOwnedCommunities = db.communities.filter((c) => c.ownerId === creatorId);
         if (existingOwnedCommunities.length >= 1) {
-          const hasProSubscription = existingOwnedCommunities.some((c) => {
-            const sub = getCommunitySubscription(c.id);
-            return sub.tier === 'pro' && sub.status === 'active';
-          });
-          if (!hasProSubscription && authUser?.platformRole !== 'platform_admin') {
+          const capCheck = verifyCommunityEntitlement(existingOwnedCommunities[0].id, 'create_community');
+          if (!capCheck.allowed) {
             return NextResponse.json(
               {
                 success: false,
-                error:
-                  'Free plan includes 1 community. Upgrade to Community Pro ($15/month) to create and govern multiple communities.',
-                upgradeUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(existingOwnedCommunities[0].id)}`
+                error: capCheck.reason,
+                upgradeUrl: capCheck.upgradeUrl
               },
               { status: 403 }
             );
@@ -614,17 +652,25 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
 
-        const memberLimitCheck = verifyCommunityEntitlement(payload.communityId, 'member_limit');
+        const memberLimitCheck = verifyCommunityEntitlement(payload.communityId, 'member_limit', undefined, {
+          userId,
+          platform: 'web'
+        });
         if (!memberLimitCheck.allowed) {
           return NextResponse.json(
             {
               success: false,
-              error: memberLimitCheck.reason,
-              upgradeUrl: memberLimitCheck.upgradeUrl
+              error:
+                targetComm.ownerId === userId
+                  ? memberLimitCheck.reason
+                  : memberLimitCheck.memberMessage || MEMBER_CAPACITY_MESSAGE,
+              ...(targetComm.ownerId === userId ? { upgradeUrl: memberLimitCheck.upgradeUrl } : {})
             },
             { status: 403 }
           );
         }
+        const mamJoinGuard = await enforceMamForMemberAction(payload.communityId);
+        if (mamJoinGuard) return mamJoinGuard;
 
         result = dbOperations.joinCommunity(payload.communityId, userId, {
           verificationMethod: 'manual'
@@ -649,6 +695,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const creatorId = authUser!.id;
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamReqGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamReqGuard) return mamReqGuard;
         if (!String(payload.title || '').trim()) {
           return NextResponse.json({ success: false, error: 'Request title is required' }, { status: 400 });
         }
@@ -731,6 +779,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const targetCommId = targetReqForOffer?.communityId || payload.communityId;
         const guard = requireActiveMember(targetCommId);
         if (!guard.ok) return guard.res;
+        const mamOfferGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamOfferGuard) return mamOfferGuard;
         if (payload.portfolioLinks) {
           const urlCheck = sanitizeUrlList(payload.portfolioLinks);
           if (!urlCheck.valid) {
@@ -948,6 +998,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const memberId = authUser!.id;
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamCntGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamCntGuard) return mamCntGuard;
         try {
           result = dbOperations.submitContribution({ ...payload, communityId: guard.communityId, memberId });
           const cComm = db.communities.find((c) => c.id === result.communityId);
@@ -1175,6 +1227,8 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        const mamVoteGuard = await enforceMamForMemberAction(poll.communityId);
+        if (mamVoteGuard) return mamVoteGuard;
         result = dbOperations.castVote(payload.pollId, payload.alternativeId, voterId);
         break;
       }
@@ -1401,6 +1455,8 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         const guard = requireActiveMember(expert.communityId || payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamAptGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamAptGuard) return mamAptGuard;
         if (!String(payload.requestedSlot || '').trim() || !String(payload.topic || '').trim()) {
           return NextResponse.json({ success: false, error: 'Slot and session topic are required' }, { status: 400 });
         }
@@ -1716,14 +1772,29 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'create_group_connection_challenge': {
         const actorId = authUser!.id;
-        const role = getUserRoleInCommunity(actorId, payload.communityId);
+        const commId = String(payload.communityId || '').trim();
+        const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json(
             { success: false, error: 'Unauthorized: only community owners can connect bots and groups' },
             { status: 403 }
           );
         }
-        result = dbOperations.createGroupConnectionChallenge(payload.communityId, actorId, payload.platform || 'telegram');
+        const targetPlatform = payload.platform === 'discord' ? 'discord' : 'telegram';
+        if (targetPlatform === 'telegram' && !payload.reconnect) {
+          const tgCapCheck = verifyCommunityEntitlement(
+            commId,
+            'telegram_group_connect',
+            payload.chatId ? String(payload.chatId) : undefined
+          );
+          if (!tgCapCheck.allowed) {
+            return NextResponse.json(
+              { success: false, error: tgCapCheck.reason, upgradeUrl: tgCapCheck.upgradeUrl },
+              { status: 403 }
+            );
+          }
+        }
+        result = dbOperations.createGroupConnectionChallenge(commId, actorId, targetPlatform);
         break;
       }
 
@@ -1740,12 +1811,20 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        const dcCapCheck = verifyCommunityEntitlement(commId, 'discord_server_connect', String(payload.serverId || '').trim());
+        if (!dcCapCheck.allowed) {
+          return NextResponse.json(
+            { success: false, error: dcCapCheck.reason, upgradeUrl: dcCapCheck.upgradeUrl },
+            { status: 403 }
+          );
+        }
         const dcConnectRes = dbOperations.connectDiscordGuild(
           commId,
           payload.serverId,
           payload.serverName,
           payload.channelId,
-          payload.permissions
+          payload.permissions,
+          actorId
         );
         if (!dcConnectRes.success) {
           return NextResponse.json(
@@ -1766,6 +1845,17 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 });
         }
+        const tgCapCheck = verifyCommunityEntitlement(
+          String(payload.communityId),
+          'telegram_group_connect',
+          String(payload.chatId || '').trim()
+        );
+        if (!tgCapCheck.allowed) {
+          return NextResponse.json(
+            { success: false, error: tgCapCheck.reason, upgradeUrl: tgCapCheck.upgradeUrl },
+            { status: 403 }
+          );
+        }
         const tgVerifyRes = dbOperations.verifyTelegramGroupConnection(
           payload.code,
           payload.chatId,
@@ -1780,6 +1870,80 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
         result = tgVerifyRes;
+        break;
+      }
+
+      case 'move_connection_to_community': {
+        const actorId = authUser!.id;
+        const platform = payload.platform === 'discord' ? 'discord' : payload.platform === 'telegram' ? 'telegram' : null;
+        const externalId = String(payload.externalId || '').trim();
+        const targetCommunityId = String(payload.targetCommunityId || '').trim();
+        if (!platform || !externalId || !targetCommunityId) {
+          return NextResponse.json(
+            { success: false, error: 'platform, externalId, and targetCommunityId are required' },
+            { status: 400 }
+          );
+        }
+        const moveRes = dbOperations.moveConnectionToCommunity(actorId, {
+          platform,
+          externalId,
+          targetCommunityId
+        });
+        if (!moveRes.success) {
+          return NextResponse.json(
+            { success: false, error: moveRes.error || 'Unable to move connection' },
+            { status: moveRes.error?.startsWith('Forbidden') ? 403 : 400 }
+          );
+        }
+        result = {
+          ...moveRes,
+          workspaceSummary: getBillingWorkspaceSummary(actorId)
+        };
+        break;
+      }
+
+      case 'set_workspace_community_mode': {
+        const actorId = authUser!.id;
+        const mode = payload.communityMode === 'separate' ? 'separate' : 'unified';
+        const owned = db.communities.filter((c) => c.ownerId === actorId);
+        if (mode === 'separate' && owned.length > 1) {
+          const summary = getBillingWorkspaceSummary(actorId);
+          if (summary.effectiveTier !== 'pro') {
+            return NextResponse.json(
+              {
+                success: false,
+                error: 'Multiple separate communities require Community Pro.',
+                upgradeUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`
+              },
+              { status: 403 }
+            );
+          }
+        }
+        const modeRes = dbOperations.setWorkspaceCommunityMode(actorId, mode);
+        result = {
+          ...modeRes,
+          workspaceSummary: getBillingWorkspaceSummary(actorId)
+        };
+        break;
+      }
+
+      case 'select_workspace_active_connections': {
+        const actorId = authUser!.id;
+        const selRes = dbOperations.setWorkspaceActiveConnections(actorId, {
+          activeTelegramGroupIds: Array.isArray(payload.activeTelegramGroupIds)
+            ? payload.activeTelegramGroupIds
+            : undefined,
+          activeDiscordServerIds: Array.isArray(payload.activeDiscordServerIds)
+            ? payload.activeDiscordServerIds
+            : undefined
+        });
+        if (!selRes.success) {
+          return NextResponse.json({ success: false, error: selRes.error }, { status: 400 });
+        }
+        result = {
+          ...selRes,
+          workspaceSummary: getBillingWorkspaceSummary(actorId)
+        };
         break;
       }
 
@@ -1940,17 +2104,25 @@ export async function POST(req: NextRequest, _context?: any) {
           (m) => m.communityId === inv.communityId && m.userId === userId && isMembershipActive(m)
         );
         if (!alreadyMember) {
-          const limitCheck = verifyCommunityEntitlement(inv.communityId, 'member_limit');
+          const limitCheck = verifyCommunityEntitlement(inv.communityId, 'member_limit', undefined, {
+            userId,
+            platform: 'web'
+          });
           if (!limitCheck.allowed) {
             return NextResponse.json(
               {
                 success: false,
-                error: limitCheck.reason,
-                upgradeUrl: limitCheck.upgradeUrl
+                error:
+                  validation.community?.ownerId === userId
+                    ? limitCheck.reason
+                    : limitCheck.memberMessage || MEMBER_CAPACITY_MESSAGE,
+                ...(validation.community?.ownerId === userId ? { upgradeUrl: limitCheck.upgradeUrl } : {})
               },
               { status: 403 }
             );
           }
+          const mamInviteGuard = await enforceMamForMemberAction(inv.communityId);
+          if (mamInviteGuard) return mamInviteGuard;
         }
 
         let verifiedExternal:
@@ -2178,6 +2350,8 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        const mamClaimGuard = await enforceMamForMemberAction(taskForCheck.communityId);
+        if (mamClaimGuard) return mamClaimGuard;
         if (isSupabaseConfigured(env)) {
           const rpc = await claimTaskAtomicInSupabase(payload.taskId, userId, env);
           if (rpc && !rpc.claimed) {
@@ -2300,6 +2474,8 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        const mamRsvpGuard = await enforceMamForMemberAction(evtForCheck.communityId);
+        if (mamRsvpGuard) return mamRsvpGuard;
         result = dbOperations.rsvpEvent(payload.eventId, userId);
         break;
       }

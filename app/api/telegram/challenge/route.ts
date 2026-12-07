@@ -2,17 +2,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
-import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
+import { getRuntimeEnv } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
+import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
   try {
-    const parsedBody = await safeParseJsonBody<{ communityId?: string }>(req);
+    const parsedBody = await safeParseJsonBody<{ communityId?: string; groupId?: string }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
     }
-    const { communityId } = parsedBody.data;
+    const { communityId, groupId } = parsedBody.data;
 
     if (!communityId) {
       return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
@@ -34,6 +35,22 @@ export async function POST(req: NextRequest, _context?: any) {
     const community = db.communities.find(c => c.id === communityId);
     if (!community) {
       return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+    }
+
+    const entitlementCheck = verifyCommunityEntitlement(
+      communityId,
+      'telegram_group_connect',
+      groupId ? String(groupId).trim() : undefined
+    );
+    if (!entitlementCheck.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: entitlementCheck.reason,
+          upgradeUrl: entitlementCheck.upgradeUrl
+        },
+        { status: 403 }
+      );
     }
 
     // Determine bot identity

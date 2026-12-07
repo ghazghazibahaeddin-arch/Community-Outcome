@@ -3,8 +3,12 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity, isHttpsRequest } from '@/lib/services/auth';
-import { DISCORD_OAUTH_COOKIE_NAME, getDiscordRedirectUri, getVerifiedAppUrl } from '@/lib/services/securityConfig';
-import { generatePkcePair } from '@/lib/services/telegramOidc';
+import {
+  DISCORD_OAUTH_COOKIE_NAME,
+  generatePkcePair,
+  getDiscordRedirectUri,
+  getVerifiedAppUrl
+} from '@/lib/services/securityConfig';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
 import { getRuntimeEnv } from '@/lib/env';

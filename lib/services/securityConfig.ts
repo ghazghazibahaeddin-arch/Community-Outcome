@@ -21,7 +21,30 @@ export const DEFAULT_PRODUCTION_APP_URL = 'https://community-outcome.ghazghaziba
 export const DISCORD_OAUTH_COOKIE_NAME = 'community_os_dc_oauth_state';
 export const DISCORD_DISCOVERY_COOKIE_NAME = 'cos_dc_discovery';
 export const TELEGRAM_PENDING_TICKET_COOKIE_NAME = 'cos_tg_pending_ticket';
-export const TELEGRAM_LOGIN_NONCE_COOKIE_NAME = 'cos_tg_login_nonce';
+
+export interface PkcePair {
+  codeVerifier: string;
+  codeChallenge: string;
+  codeChallengeMethod: 'S256';
+}
+
+export function generatePkcePair(): PkcePair {
+  const codeVerifier = crypto
+    .randomBytes(48)
+    .toString('base64url')
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const codeChallenge = crypto
+    .createHash('sha256')
+    .update(codeVerifier)
+    .digest('base64url');
+
+  return {
+    codeVerifier,
+    codeChallenge,
+    codeChallengeMethod: 'S256'
+  };
+}
 
 function getCookieSigningKey(explicitEnv?: CloudflareEnv): string {
   const env = getRuntimeEnv(explicitEnv);
@@ -129,27 +152,6 @@ export function getDiscordRedirectUri(explicitEnv?: CloudflareEnv): string {
     return customUri;
   }
   return `${verifiedAppUrl}/api/discord/callback`;
-}
-
-/**
- * Retrieve and validate the fixed Telegram OpenID Connect redirect URI.
- * If APP_URL is overridden to a non-default origin (such as localhost:3000) while TELEGRAM_REDIRECT_URI
- * is only the default production URL, automatically derive from verifiedAppUrl.
- */
-export function getTelegramRedirectUri(explicitEnv?: CloudflareEnv): string {
-  const env = getRuntimeEnv(explicitEnv);
-  const verifiedAppUrl = getVerifiedAppUrl(env);
-  const customUri = env.TELEGRAM_REDIRECT_URI ? env.TELEGRAM_REDIRECT_URI.trim() : '';
-  const defaultProdCallback = `${DEFAULT_PRODUCTION_APP_URL}/api/auth/telegram/callback`;
-
-  if (
-    customUri &&
-    isAllowedOrigin(customUri) &&
-    (customUri !== defaultProdCallback || verifiedAppUrl === DEFAULT_PRODUCTION_APP_URL)
-  ) {
-    return customUri;
-  }
-  return `${verifiedAppUrl}/api/auth/telegram/callback`;
 }
 
 /**

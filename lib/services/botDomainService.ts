@@ -24,6 +24,32 @@ import {
   UserRole
 } from '../types';
 import { validateEvidenceUrl } from './validation';
+import { trackMonthlyActiveMemberForCommunity } from './subscriptionService';
+
+export async function checkAndRecordBotMamActivity(input: {
+  community: Community;
+  actor: User;
+  platform: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const mamRes = await trackMonthlyActiveMemberForCommunity({
+    communityId: input.community.id,
+    userId: input.actor.id,
+    platform: input.platform,
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamRes.allowed) {
+    return {
+      ok: false,
+      error:
+        mamRes.memberMessage ||
+        'This community has temporarily reached its active participant capacity for this month. Please contact a community admin or organizer for assistance.'
+    };
+  }
+  return { ok: true };
+}
 
 const STAFF_ROLES: UserRole[] = [
   'platform_admin',
@@ -603,6 +629,8 @@ export async function submitBotHelpRequest(input: {
   skills: string[];
   priority: NeedSignalRequest['priority'];
   deadlineDays?: number;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; request: NeedSignalRequest } | { ok: false; error: string }> {
   const cleanTitle = input.title.trim();
@@ -613,6 +641,14 @@ export async function submitBotHelpRequest(input: {
   if (cleanDesc.length < 8) {
     return { ok: false, error: 'Please include a short description (at least 8 characters).' };
   }
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
 
   const deadline = new Date(Date.now() + (input.deadlineDays || 7) * 86400000).toISOString();
   const request = dbOperations.createRequest({
@@ -658,6 +694,8 @@ export async function submitBotOfferForRequest(input: {
   requestId: string;
   proposal: string;
   skills?: string[];
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; offer: Offer; request: NeedSignalRequest } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -680,6 +718,14 @@ export async function submitBotOfferForRequest(input: {
   if (existingOffer) {
     return { ok: false, error: `You already have an ${existingOffer.status} offer on this request.` };
   }
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
 
   const offer = dbOperations.createOffer({
     requestId: request.id,
@@ -904,6 +950,8 @@ export async function claimBotTask(input: {
   community: Community;
   actor: User;
   taskId: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; task: PlanTask } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -922,6 +970,15 @@ export async function claimBotTask(input: {
     return { ok: false, error: 'This task is already completed.' };
   }
 
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
+
   if (isSupabaseConfigured(input.explicitEnv)) {
     const atomic = await claimTaskAtomicInSupabase(task.id, input.actor.id, input.explicitEnv);
     if (atomic && !atomic.claimed) {
@@ -938,11 +995,14 @@ export async function claimBotTask(input: {
   return { ok: true, task: result };
 }
 
-export function volunteerBotTask(input: {
+export async function volunteerBotTask(input: {
   community: Community;
   actor: User;
   taskId: string;
-}): { ok: true; task: PlanTask; claimedNow: boolean } | { ok: false; error: string } {
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; task: PlanTask; claimedNow: boolean } | { ok: false; error: string }> {
   const db = getDatabase();
   const task = db.tasks.find((t) => t.id === input.taskId);
   if (!task || task.communityId !== input.community.id) {
@@ -958,6 +1018,15 @@ export function volunteerBotTask(input: {
   if (existingIntent || task.assigneeId === input.actor.id) {
     return { ok: false, error: 'You are already registered or volunteering for this task.' };
   }
+
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
 
   dbOperations.declareIntent({
     communityId: input.community.id,
@@ -992,13 +1061,16 @@ export function volunteerBotTask(input: {
   return { ok: true, task, claimedNow };
 }
 
-export function submitBotTaskEvidence(input: {
+export async function submitBotTaskEvidence(input: {
   community: Community;
   actor: User;
   taskId: string;
   evidenceUrl: string;
   summary: string;
-}): { ok: true; contribution: Contribution; task: PlanTask; updated: boolean } | { ok: false; error: string } {
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; contribution: Contribution; task: PlanTask; updated: boolean } | { ok: false; error: string }> {
   const db = getDatabase();
   const task = db.tasks.find((t) => t.id === input.taskId);
   if (!task || task.communityId !== input.community.id) {
@@ -1008,6 +1080,15 @@ export function submitBotTaskEvidence(input: {
   if (!urlCheck.valid || !urlCheck.normalized) {
     return { ok: false, error: urlCheck.error || 'Please provide a valid http:// or https:// evidence URL.' };
   }
+
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
 
   const res = dbOperations.attachOrUpdateTaskEvidence(
     task.id,
@@ -1027,6 +1108,8 @@ export async function submitBotContribution(input: {
   description: string;
   evidenceUrl: string;
   relatedTaskId?: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; contribution: Contribution } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1040,12 +1123,15 @@ export async function submitBotContribution(input: {
     if (!task || task.communityId !== input.community.id) {
       return { ok: false, error: 'Referenced task was not found in this community.' };
     }
-    const evidenceRes = submitBotTaskEvidence({
+    const evidenceRes = await submitBotTaskEvidence({
       community: input.community,
       actor: input.actor,
       taskId: task.id,
       evidenceUrl: urlCheck.normalized,
-      summary: input.description || input.title
+      summary: input.description || input.title,
+      platform: input.platform,
+      externalUserId: input.externalUserId,
+      explicitEnv: input.explicitEnv
     });
     if (!evidenceRes.ok) return evidenceRes;
     return { ok: true, contribution: evidenceRes.contribution };
@@ -1055,6 +1141,15 @@ export async function submitBotContribution(input: {
   if (cleanTitle.length < 4) {
     return { ok: false, error: 'Contribution title must be at least 4 characters.' };
   }
+
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
 
   try {
     const contribution = dbOperations.submitContribution({
@@ -1194,16 +1289,27 @@ export async function reviewBotContribution(input: {
   return { ok: true, contribution: result as Contribution };
 }
 
-export function toggleBotEventRsvp(input: {
+export async function toggleBotEventRsvp(input: {
   community: Community;
   actor: User;
   eventId: string;
-}): { ok: true; event: CommunityEvent; attending: boolean } | { ok: false; error: string } {
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; event: CommunityEvent; attending: boolean } | { ok: false; error: string }> {
   const db = getDatabase();
   const evt = db.events.find((e) => e.id === input.eventId);
   if (!evt || evt.communityId !== input.community.id) {
     return { ok: false, error: 'Event not found in this community.' };
   }
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
   const updated = dbOperations.rsvpEvent(evt.id, input.actor.id);
   if (!updated) return { ok: false, error: 'Event not found.' };
   const attending = updated.rsvps.some((r) => r.userId === input.actor.id);

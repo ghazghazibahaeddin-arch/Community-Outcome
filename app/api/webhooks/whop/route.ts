@@ -40,6 +40,7 @@ export async function POST(req: NextRequest, _context?: any) {
       success: true,
       message: processResult.message,
       communityId: verification.communityId,
+      billingWorkspaceId: verification.billingWorkspaceId,
       tier: verification.tier,
       status: verification.status,
       duplicate: processResult.duplicate ?? false

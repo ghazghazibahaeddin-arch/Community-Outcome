@@ -9,7 +9,8 @@ import {
   IntegrationCheckResult,
   BotReadinessChecklist,
   BotServiceSettings,
-  BotInteractionLog
+  BotInteractionLog,
+  WorkspaceSummary
 } from '@/lib/types';
 import {
   Bot,
@@ -36,6 +37,8 @@ interface CommunityConnectionCenterProps {
   community: Community;
   currentUser: User;
   currentUserRole?: UserRole;
+  workspaceSummary?: WorkspaceSummary;
+  ownedCommunities?: Community[];
   lang: Language;
   onRefresh: () => void;
 }
@@ -55,6 +58,8 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   community,
   currentUser,
   currentUserRole = 'community_owner',
+  workspaceSummary,
+  ownedCommunities = [],
   lang,
   onRefresh
 }) => {
@@ -130,8 +135,58 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   // Inline Disconnect State
   const [confirmDisconnect, setConfirmDisconnect] = useState<'discord' | 'telegram' | null>(null);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
+  const [moveTargetCommId, setMoveTargetCommId] = useState<string>('');
+  const [isMovingConnection, setIsMovingConnection] = useState<'discord' | 'telegram' | null>(null);
 
   const isOwnerOrAdmin = ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole);
+  const isDiscordPaused = Boolean(
+    community.discordConfig?.serverId &&
+      workspaceSummary?.pausedDiscordServerIds?.includes(community.discordConfig.serverId)
+  );
+  const isTelegramPaused = Boolean(
+    community.telegramConfig?.groupId &&
+      workspaceSummary?.pausedTelegramGroupIds?.includes(community.telegramConfig.groupId)
+  );
+  const movableTargets = ownedCommunities.filter((c) => c.id !== community.id);
+
+  const handleMoveConnection = async (platform: 'discord' | 'telegram', externalId?: string) => {
+    const targetId = moveTargetCommId || movableTargets[0]?.id;
+    if (!externalId || !targetId) return;
+    setIsMovingConnection(platform);
+    try {
+      const res = await fetch('/api/data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'move_connection_to_community',
+          payload: {
+            platform,
+            externalId,
+            fromCommunityId: community.id,
+            toCommunityId: targetId
+          }
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        const msg = `Moved ${platform === 'discord' ? 'Discord server' : 'Telegram group'} to target community.`;
+        if (platform === 'discord') setDiscordStatusMsg({ type: 'success', text: msg });
+        else setTelegramStatusMsg({ type: 'success', text: msg });
+        onRefresh();
+      } else {
+        const err = data?.error || `Failed moving ${platform} connection.`;
+        if (platform === 'discord') setDiscordStatusMsg({ type: 'error', text: err });
+        else setTelegramStatusMsg({ type: 'error', text: err });
+      }
+    } catch (err: any) {
+      const msg = err?.message || `Failed moving ${platform} connection.`;
+      if (platform === 'discord') setDiscordStatusMsg({ type: 'error', text: msg });
+      else setTelegramStatusMsg({ type: 'error', text: msg });
+    } finally {
+      setIsMovingConnection(null);
+    }
+  };
 
   const loadDiagnostics = useCallback(async () => {
     if (!isOwnerOrAdmin) return;
@@ -1200,13 +1255,43 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1">
-              <span className="text-[11px] font-mono text-slate-500 uppercase block">Connected Discord Server</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-slate-500 uppercase">Connected Discord Server</span>
+                {isDiscordPaused && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-mono font-bold text-amber-300">
+                    PAUSED (FREE CAP)
+                  </span>
+                )}
+              </div>
               <span className="text-sm font-bold text-white font-mono block truncate">
                 {community.discordConfig?.serverName || 'No Server Linked'}
               </span>
               <span className="text-[11px] text-slate-400 font-mono block">
                 Guild ID: {community.discordConfig?.serverId || 'None'} · {discordReadiness?.botInGroup ? 'Bot In Server' : 'Presence Unverified'}
               </span>
+              {isDiscordConnected && movableTargets.length > 0 && community.discordConfig?.serverId && (
+                <div className="pt-2 flex items-center gap-1.5">
+                  <select
+                    value={moveTargetCommId || movableTargets[0]?.id || ''}
+                    onChange={(e) => setMoveTargetCommId(e.target.value)}
+                    className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[10px] text-slate-200"
+                  >
+                    {movableTargets.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Move to: {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isMovingConnection === 'discord'}
+                    onClick={() => handleMoveConnection('discord', community.discordConfig?.serverId)}
+                    className="rounded bg-slate-800 border border-slate-700 px-2 py-1 text-[10px] font-semibold text-indigo-300 hover:text-white disabled:opacity-50"
+                  >
+                    {isMovingConnection === 'discord' ? 'Moving...' : 'Move'}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1">
@@ -1667,13 +1752,43 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1">
-              <span className="text-[11px] font-mono text-slate-500 uppercase block">Connected Telegram Group</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-slate-500 uppercase">Connected Telegram Group</span>
+                {isTelegramPaused && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-mono font-bold text-amber-300">
+                    PAUSED (FREE CAP)
+                  </span>
+                )}
+              </div>
               <span className="text-sm font-bold text-white font-mono block truncate">
                 {community.telegramConfig?.groupTitle || 'No Group Linked'}
               </span>
               <span className="text-[11px] text-slate-400 font-mono block">
                 Chat ID: {community.telegramConfig?.groupId || 'None'} · {telegramReadiness?.botInGroup ? 'Bot Present' : 'Membership Unverified'}
               </span>
+              {isTelegramConnected && movableTargets.length > 0 && community.telegramConfig?.groupId && (
+                <div className="pt-2 flex items-center gap-1.5">
+                  <select
+                    value={moveTargetCommId || movableTargets[0]?.id || ''}
+                    onChange={(e) => setMoveTargetCommId(e.target.value)}
+                    className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[10px] text-slate-200"
+                  >
+                    {movableTargets.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Move to: {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isMovingConnection === 'telegram'}
+                    onClick={() => handleMoveConnection('telegram', community.telegramConfig?.groupId)}
+                    className="rounded bg-slate-800 border border-slate-700 px-2 py-1 text-[10px] font-semibold text-sky-300 hover:text-white disabled:opacity-50"
+                  >
+                    {isMovingConnection === 'telegram' ? 'Moving...' : 'Move'}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1">

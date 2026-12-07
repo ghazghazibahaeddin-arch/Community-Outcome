@@ -624,8 +624,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           ? 'سجّل الدخول عبر زر تيليغرام أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
                           : 'Sign in with Telegram below to verify your group membership and enter the exact community.'
                         : isRtl
-                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر تسجيل دخول تيليغرام الجديد.'
-                          : 'Sign in or create your account and verify your Telegram identity via the official Telegram Login SDK.'}
+                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر Telegram Login Widget.'
+                          : 'Sign in or create your account and verify your Telegram identity via the official Telegram Login Widget (HMAC-SHA256).'}
                     </p>
                   </div>
                   <button
@@ -1090,12 +1090,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <Bot className="h-4 w-4 shrink-0 text-sky-400 mt-0.5" />
                 <div>
                   <div className="font-semibold text-white">
-                    Official Bot: @{telegramConfig?.botUsername || 'CommunityOutcomeBot'} (ID: {telegramConfig?.clientId || '9018720052'})
+                    Official Bot: @{telegramConfig?.botUsername || 'CommunityOutcomeBot'}
                   </div>
                   <div className="text-[11px] text-sky-300/80">
                     {telegramConfig?.isConfigured
-                      ? 'Official telegram-login.js SDK & cryptographic JWKS ID token verification active.'
-                      : 'Bot Client ID and Allowed URLs must be configured in BotFather Web Login.'}
+                      ? 'Official Telegram Login Widget (telegram-widget.js?22) & HMAC-SHA256 verification active.'
+                      : 'Bot token and @BotFather /setdomain must be configured for Telegram Login Widget.'}
                   </div>
                 </div>
               </div>
@@ -1103,25 +1103,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-300">
-                    {isRtl ? 'رابط الموقع المصرح به (Allowed URL):' : 'Allowed Website Origin (BotFather):'}
+                    {isRtl ? 'نطاق الموقع المصرح به (/setdomain):' : 'Allowed Domain (@BotFather /setdomain):'}
                   </span>
                   <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                    telegram-login.js
+                    HMAC-SHA256
                   </span>
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] font-mono text-sky-300 break-all select-all">
-                  {telegramConfig?.appUrl ||
+                  {telegramConfig?.domain ||
                     (typeof window !== 'undefined'
-                      ? window.location.origin
-                      : 'https://community-outcome.ghazghazibahaeddin.workers.dev')}
+                      ? window.location.host
+                      : 'community-outcome.ghazghazibahaeddin.workers.dev')}
                 </div>
                 <div className="text-[11px] text-slate-400 space-y-1 font-mono">
                   <div>1. Open <span className="text-sky-300">@BotFather</span> on Telegram</div>
                   <div>
-                    2. Bot Settings -&gt; <span className="text-amber-300">Web Login</span> for{' '}
+                    2. Run <span className="text-amber-300">/setdomain</span> for{' '}
                     <span className="text-sky-300">@{telegramConfig?.botUsername || 'CommunityOutcomeBot'}</span>
                   </div>
-                  <div>3. Add the exact Website Origin above in Allowed URLs</div>
+                  <div>3. Paste the exact website domain above</div>
                 </div>
               </div>
 

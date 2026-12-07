@@ -28,6 +28,11 @@ import {
   volunteerBotTask
 } from '@/lib/services/botDomainService';
 import { Community, NeedSignalRequest, User } from '@/lib/types';
+import {
+  isExternalConnectionPausedForCommunity,
+  MEMBER_CAPACITY_MESSAGE,
+  trackMonthlyActiveMemberForCommunity
+} from '@/lib/services/subscriptionService';
 
 function hexToUint8Array(hex: string): Uint8Array {
   const clean = hex.trim();
@@ -839,6 +844,36 @@ export async function POST(req: NextRequest, _context?: any) {
         ? getUserCommunitiesForBot(db, linkedUser.id)[0] || null
         : null;
 
+    const isPausedCheckExempt =
+      interaction.type === InteractionType.APPLICATION_COMMAND &&
+      ['help', 'status'].includes(String(interaction.data?.name || '').toLowerCase());
+
+    if (
+      guildId &&
+      community &&
+      !isPausedCheckExempt &&
+      isExternalConnectionPausedForCommunity(community.id, 'discord', guildId)
+    ) {
+      return finalizeAndRespond(
+        {
+          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: {
+            content: '⏸️ This Discord server connection is currently paused by the workspace active connection settings.',
+            flags: 64
+          }
+        },
+        {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: interaction.type === InteractionType.MODAL_SUBMIT ? 'modal' : 'command',
+          actionName: interaction.data?.name || interaction.data?.custom_id || 'paused_connection',
+          status: 'rejected',
+          errorMessage: 'Paused Discord server connection'
+        }
+      );
+    }
+
     // 2. APPLICATION_COMMAND (Slash Commands)
     if (interaction.type === InteractionType.APPLICATION_COMMAND) {
       const cmdName = String(interaction.data?.name || '').toLowerCase();
@@ -979,6 +1014,33 @@ export async function POST(req: NextRequest, _context?: any) {
           },
           { userId: linkedUser?.id, discordUserId, type: 'command', actionName: `/${cmdName}`, status: 'rejected' }
         );
+      }
+
+      if (['hub', 'help-request', 'contribution'].includes(cmdName)) {
+        const mamCmd = await trackMonthlyActiveMemberForCommunity({
+          communityId: community.id,
+          userId: linkedUser?.id,
+          platform: 'discord',
+          externalUserId: discordUserId,
+          explicitEnv: env
+        });
+        if (!mamCmd.allowed) {
+          return finalizeAndRespond(
+            {
+              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: { content: `⚠️ ${mamCmd.memberMessage || MEMBER_CAPACITY_MESSAGE}`, flags: 64 }
+            },
+            {
+              communityId: community.id,
+              userId: linkedUser?.id,
+              discordUserId,
+              type: 'command',
+              actionName: `/${cmdName}`,
+              status: 'rejected',
+              errorMessage: 'Workspace MAM capacity reached'
+            }
+          );
+        }
       }
 
       if (linkedUser) {
@@ -1440,6 +1502,44 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
+      const isParticipationComponent =
+        customId === 'menu_open_help_modal' ||
+        customId === 'menu_open_contrib_modal' ||
+        customId.startsWith('open_evidence_modal:') ||
+        customId === 'select_request_help' ||
+        customId.startsWith('offer_req:') ||
+        customId.startsWith('open_offer_modal:') ||
+        customId.startsWith('btn_offer_help:') ||
+        customId.startsWith('task_volunteer:') ||
+        customId.startsWith('claim_task:') ||
+        customId.startsWith('btn_task_claim:') ||
+        customId.startsWith('rsvp_event:') ||
+        customId.startsWith('vote_poll:');
+
+      if (isParticipationComponent) {
+        const mamCompCheck = await trackMonthlyActiveMemberForCommunity({
+          communityId: community.id,
+          userId: linkedUser.id,
+          platform: 'discord',
+          externalUserId: discordUserId,
+          explicitEnv: env
+        });
+        if (!mamCompCheck.allowed) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⚠️ ${mamCompCheck.memberMessage || MEMBER_CAPACITY_MESSAGE}`, flags: 64 } },
+            {
+              communityId: community.id,
+              userId: linkedUser.id,
+              discordUserId,
+              type: interactionLogType,
+              actionName: customId,
+              status: 'rejected',
+              errorMessage: 'Workspace MAM capacity reached'
+            }
+          );
+        }
+      }
+
       const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: Boolean(guildId) });
       if (!access.ok) {
         return finalizeAndRespond({ type: 4, data: { content: `⛔ ${access.error}`, flags: 64 } });
@@ -1609,7 +1709,7 @@ export async function POST(req: NextRequest, _context?: any) {
         const isClaim = customId.startsWith('claim_task:') || customId.startsWith('btn_task_claim:');
         const res = isClaim
           ? await claimBotTask({ community, actor: linkedUser, taskId: tid, explicitEnv: env })
-          : volunteerBotTask({ community, actor: linkedUser, taskId: tid });
+          : await volunteerBotTask({ community, actor: linkedUser, taskId: tid, explicitEnv: env });
         if (!res.ok) {
           return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } });
         }
@@ -1687,7 +1787,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
       if (customId.startsWith('rsvp_event:')) {
         const eventId = customId.slice('rsvp_event:'.length);
-        const res = toggleBotEventRsvp({ community, actor: linkedUser, eventId });
+        const res = await toggleBotEventRsvp({ community, actor: linkedUser, eventId, explicitEnv: env });
         if (!res.ok) return finalizeAndRespond({ type: 4, data: { content: `⚠️ ${res.error}`, flags: 64 } });
         return finalizeAndRespond(
           {
@@ -1752,6 +1852,36 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
+      const isParticipationModal =
+        modalId === 'modal_help_request' ||
+        modalId.startsWith('modal_evidence:') ||
+        modalId === 'modal_contribution_custom' ||
+        modalId.startsWith('modal_offer:');
+
+      if (isParticipationModal) {
+        const mamModalCheck = await trackMonthlyActiveMemberForCommunity({
+          communityId: community.id,
+          userId: linkedUser.id,
+          platform: 'discord',
+          externalUserId: discordUserId,
+          explicitEnv: env
+        });
+        if (!mamModalCheck.allowed) {
+          return finalizeAndRespond(
+            { type: 4, data: { content: `⚠️ ${mamModalCheck.memberMessage || MEMBER_CAPACITY_MESSAGE}`, flags: 64 } },
+            {
+              communityId: community.id,
+              userId: linkedUser.id,
+              discordUserId,
+              type: 'modal',
+              actionName: modalId,
+              status: 'rejected',
+              errorMessage: 'Workspace MAM capacity reached'
+            }
+          );
+        }
+      }
+
       if (modalId === 'modal_help_request') {
         const title = extractModalField(interaction, 'title');
         const description = extractModalField(interaction, 'description');
@@ -1796,12 +1926,13 @@ export async function POST(req: NextRequest, _context?: any) {
         const taskId = modalId.slice('modal_evidence:'.length);
         const evidenceUrl = extractModalField(interaction, 'evidence_url');
         const notes = extractModalField(interaction, 'notes');
-        const res = submitBotTaskEvidence({
+        const res = await submitBotTaskEvidence({
           community,
           actor: linkedUser,
           taskId,
           evidenceUrl,
-          summary: notes
+          summary: notes,
+          explicitEnv: env
         });
         if (!res.ok) {
           return finalizeAndRespond(

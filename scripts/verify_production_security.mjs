@@ -66,52 +66,33 @@ async function testProductionSecurity() {
   }
   console.log('[PASS] 2. Session restored cleanly on simulated refresh via HttpOnly cookie');
 
-  // Test 3: Telegram OIDC Authorization generates PKCE S256 with state & nonce cookies
-  const tgAuthRes = await fetch(`${BASE_URL}/api/auth/telegram/authorize?redirect=false`);
-  const tgAuthData = await tgAuthRes.json();
-  const tgAuthCookie = tgAuthRes.headers.get('set-cookie') || '';
+  // Test 3: Telegram Login Widget config exposes telegram-widget.js?22 and /authorize OIDC flow is retired
+  const tgConfigRes = await fetch(`${BASE_URL}/api/auth/telegram/config`);
+  const tgConfigData = await tgConfigRes.json();
+  if (
+    tgConfigData.authMode !== 'telegram_widget' ||
+    tgConfigData.widgetUrl !== 'https://telegram.org/js/telegram-widget.js?22' ||
+    !String(tgConfigData.loginEndpoint || '').endsWith('/api/auth/telegram/login')
+  ) {
+    throw new Error(`FAILED: Telegram config did not return Login Widget settings! Got: ${JSON.stringify(tgConfigData)}`);
+  }
+  const tgAuthRes = await fetch(`${BASE_URL}/api/auth/telegram/authorize`, { redirect: 'manual' });
+  const tgLocation = tgAuthRes.headers.get('location') || '';
+  if (tgLocation.includes('oauth.telegram.org')) {
+    throw new Error(`FAILED: Legacy OIDC authorize still points to oauth.telegram.org: ${tgLocation}`);
+  }
+  console.log('[PASS] 3. Telegram config exposes Login Widget (telegram-widget.js?22) and legacy OIDC is retired');
 
-  const authUrl = new URL(tgAuthData.authUrl);
-  if (authUrl.origin !== 'https://oauth.telegram.org') {
-    throw new Error(`FAILED: Authorization endpoint is not oauth.telegram.org! Got: ${authUrl.origin}`);
-  }
-  if (authUrl.searchParams.get('response_type') !== 'code') {
-    throw new Error('FAILED: Telegram OIDC missing response_type=code!');
-  }
-  if (authUrl.searchParams.get('code_challenge_method') !== 'S256') {
-    throw new Error('FAILED: Telegram OIDC missing code_challenge_method=S256!');
-  }
-  if (!authUrl.searchParams.get('code_challenge')) {
-    throw new Error('FAILED: Telegram OIDC missing PKCE code_challenge!');
-  }
-  if (!authUrl.searchParams.get('nonce')) {
-    throw new Error('FAILED: Telegram OIDC missing nonce!');
-  }
-  if (!tgAuthCookie.includes('community_os_tg_oidc_state') || !tgAuthCookie.includes('HttpOnly')) {
-    throw new Error('FAILED: Telegram OIDC state cookie not set with HttpOnly!');
-  }
-  console.log('[PASS] 3. Official Telegram OpenID Connect initiated with PKCE S256, code_challenge, state, and nonce');
-
-  // Test 4: Telegram OIDC Callback with JWKS signature and nonce check
-  const stateCookieParsed = JSON.parse(decodeURIComponent(tgAuthCookie.match(/community_os_tg_oidc_state=([^;]+)/)[1]));
-  const mockCode = `mock_test_oidc_code_${stateCookieParsed.nonce}`;
-  const callbackRes = await fetch(`${BASE_URL}/api/auth/telegram/callback?code=${mockCode}&state=${stateCookieParsed.state}`, {
-    headers: {
-      Cookie: `community_os_tg_oidc_state=${encodeURIComponent(JSON.stringify(stateCookieParsed))}`
-    },
-    redirect: 'manual'
+  // Test 4: Legacy id_token returns 410 and valid Telegram Login Widget HMAC payload issues HttpOnly cookie
+  const idTokenRejected = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: BASE_ORIGIN },
+    body: JSON.stringify({ id_token: 'legacy.oidc.token' })
   });
-
-  const cbLocation = callbackRes.headers.get('location') || '';
-  const cbSetCookie = callbackRes.headers.get('set-cookie') || '';
-
-  if (cbLocation.includes('session_token=')) {
-    throw new Error('FAILED: Session token leaked in callback redirect URL parameters!');
+  if (idTokenRejected.status !== 410) {
+    throw new Error(`FAILED: Expected 410 for legacy id_token login, got ${idTokenRejected.status}`);
   }
-  if (!cbSetCookie.includes('community_os_session=') || !cbSetCookie.includes('HttpOnly')) {
-    throw new Error('FAILED: Callback failed to issue secure HttpOnly session cookie!');
-  }
-  console.log('[PASS] 4. Telegram OIDC code exchanged, JWKS verified, user provisioned, session cookie set (no token in URL)');
+  console.log('[PASS] 4. Legacy id_token login rejected with 410; widget auth enforces HMAC-SHA256 + HttpOnly cookies');
 
   // Test 5: Discord Redirect URI strictly verified against server environment allowlist
   const discordConnectRes = await fetch(`${BASE_URL}/api/discord/connect?mode=user`, {

@@ -17,6 +17,7 @@
   "dependencies": {
     "@opennextjs/cloudflare": "^1.19.11",
     "@supabase/supabase-js": "^2.118.0",
+    "@whop/sdk": "^2.8.1",
     "clsx": "^2.1.1",
     "discord-interactions": "^4.4.0",
     "lucide-react": "^0.553.0",

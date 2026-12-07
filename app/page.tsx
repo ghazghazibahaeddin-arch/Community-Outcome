@@ -65,8 +65,10 @@ import {
   CommunityApiKey,
   OutboundWebhook,
   WebhookDelivery,
+  BillingWorkspace,
   ExpertProfile,
-  Appointment
+  Appointment,
+  WorkspaceSummary
 } from '@/lib/types';
 import { CommunityOutcomeAnalytics } from '@/lib/services/analytics';
 import {
@@ -169,6 +171,10 @@ export default function HomePage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [subscription, setSubscription] = useState<CommunitySubscription | undefined>(undefined);
   const [entitlements, setEntitlements] = useState<any>(undefined);
+  const [billingWorkspace, setBillingWorkspace] = useState<BillingWorkspace | undefined>(undefined);
+  const [workspaceSummary, setWorkspaceSummary] = useState<WorkspaceSummary | undefined>(undefined);
+  const [ownedCommunities, setOwnedCommunities] = useState<Community[]>([]);
+  const [checkoutNotice, setCheckoutNotice] = useState<'pending' | 'success' | null>(null);
   const [analytics, setAnalytics] = useState<CommunityOutcomeAnalytics>({
     totalRequests: 0,
     requestsWithOffers: 0,
@@ -248,6 +254,7 @@ export default function HomePage() {
       const provider = urlParams.get('provider');
       const accountUpdated = urlParams.get('account_updated');
       const connected = urlParams.get('connected');
+      const checkoutParam = urlParams.get('checkout');
       const oauthError = urlParams.get('discord_error') || urlParams.get('auth_error') || urlParams.get('error');
 
       if (inviteParam) {
@@ -343,6 +350,7 @@ export default function HomePage() {
         'auth_required',
         'auth_method',
         'community_name',
+        'checkout',
         'error'
       ];
       let urlChanged = false;
@@ -366,6 +374,7 @@ export default function HomePage() {
         loginSuccess ||
         accountUpdated ||
         connected ||
+        checkoutParam ||
         subtab === 'identity' ||
         Boolean(communityIdParam) ||
         Boolean(discoveryParam) ||
@@ -407,9 +416,13 @@ export default function HomePage() {
             setWorkspaceMode('privacy');
           }
 
+          if (checkoutParam === 'pending' || checkoutParam === 'success') {
+            setCheckoutNotice(checkoutParam);
+          }
+
           if (section === 'connect' || isDiscordGuildConnected) {
             setOwnerSection('connect');
-          } else if (section === 'pricing') {
+          } else if (section === 'pricing' || section === 'billing') {
             setOwnerSection('pricing');
           }
 
@@ -598,6 +611,9 @@ export default function HomePage() {
         setAppointments(d.appointments || []);
         setSubscription(d.subscription || undefined);
         setEntitlements(d.entitlements || undefined);
+        setBillingWorkspace(d.billingWorkspace || undefined);
+        setWorkspaceSummary(d.workspaceSummary || undefined);
+        setOwnedCommunities(d.ownedCommunities || []);
         if (d.dataMode) setDataMode(d.dataMode);
         if (d.analytics) setAnalytics(d.analytics);
 
@@ -1129,6 +1145,11 @@ export default function HomePage() {
                 lang={lang}
                 subscription={subscription}
                 entitlements={entitlements}
+                billingWorkspace={billingWorkspace}
+                workspaceSummary={workspaceSummary}
+                ownedCommunities={ownedCommunities}
+                checkoutNotice={checkoutNotice}
+                onDismissCheckoutNotice={() => setCheckoutNotice(null)}
                 onRefresh={() => fetchData(currentCommunityId)}
                 onSelectTab={(tab) => {
                   setWorkspaceMode('modules');
@@ -1553,6 +1574,8 @@ export default function HomePage() {
                       community={currentCommunity}
                       currentUser={currentUser}
                       currentUserRole={currentUserRole}
+                      workspaceSummary={workspaceSummary}
+                      ownedCommunities={ownedCommunities}
                       lang={lang}
                       onRefresh={() => fetchData(currentCommunityId)}
                     />
@@ -1602,6 +1625,11 @@ export default function HomePage() {
                   }
                   subscription={subscription}
                   entitlements={entitlements}
+                  billingWorkspace={billingWorkspace}
+                  workspaceSummary={workspaceSummary}
+                  ownedCommunities={ownedCommunities}
+                  checkoutNotice={checkoutNotice}
+                  onDismissCheckoutNotice={() => setCheckoutNotice(null)}
                   isOwner={
                     ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole) ||
                     Boolean(currentCommunity && authUser && currentCommunity.ownerId === authUser.id)

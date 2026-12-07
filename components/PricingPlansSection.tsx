@@ -1,11 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  BillingWorkspace,
   PlanEntitlements,
   CommunitySubscription,
   Language,
-  Community
+  Community,
+  PriceSource,
+  WorkspaceSummary
 } from '@/lib/types';
 import {
   ShieldCheck,
@@ -21,7 +24,10 @@ import {
   Clock,
   CreditCard,
   RefreshCw,
-  Shield
+  Shield,
+  AlertTriangle,
+  Layers,
+  PauseCircle
 } from 'lucide-react';
 import { WHOP_PRO_CHECKOUT_URL, PRO_PLAN_PRICE_USD } from '@/lib/plans';
 
@@ -29,12 +35,19 @@ interface PricingPlansSectionProps {
   community: Community;
   subscription?: CommunitySubscription;
   entitlements?: PlanEntitlements & {
+    priceSource?: PriceSource;
     currentUsage: {
       membersCount: number;
       discordServersCount: number;
       telegramGroupsCount: number;
+      communitiesCount?: number;
     };
   };
+  billingWorkspace?: BillingWorkspace;
+  workspaceSummary?: WorkspaceSummary;
+  ownedCommunities?: Community[];
+  checkoutNotice?: 'pending' | 'success' | null;
+  onDismissCheckoutNotice?: () => void;
   isOwner: boolean;
   lang: Language;
   onRefresh?: () => void;
@@ -46,6 +59,11 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   community,
   subscription,
   entitlements,
+  billingWorkspace,
+  workspaceSummary,
+  ownedCommunities = [],
+  checkoutNotice,
+  onDismissCheckoutNotice,
   isOwner,
   lang,
   onRefresh,
@@ -53,20 +71,133 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   onOpenPrivacy
 }) => {
   const isRtl = lang === 'ar';
-  const isPro = subscription?.tier === 'pro' && subscription?.status === 'active';
-  const checkoutUrl = `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(community.id)}`;
+  const effectiveWorkspace = workspaceSummary?.workspace || billingWorkspace;
+  const effectiveTier = workspaceSummary?.effectiveTier || (subscription?.tier === 'pro' ? 'pro' : 'free');
+  const isPro = effectiveTier === 'pro';
+  const cancelAtPeriodEnd = Boolean(effectiveWorkspace?.cancelAtPeriodEnd ?? subscription?.cancelAtPeriodEnd);
+  const subStatus = effectiveWorkspace?.status || subscription?.status || 'active';
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeTab, setActiveTab] = useState<'plans' | 'growth'>('plans');
   const [isVerifyingBilling, setIsVerifyingBilling] = useState(false);
+  const [isStartingCheckout, setIsStartingCheckout] = useState(false);
+  const [isSavingMode, setIsSavingMode] = useState(false);
+  const [isSavingConnections, setIsSavingConnections] = useState(false);
   const [billingStatusNote, setBillingStatusNote] = useState<string | null>(null);
+  const [livePricing, setLivePricing] = useState<{
+    priceMonthlyUsd: number;
+    formattedPrice: string;
+    priceSource: PriceSource;
+    checkoutUrl: string;
+  }>({
+    priceMonthlyUsd: PRO_PLAN_PRICE_USD,
+    formattedPrice: `$${PRO_PLAN_PRICE_USD}/mo`,
+    priceSource: entitlements?.priceSource || 'fallback_unverified',
+    checkoutUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(community.id)}`
+  });
 
-  const membersUsed = entitlements?.currentUsage?.membersCount ?? 0;
-  const membersMax = entitlements?.maxMonthlyActiveMembers ?? (isPro ? 1000 : 100);
-  const discordUsed = entitlements?.currentUsage?.discordServersCount ?? (community.discordConfig?.connected ? 1 : 0);
-  const discordMax = entitlements?.maxDiscordServers ?? (isPro ? 5 : 1);
-  const telegramUsed = entitlements?.currentUsage?.telegramGroupsCount ?? (community.telegramConfig?.connected ? 1 : 0);
-  const telegramMax = entitlements?.maxTelegramGroups ?? (isPro ? 5 : 1);
+  // Collect all owned Telegram groups & Discord servers for active connection switching
+  const ownedTelegramGroups = React.useMemo(() => {
+    const map = new Map<string, { id: string; title: string; communityName: string }>();
+    const list = ownedCommunities.length > 0 ? ownedCommunities : [community];
+    for (const c of list) {
+      if (c.telegramConfig?.connected && c.telegramConfig.groupId && !map.has(c.telegramConfig.groupId)) {
+        map.set(c.telegramConfig.groupId, {
+          id: c.telegramConfig.groupId,
+          title: c.telegramConfig.groupTitle || c.telegramConfig.groupId,
+          communityName: c.name
+        });
+      }
+      for (const g of c.connectedTelegramGroups || []) {
+        if (g.groupId && g.status !== 'disconnected' && !map.has(g.groupId)) {
+          map.set(g.groupId, {
+            id: g.groupId,
+            title: g.groupTitle || g.groupId,
+            communityName: c.name
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [community, ownedCommunities]);
+
+  const ownedDiscordServers = React.useMemo(() => {
+    const map = new Map<string, { id: string; title: string; communityName: string }>();
+    const list = ownedCommunities.length > 0 ? ownedCommunities : [community];
+    for (const c of list) {
+      if (c.discordConfig?.connected && c.discordConfig.serverId && !map.has(c.discordConfig.serverId)) {
+        map.set(c.discordConfig.serverId, {
+          id: c.discordConfig.serverId,
+          title: c.discordConfig.serverName || c.discordConfig.serverId,
+          communityName: c.name
+        });
+      }
+      for (const s of c.connectedDiscordServers || []) {
+        if (s.serverId && s.status !== 'disconnected' && !map.has(s.serverId)) {
+          map.set(s.serverId, {
+            id: s.serverId,
+            title: s.serverName || s.serverId,
+            communityName: c.name
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [community, ownedCommunities]);
+
+  const defaultSelectedTgIds = React.useMemo(() => {
+    const pausedTg = new Set(workspaceSummary?.pausedTelegramGroupIds || []);
+    return ownedTelegramGroups.filter((g) => !pausedTg.has(g.id)).map((g) => g.id);
+  }, [ownedTelegramGroups, workspaceSummary?.pausedTelegramGroupIds]);
+
+  const defaultSelectedDcIds = React.useMemo(() => {
+    const pausedDc = new Set(workspaceSummary?.pausedDiscordServerIds || []);
+    return ownedDiscordServers.filter((s) => !pausedDc.has(s.id)).map((s) => s.id);
+  }, [ownedDiscordServers, workspaceSummary?.pausedDiscordServerIds]);
+
+  const [tgSelectionOverride, setTgSelectionOverride] = useState<string[] | null>(null);
+  const [dcSelectionOverride, setDcSelectionOverride] = useState<string[] | null>(null);
+
+  const selectedTgIds = tgSelectionOverride ?? defaultSelectedTgIds;
+  const selectedDcIds = dcSelectionOverride ?? defaultSelectedDcIds;
+
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/billing/subscription?communityId=${encodeURIComponent(community.id)}`, {
+      credentials: 'include',
+      cache: 'no-store'
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active || !data?.success) return;
+        if (data.pricing) {
+          setLivePricing({
+            priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
+            formattedPrice: String(data.pricing.formattedPrice || `$${PRO_PLAN_PRICE_USD}/mo`),
+            priceSource: data.pricing.priceSource || 'fallback_unverified',
+            checkoutUrl: String(data.checkout?.checkoutUrl || data.checkout?.url || data.pricing.checkoutUrl || WHOP_PRO_CHECKOUT_URL)
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [community.id]);
+
+  const membersUsed = workspaceSummary?.mamUsed ?? entitlements?.currentUsage?.membersCount ?? 0;
+  const membersMax = workspaceSummary?.mamLimit ?? entitlements?.maxMonthlyActiveMembers ?? (isPro ? 1000 : 100);
+  const discordUsed = workspaceSummary?.discordServersUsed ?? entitlements?.currentUsage?.discordServersCount ?? (community.discordConfig?.connected ? 1 : 0);
+  const discordMax = workspaceSummary?.discordServersLimit ?? entitlements?.maxDiscordServers ?? (isPro ? 5 : 1);
+  const telegramUsed = workspaceSummary?.telegramGroupsUsed ?? entitlements?.currentUsage?.telegramGroupsCount ?? (community.telegramConfig?.connected ? 1 : 0);
+  const telegramMax = workspaceSummary?.telegramGroupsLimit ?? entitlements?.maxTelegramGroups ?? (isPro ? 5 : 1);
+  const communitiesUsed = workspaceSummary?.communitiesUsed ?? entitlements?.currentUsage?.communitiesCount ?? (ownedCommunities.length || 1);
+  const communitiesMax = workspaceSummary?.communitiesLimit ?? entitlements?.maxCommunities ?? (isPro ? 10 : 1);
+
+  const proPriceLabel =
+    livePricing.priceSource === 'whop_live'
+      ? livePricing.formattedPrice
+      : `${livePricing.formattedPrice} (unverified fallback)`;
 
   const handleCopyInvite = async () => {
     if (typeof window !== 'undefined') {
@@ -88,15 +219,25 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     setBillingStatusNote(null);
     try {
       const res = await fetch(`/api/billing/subscription?communityId=${encodeURIComponent(community.id)}`, {
-        credentials: 'include'
+        credentials: 'include',
+        cache: 'no-store'
       });
       const data = await res.json();
       if (data.success && data.subscription) {
-        const tierLabel = data.subscription.tier === 'pro' ? 'Community Pro ($15/mo)' : 'Free Starter ($0)';
+        if (data.pricing) {
+          setLivePricing({
+            priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
+            formattedPrice: String(data.pricing.formattedPrice || `$${PRO_PLAN_PRICE_USD}/mo`),
+            priceSource: data.pricing.priceSource || 'fallback_unverified',
+            checkoutUrl: String(data.checkout?.url || data.pricing.checkoutUrl || WHOP_PRO_CHECKOUT_URL)
+          });
+        }
+        const effectiveT = data.workspaceSummary?.effectiveTier || data.subscription.tier;
+        const tierLabel = effectiveT === 'pro' ? `Community Pro (${data.pricing?.formattedPrice || livePricing.formattedPrice})` : 'Free Starter ($0)';
         setBillingStatusNote(
           isRtl
             ? `تم التحقق من حالة الدفع لـ ${community.name}: الخطة الحالية ${tierLabel} (${data.subscription.status}).`
-            : `Verified live billing state for ${community.name}: ${tierLabel} (${data.subscription.status}).`
+            : `Verified live billing state for workspace: ${tierLabel} (${data.subscription.status}).`
         );
         onRefresh?.();
       } else {
@@ -109,47 +250,238 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     }
   };
 
-  const handleStartProCheckout = () => {
+  const handleStartProCheckout = async () => {
+    setIsStartingCheckout(true);
+    setBillingStatusNote(null);
     try {
-      fetch('/api/billing/subscription', {
+      const res = await fetch('/api/billing/subscription', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        keepalive: true,
-        body: JSON.stringify({ communityId: community.id })
-      }).catch(() => {});
-    } catch {
-      // Non-blocking checkout session tracking
+        body: JSON.stringify({ action: 'create_checkout', communityId: community.id })
+      });
+      const data = await res.json();
+      if (res.ok && data?.success && data.checkoutUrl) {
+        window.location.assign(data.checkoutUrl);
+        return;
+      }
+      setBillingStatusNote(data?.error || 'Could not start Whop checkout session.');
+    } catch (err: any) {
+      setBillingStatusNote(err?.message || 'Network error starting checkout.');
+    } finally {
+      setIsStartingCheckout(false);
+    }
+  };
+
+  const handleToggleCommunityMode = async (mode: 'unified' | 'separate') => {
+    setIsSavingMode(true);
+    setBillingStatusNote(null);
+    try {
+      const res = await fetch('/api/billing/subscription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ action: 'set_community_mode', communityMode: mode })
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        setBillingStatusNote(
+          mode === 'unified'
+            ? 'Workspace switched to Unified Community Mode.'
+            : 'Workspace switched to Separate Communities Mode.'
+        );
+        onRefresh?.();
+      } else {
+        setBillingStatusNote(data?.error || 'Unable to update workspace community mode.');
+      }
+    } catch (err: any) {
+      setBillingStatusNote(err?.message || 'Network error saving workspace mode.');
+    } finally {
+      setIsSavingMode(false);
+    }
+  };
+
+  const handleSaveActiveConnections = async () => {
+    setIsSavingConnections(true);
+    setBillingStatusNote(null);
+    try {
+      const res = await fetch('/api/billing/subscription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'select_active_connections',
+          activeTelegramGroupIds: selectedTgIds,
+          activeDiscordServerIds: selectedDcIds
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        setTgSelectionOverride(null);
+        setDcSelectionOverride(null);
+        setBillingStatusNote('Updated active workspace Telegram & Discord connections.');
+        onRefresh?.();
+      } else {
+        setBillingStatusNote(data?.error || 'Failed updating active connections.');
+      }
+    } catch (err: any) {
+      setBillingStatusNote(err?.message || 'Network error updating connections.');
+    } finally {
+      setIsSavingConnections(false);
+    }
+  };
+
+  const toggleActiveConnection = (platform: 'telegram' | 'discord', id: string) => {
+    if (platform === 'telegram') {
+      setTgSelectionOverride((prevOverride) => {
+        const prev = prevOverride ?? defaultSelectedTgIds;
+        if (prev.includes(id)) return prev.filter((x) => x !== id);
+        if (prev.length >= telegramMax) return [...prev.slice(1), id];
+        return [...prev, id];
+      });
+    } else {
+      setDcSelectionOverride((prevOverride) => {
+        const prev = prevOverride ?? defaultSelectedDcIds;
+        if (prev.includes(id)) return prev.filter((x) => x !== id);
+        if (prev.length >= discordMax) return [...prev.slice(1), id];
+        return [...prev, id];
+      });
     }
   };
 
   return (
     <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
+      {/* Dynamic Billing Lifecycle Banners */}
+      {checkoutNotice && (
+        <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/40 p-4 text-xs text-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                {checkoutNotice === 'success'
+                  ? 'Whop Checkout Completed — Verifying Live Webhook Sync'
+                  : 'Returned from Whop Checkout'}
+              </div>
+              <div className="text-indigo-200/80 mt-0.5">
+                If your Pro upgrade does not appear within a few seconds, click Refresh Billing Status to confirm webhook activation.
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleVerifyBillingStatus}
+              disabled={isVerifyingBilling}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
+            >
+              Refresh Status
+            </button>
+            {onDismissCheckoutNotice && (
+              <button type="button" onClick={onDismissCheckoutNotice} className="text-slate-400 hover:text-white px-1.5">
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isOwner && subStatus === 'past_due' && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Subscription Payment Past Due</div>
+            <div className="text-amber-200/80 mt-0.5">
+              Update your payment method in Whop to prevent your workspace from reverting to Free Starter limits.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isOwner && subStatus === 'canceled' && cancelAtPeriodEnd && isPro && (
+        <div className="rounded-xl border border-sky-500/40 bg-sky-950/30 p-4 text-xs text-sky-200 flex items-start gap-2.5">
+          <Clock className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Subscription Canceled — Paid-Through Access Active</div>
+            <div className="text-sky-200/80 mt-0.5">
+              Community Pro remains active until{' '}
+              <strong>
+                {effectiveWorkspace?.currentPeriodEnd
+                  ? new Date(effectiveWorkspace.currentPeriodEnd).toLocaleDateString()
+                  : 'end of period'}
+              </strong>
+              , after which your workspace cleanly reverts to Free Starter without deleting any data.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isOwner && workspaceSummary?.mamLimitReached && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200 flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">
+              Workspace Monthly Active Members Cap Reached ({membersUsed}/{membersMax})
+            </div>
+            <div className="text-rose-200/80 mt-0.5">
+              Already-counted members keep access, but new uncounted members cannot be activated until next month or until you upgrade to Community Pro (1,000 MAM).
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isOwner && workspaceSummary?.mamWarningReached && !workspaceSummary?.mamLimitReached && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">
+              Approaching Monthly Active Members Limit ({membersUsed}/{membersMax} · {workspaceSummary.mamPercentage}%)
+            </div>
+            <div className="text-amber-200/80 mt-0.5">
+              Upgrade to Community Pro to expand capacity to 1,000 Monthly Active Members across your workspace.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isOwner && workspaceSummary?.overFreeCap?.any && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-xs text-amber-200 flex items-start gap-2.5">
+          <PauseCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Workspace Usage Exceeds Free Plan Caps (Zero Data Deleted)</div>
+            <div className="text-amber-200/80 mt-0.5">
+              All communities, members, and historical data are preserved. Extra Telegram groups or Discord servers beyond 1 are paused until you re-activate Pro or switch which connection is active below.
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header Banner */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-6 sm:p-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span>{isRtl ? 'نموذج التسعير والنمو' : 'Monetization & Billing Timing'}</span>
+              <span>{isRtl ? 'نموذج التسعير ومساحة عمل المالك' : 'Workspace Billing & Plan Enforcement'}</span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-400 font-medium">
-                {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك فقط يدفع عند التوسع' : 'Members Always Free ($0) · Only Owners Pay When Scaling'}
+                {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك فقط يدفع عند التوسع' : 'Members Always Free ($0) · Workspace Owner Plan'}
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-              {isRtl ? 'خطة مجانية للانطلاق + خطة Pro واحدة ($15/شهر) — متى وأين تدفع؟' : 'Plans, Limits & Exact Billing Timing ($0 Free / $15 Pro)'}
+              {isRtl
+                ? `الخطة المجانية ($0) + Community Pro (${proPriceLabel})`
+                : `Free Starter ($0) & Community Pro (${proPriceLabel})`}
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               {isRtl
-                ? 'ابدأ مجاناً بدون بطاقة ائتمان. الدفع مطلوب فقط عند توسيع مجتمعك لأكثر من 100 عضو، أو ربط أكثر من خادم ديسكورد/مجموعة تيلغرام، أو إنشاء مجتمع إضافي.'
-                : 'Start completely free with zero credit card required. Payment applies only when scaling beyond 100 active members, linking multiple Discord servers or Telegram groups, or unlocking Pro automations.'}
+                ? 'تشمل جميع حدود الخطة مجموعات تيليغرام وخوادم ديسكورد والمجتمعات والأعضاء النشطين شهرياً عبر مساحة عمل المالك، مع عدم احتساب العضو الواحد مرتين عند ربط تيليغرام وديسكورد.'
+                : 'Workspace limits apply across your owned Telegram groups, Discord servers, communities, and deduplicated Monthly Active Members (a member with linked Telegram + Discord counts once).'}
             </p>
           </div>
 
-          {/* Current Community Status & Live Refresh */}
-          <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-4 shrink-0 text-center space-y-2 sm:min-w-[230px]">
+          {/* Current Workspace Status & Live Refresh */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-4 shrink-0 text-center space-y-2 sm:min-w-[245px]">
             <span className="text-[11px] font-mono text-slate-400 block">
-              {isRtl ? `حالة خطة: ${community.name}` : `Active Plan · ${community.name}`}
+              {isRtl ? 'خطة مساحة عمل المالك' : 'Owner Workspace Plan'}
             </span>
             <div className="flex items-center justify-center gap-1.5">
               {isPro ? (
@@ -166,8 +498,18 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </div>
             <div className="text-[11px] font-mono text-slate-400 tabular-nums">
               {isPro
-                ? `Active · Renews ${subscription?.currentPeriodEnd ? new Date(subscription.currentPeriodEnd).toLocaleDateString() : 'Monthly'}`
-                : '100 Members · 1 Server · 1 Group'}
+                ? `${cancelAtPeriodEnd ? 'Ends' : 'Renews'} ${
+                    effectiveWorkspace?.currentPeriodEnd
+                      ? new Date(effectiveWorkspace.currentPeriodEnd).toLocaleDateString()
+                      : 'Monthly'
+                  }`
+                : '100 MAM · 1 TG · 1 DC · 1 Comm'}
+            </div>
+            <div className="text-[10px] font-mono text-slate-500">
+              Pricing Source:{' '}
+              <span className={livePricing.priceSource === 'whop_live' ? 'text-emerald-400' : 'text-amber-300'}>
+                {livePricing.priceSource}
+              </span>
             </div>
             <button
               type="button"
@@ -199,7 +541,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   : 'bg-slate-800/60 text-slate-400 hover:text-white'
               }`}
             >
-              {isRtl ? 'توقيت الدفع ومقارنة الخطط' : 'Billing Timing & Plans'}
+              {isRtl ? 'الحدود والاستهلاك والخطط' : 'Workspace Quotas & Plans'}
             </button>
             <button
               type="button"
@@ -227,81 +569,39 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         </div>
       </div>
 
-      {/* TAB 1: BILLING TIMING, PLACEMENT & PLANS */}
+      {/* TAB 1: WORKSPACE QUOTAS, CONNECTIONS & PLANS */}
       {activeTab === 'plans' && (
         <div className="space-y-6">
-          {/* WHEN & WHERE PAYMENT HAPPENS */}
+          {/* Live Workspace Quota Strip (4 Meters) */}
           <section className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-4">
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
                   <Clock className="h-4 w-4 text-indigo-400" />
-                  <span>{isRtl ? 'متى وأين يتم الدفع بالضبط؟' : 'When & Where Payment Happens'}</span>
+                  <span>
+                    {isRtl ? 'استهلاك مساحة عمل المالك الحالي' : 'Workspace Usage & Deduplicated MAM Ledger'}
+                    {workspaceSummary?.monthKey ? ` (${workspaceSummary.monthKey})` : ''}
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {isRtl
-                    ? 'شفافية كاملة لوقت فرض الرسوم ومكان إتمام الدفع الآمن.'
-                    : 'Clear billing triggers and checkout destination for community owners and members.'}
+                  Owner exempt from MAM · TG + DC linked under one user counts as 1 MAM · Never decrements mid-month.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <CreditCard className="h-4 w-4 text-emerald-400" />
-                <span>{isRtl ? 'بوابة الدفع الرسمية: Whop Checkout' : 'Processor: Official Whop Checkout'}</span>
+                <span>Official Whop Checkout + Webhooks</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
-              <div className="space-y-1.5 border-t border-slate-800 pt-3">
-                <span className="font-mono text-emerald-400 font-semibold">01 · {isRtl ? 'عند التسجيل' : 'At Signup'}</span>
-                <div className="font-bold text-white">{isRtl ? 'مجاني بالكامل ($0)' : 'Always $0 Free'}</div>
-                <p className="text-slate-400 leading-relaxed">
-                  {isRtl
-                    ? 'لا يُطلب الدفع عند إنشاء حساب عضو أو مالك أو ربط أول مجتمع وأول بوت.'
-                    : 'Zero payment required to sign up, join groups, or launch 1 community with 1 Discord & 1 Telegram bot.'}
-                </p>
-              </div>
-
-              <div className="space-y-1.5 border-t border-slate-800 pt-3">
-                <span className="font-mono text-indigo-400 font-semibold">02 · {isRtl ? 'للأعضاء' : 'For Members'}</span>
-                <div className="font-bold text-white">{isRtl ? 'مجاني للأبد ($0)' : 'Free Forever ($0)'}</div>
-                <p className="text-slate-400 leading-relaxed">
-                  {isRtl
-                    ? 'الأعضاء لا يدفعون أي رسوم للانضمام، قبول المهام، أو توثيق جواز المهارات.'
-                    : 'Members never pay subscription fees to participate, complete tasks, or keep their verified Passport.'}
-                </p>
-              </div>
-
-              <div className="space-y-1.5 border-t border-slate-800 pt-3">
-                <span className="font-mono text-amber-400 font-semibold">03 · {isRtl ? 'متى يدفع المالك؟' : 'When Owners Pay'}</span>
-                <div className="font-bold text-white">{isRtl ? 'فقط عند التوسع ($15/شهر)' : 'Only Upon Scaling ($15/mo)'}</div>
-                <p className="text-slate-400 leading-relaxed">
-                  {isRtl
-                    ? 'عند تجاوز 100 عضو، أو ربط خادم ديسكورد/مجموعة تيلغرام ثانية، أو إنشاء مجتمع ثانٍ.'
-                    : 'Triggered only when crossing 100 members, adding a 2nd Discord server / Telegram group, or creating a 2nd community.'}
-                </p>
-              </div>
-
-              <div className="space-y-1.5 border-t border-slate-800 pt-3">
-                <span className="font-mono text-sky-400 font-semibold">04 · {isRtl ? 'أين يتم الدفع؟' : 'Where You Pay'}</span>
-                <div className="font-bold text-white">{isRtl ? 'بوابة Whop الآمنة' : 'Whop Checkout + Instant Sync'}</div>
-                <p className="text-slate-400 leading-relaxed">
-                  {isRtl
-                    ? 'من هذه الصفحة عبر Whop المرتبط بمعرف مجتمعك، ويتم التفعيل التلقائي فورياً عبر Webhook.'
-                    : 'Direct Whop Checkout bound to your Community ID with automatic webhook activation and self-serve cancellation.'}
-                </p>
-              </div>
-            </div>
-
-            {/* Live Community Quota Usage Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-800 pt-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">{isRtl ? 'الأعضاء النشطون' : 'Monthly Active Members'}</span>
+                  <span className="text-slate-400">{isRtl ? 'الأعضاء النشطون شهرياً' : 'Monthly Active Members'}</span>
                   <span className="font-mono font-bold text-white tabular-nums">{membersUsed} / {membersMax}</span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
-                    className="h-full bg-indigo-500 rounded-full"
+                    className={`h-full rounded-full ${membersUsed >= membersMax ? 'bg-rose-500' : membersUsed >= Math.ceil(membersMax * 0.8) ? 'bg-amber-500' : 'bg-indigo-500'}`}
                     style={{ width: `${Math.min(100, Math.round((membersUsed / Math.max(1, membersMax)) * 100))}%` }}
                   />
                 </div>
@@ -309,7 +609,20 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">{isRtl ? 'خوادم ديسكورد المربوطة' : 'Discord Servers Linked'}</span>
+                  <span className="text-slate-400">{isRtl ? 'مجموعات تيلغرام' : 'Telegram Groups'}</span>
+                  <span className="font-mono font-bold text-white tabular-nums">{telegramUsed} / {telegramMax}</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#229ED9] rounded-full"
+                    style={{ width: `${Math.min(100, Math.round((telegramUsed / Math.max(1, telegramMax)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">{isRtl ? 'خوادم ديسكورد' : 'Discord Servers'}</span>
                   <span className="font-mono font-bold text-white tabular-nums">{discordUsed} / {discordMax}</span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
@@ -322,17 +635,118 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">{isRtl ? 'مجموعات تيلغرام المربوطة' : 'Telegram Groups Linked'}</span>
-                  <span className="font-mono font-bold text-white tabular-nums">{telegramUsed} / {telegramMax}</span>
+                  <span className="text-slate-400">{isRtl ? 'المجتمعات المملوكة' : 'Owned Communities'}</span>
+                  <span className="font-mono font-bold text-white tabular-nums">{communitiesUsed} / {communitiesMax}</span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
-                    className="h-full bg-[#229ED9] rounded-full"
-                    style={{ width: `${Math.min(100, Math.round((telegramUsed / Math.max(1, telegramMax)) * 100))}%` }}
+                    className="h-full bg-emerald-500 rounded-full"
+                    style={{ width: `${Math.min(100, Math.round((communitiesUsed / Math.max(1, communitiesMax)) * 100))}%` }}
                   />
                 </div>
               </div>
             </div>
+
+            {/* Owner Controls: Unified vs Separate Mode + Active Connection Switcher */}
+            {isOwner && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 border-t border-slate-800 pt-4 text-xs">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <Layers className="h-4 w-4 text-indigo-400" />
+                      <span>Workspace Community Mode</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      Current: {effectiveWorkspace?.communityMode || 'unified'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Choose whether connected Telegram groups and Discord servers share one unified community hub or separate communities (up to 10 on Pro).
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingMode}
+                      onClick={() => handleToggleCommunityMode('unified')}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                        (effectiveWorkspace?.communityMode || 'unified') === 'unified'
+                          ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                          : 'border-slate-700 bg-slate-900 text-slate-300'
+                      }`}
+                    >
+                      Unified Community
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingMode || !isPro}
+                      onClick={() => handleToggleCommunityMode('separate')}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-50 ${
+                        effectiveWorkspace?.communityMode === 'separate'
+                          ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                          : 'border-slate-700 bg-slate-900 text-slate-300'
+                      }`}
+                    >
+                      Separate Communities {isPro ? '' : '(Pro)'}
+                    </button>
+                  </div>
+                </div>
+
+                {(ownedTelegramGroups.length > 0 || ownedDiscordServers.length > 0) && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-white">Active Workspace Connections</span>
+                      <button
+                        type="button"
+                        disabled={isSavingConnections}
+                        onClick={handleSaveActiveConnections}
+                        className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        {isSavingConnections ? 'Saving...' : 'Save Active Connections'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Select which Telegram groups (max {telegramMax}) and Discord servers (max {discordMax}) remain active; extras stay paused without deleting data.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {ownedTelegramGroups.map((g) => {
+                        const isActive = selectedTgIds.includes(g.id);
+                        return (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => toggleActiveConnection('telegram', g.id)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-mono ${
+                              isActive
+                                ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-400'
+                            }`}
+                          >
+                            TG: {g.title} · {isActive ? 'ACTIVE' : 'PAUSED'}
+                          </button>
+                        );
+                      })}
+                      {ownedDiscordServers.map((s) => {
+                        const isActive = selectedDcIds.includes(s.id);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => toggleActiveConnection('discord', s.id)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-mono ${
+                              isActive
+                                ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-400'
+                            }`}
+                          >
+                            DC: {s.title} · {isActive ? 'ACTIVE' : 'PAUSED'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* PLAN COMPARISON CARDS */}
@@ -350,7 +764,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   <div>
                     <h3 className="text-lg font-bold text-white">Free Starter</h3>
                     <p className="text-xs text-slate-400">
-                      {isRtl ? 'للأعضاء وكل صاحب مجموعة يبدأ مشروعه' : 'For all members & early-stage communities'}
+                      {isRtl ? 'للأعضاء وكل صاحب مجموعة يبدأ مشروعه' : 'For all members & single-community workspaces'}
                     </p>
                   </div>
                   {!isPro && (
@@ -368,27 +782,23 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <ul className="space-y-2.5 text-xs text-slate-300">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span><strong>1 Community</strong> workspace</span>
+                    <span><strong>1 Community</strong> across owner workspace</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span><strong>1 Discord server</strong> &amp; <strong>1 Telegram group</strong></span>
+                    <span><strong>1 Telegram group</strong> &amp; <strong>1 Discord server</strong></span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Up to <strong>100 monthly active members</strong></span>
+                    <span>Up to <strong>100 Monthly Active Members</strong> (owner exempt)</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Full Member Space &amp; Owner Workspace access</span>
+                    <span>Core platform &amp; Telegram / Discord bot commands</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>NeedSignal, Match &amp; Offer, Poll2Plan, QuestLoop</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Contribution Ledger &amp; Shareable Passports</span>
+                    <span>Includes &ldquo;Powered by Community OS&rdquo; badge</span>
                   </li>
                 </ul>
               </div>
@@ -401,12 +811,12 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 >
                   {!isPro
                     ? isRtl ? 'الخطة المجانية مفعلة تلقائياً' : 'Included by Default ($0)'
-                    : isRtl ? 'تعود لهذه الخطة تلقائياً عند الإلغاء' : 'Reverts to Free if Cancelled'}
+                    : isRtl ? 'تعود لهذه الخطة تلقائياً عند الإلغاء' : 'Reverts Cleanly Without Data Loss'}
                 </button>
               </div>
             </div>
 
-            {/* COMMUNITY PRO CARD ($15/mo) */}
+            {/* COMMUNITY PRO CARD */}
             <div
               className={`rounded-2xl border p-6 space-y-6 flex flex-col justify-between transition-colors ${
                 isPro
@@ -422,43 +832,50 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       <span>Community Pro</span>
                     </h3>
                     <p className="text-xs text-slate-400">
-                      {isRtl ? 'للمجتمعات النامية والأتمتة المتقدمة' : 'For scaling communities & multi-server governance'}
+                      {isRtl ? 'للمجتمعات النامية والأتمتة المتقدمة' : 'For multi-group, multi-server owner workspaces'}
                     </p>
                   </div>
                   <span className="text-xs font-mono text-amber-300 font-semibold shrink-0">
-                    {isPro ? (isRtl ? 'مشترك Pro' : 'Active Pro') : 'Pro Tier'}
+                    {isPro ? (isRtl ? 'مشترك Pro' : 'Active Pro') : 'Pro Workspace'}
                   </span>
                 </div>
 
-                <div className="flex items-baseline gap-1">
-                  <span className="text-3xl font-extrabold text-white tabular-nums">${PRO_PLAN_PRICE_USD}</span>
-                  <span className="text-xs text-slate-400">/ {isRtl ? 'شهرياً لكل مجتمع' : 'month per community'}</span>
+                <div className="flex items-baseline gap-1.5 flex-wrap">
+                  <span className="text-3xl font-extrabold text-white tabular-nums">
+                    {livePricing.formattedPrice}
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    / {isRtl ? 'شهرياً لمساحة العمل' : 'workspace'}
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-700 text-slate-400">
+                    {livePricing.priceSource === 'whop_live' ? 'Whop Live Price' : 'Fallback Unverified'}
+                  </span>
                 </div>
 
                 <ul className="space-y-2.5 text-xs text-slate-200">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>Up to <strong>1,000 monthly active members</strong> (10x capacity)</span>
+                    <span>Up to <strong>1,000 Monthly Active Members</strong> (10x workspace capacity)</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>Up to <strong>5 Discord servers</strong> &amp; <strong>5 Telegram groups</strong></span>
+                    <span>Up to <strong>5 Telegram groups</strong> &amp; <strong>5 Discord servers</strong></span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>Create &amp; govern <strong>multiple communities</strong></span>
+                    <span>Create &amp; govern up to <strong>10 communities</strong> (unified or separate mode)</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span><strong>Advanced automations</strong> &amp; scheduled bot publishing</span>
+                    <span><strong>Scheduled publishing</strong>, automations &amp; advanced analytics</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span><strong>Advanced analytics</strong>, TrustGraph &amp; Community Shield</span>
+                    <span><strong>TrustGraph, Community Shield</strong>, API keys, webhooks &amp; CSV exports</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span><strong>Custom branding</strong>, API exports &amp; immutable audit logs</span>
+                    <span><strong>Custom branding</strong> (remove Community OS badge)</span>
                   </li>
                 </ul>
               </div>
@@ -470,7 +887,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       <Shield className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                       <span>
                         {isRtl
-                          ? `أنت تتصفح حالياً كعضو في "${community.name}". الأعضاء لا يدفعون شيئاً أبداً. إذا أردت إنشاء مجتمعك الخاص يمكنك البدء مجاناً.`
+                          ? `أنت تتصفح حالياً كعضو في "${community.name}". الأعضاء لا يدفعون شيئاً أبداً.`
                           : `You are viewing "${community.name}" as a Member. Members never pay. Want to run your own group? Launch 1 community free.`}
                       </span>
                     </div>
@@ -487,7 +904,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 ) : isPro ? (
                   <div className="space-y-2">
                     <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-2.5 text-center text-xs text-amber-300 font-mono">
-                      ✓ Community Pro ($15/mo) is active for {community.name}
+                      ✓ Community Pro ({livePricing.formattedPrice}) is active for your workspace
                     </div>
                     <a
                       href="https://whop.com/hub"
@@ -501,21 +918,26 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    <a
-                      href={checkoutUrl}
+                    <button
+                      type="button"
+                      disabled={isStartingCheckout}
                       onClick={handleStartProCheckout}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center"
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center disabled:opacity-60"
                     >
                       <Sparkles className="h-4 w-4" />
-                      <span>{isRtl ? 'الترقية الآن عبر Whop — $15/شهر' : 'Pay via Whop Checkout — $15/month'}</span>
+                      <span>
+                        {isStartingCheckout
+                          ? 'Preparing Whop Checkout...'
+                          : isRtl
+                            ? `الترقية عبر Whop — ${livePricing.formattedPrice}`
+                            : `Upgrade via Whop Checkout — ${livePricing.formattedPrice}`}
+                      </span>
                       <ArrowRight className="h-4 w-4" />
-                    </a>
+                    </button>
                     <p className="text-[11px] text-center text-slate-400">
                       {isRtl
-                        ? 'دفع آمن عبر Whop · إلغاء في أي وقت · تفعيل فوري تلقائي'
-                        : 'Official Whop Checkout · Cancel anytime · Instant automated activation'}
+                        ? 'دفع آمن عبر Whop · إلغاء في أي وقت · تفعيل فوري عبر Webhook'
+                        : 'Server-verified Whop Checkout · Cancel anytime · Automatic webhook sync'}
                     </p>
                   </div>
                 )}

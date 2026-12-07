@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { translations } from '@/lib/i18n';
-import { DiscordCommandTest, MiniAppTestRun, Community, Language, IntegrationCheckResult, User, UserRole } from '@/lib/types';
+import { DiscordCommandTest, MiniAppTestRun, Community, Language, IntegrationCheckResult, User, UserRole, WorkspaceSummary } from '@/lib/types';
 import { Terminal, Shield, CheckCircle, Smartphone, Send, AlertTriangle, Layers, Play, RefreshCw, Key, ExternalLink, Bot } from 'lucide-react';
 import { CommunityConnectionCenter } from './CommunityConnectionCenter';
 
@@ -12,6 +12,8 @@ interface IntegrationsSectionProps {
   community: Community;
   currentUser?: User;
   currentUserRole?: UserRole;
+  workspaceSummary?: WorkspaceSummary;
+  ownedCommunities?: Community[];
   lang: Language;
   onRefresh: () => void;
 }
@@ -22,6 +24,8 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
   community,
   currentUser,
   currentUserRole = 'community_owner',
+  workspaceSummary,
+  ownedCommunities,
   lang,
   onRefresh
 }) => {
@@ -116,6 +120,8 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
         community={community}
         currentUser={currentUser || { id: 'usr_guest', name: 'Guest', email: '', avatar: '', bio: '', platformRole: 'user', createdAt: '', identities: {}, passport: { displayName: 'Guest', biography: '', skills: [], interests: [], languages: [], collaborationPreferences: '', portfolioLinks: [], isPublic: true }, privacy: { showBio: true, showSkills: true, showVerifiedOnly: false, allowDiscovery: true, allowCrossCommunitySharing: false, shareableRecordIds: [] } }}
         currentUserRole={currentUserRole}
+        workspaceSummary={workspaceSummary}
+        ownedCommunities={ownedCommunities}
         lang={lang}
         onRefresh={onRefresh}
       />

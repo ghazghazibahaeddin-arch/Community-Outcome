@@ -2289,43 +2289,6 @@ export const dbOperations = {
     const user = db.users.find(u => u.id === userId);
     if (!user) return null;
     user.passport = { ...user.passport, ...passport };
-    // Merge any unlinked external MAM ledger rows (e.g. tg:<id> / discord:<id>) for the current month
-    // into canonical user:<userId> so linked Telegram + Discord under 1 account never double-count.
-    if (Array.isArray(db.monthlyActiveMembersLedger) && db.monthlyActiveMembersLedger.length > 0) {
-      const extKey = `${platform === 'telegram' ? 'tg' : 'discord'}:${cleanId}`;
-      const canonicalKey = `user:${userId}`;
-      const nowD = new Date();
-      const currentMonthKey = `${nowD.getUTCFullYear()}-${String(nowD.getUTCMonth() + 1).padStart(2, '0')}`;
-      const affectedWorkspaces = new Set(
-        db.monthlyActiveMembersLedger
-          .filter((e) => e.monthKey === currentMonthKey && e.identityKey === extKey)
-          .map((e) => e.workspaceId)
-      );
-      for (const wsId of affectedWorkspaces) {
-        const extEntry = db.monthlyActiveMembersLedger.find(
-          (e) => e.workspaceId === wsId && e.monthKey === currentMonthKey && e.identityKey === extKey
-        );
-        if (!extEntry) continue;
-        const userEntry = db.monthlyActiveMembersLedger.find(
-          (e) =>
-            e.workspaceId === wsId &&
-            e.monthKey === currentMonthKey &&
-            (e.identityKey === canonicalKey || e.userId === userId)
-        );
-        if (userEntry) {
-          userEntry.identityKey = canonicalKey;
-          userEntry.userId = userId;
-          if (extEntry.firstSeenAt < userEntry.firstSeenAt) userEntry.firstSeenAt = extEntry.firstSeenAt;
-          if (extEntry.lastSeenAt > userEntry.lastSeenAt) userEntry.lastSeenAt = extEntry.lastSeenAt;
-          db.monthlyActiveMembersLedger = db.monthlyActiveMembersLedger.filter((e) => e.id !== extEntry.id);
-        } else {
-          extEntry.identityKey = canonicalKey;
-          extEntry.userId = userId;
-          extEntry.lastSeenAt = nowIso;
-        }
-      }
-    }
-
     saveDatabase(db);
     return user;
   },
@@ -2422,6 +2385,48 @@ export const dbOperations = {
         linkedAt: nowIso,
         lastAuthenticatedAt: nowIso
       });
+    }
+
+    // Merge any unlinked external MAM ledger rows (e.g. tg:<id> / discord:<id>) for the current month
+    // into canonical user:<userId> so linked Telegram + Discord under 1 account never double-count.
+    if (Array.isArray(db.monthlyActiveMembersLedger) && db.monthlyActiveMembersLedger.length > 0) {
+      const ledger = db.monthlyActiveMembersLedger;
+      const extKey = `${platform === 'telegram' ? 'tg' : 'discord'}:${cleanId}`;
+      const canonicalKey = `user:${userId}`;
+      const nowD = new Date();
+      const currentMonthKey = `${nowD.getUTCFullYear()}-${String(nowD.getUTCMonth() + 1).padStart(2, '0')}`;
+      const affectedWorkspaces = new Set(
+        ledger
+          .filter((e) => e.monthKey === currentMonthKey && e.identityKey === extKey)
+          .map((e) => e.workspaceId)
+      );
+      const removeIds = new Set<string>();
+      for (const wsId of affectedWorkspaces) {
+        const extEntry = ledger.find(
+          (e) => e.workspaceId === wsId && e.monthKey === currentMonthKey && e.identityKey === extKey
+        );
+        if (!extEntry) continue;
+        const userEntry = ledger.find(
+          (e) =>
+            e.workspaceId === wsId &&
+            e.monthKey === currentMonthKey &&
+            (e.identityKey === canonicalKey || e.userId === userId)
+        );
+        if (userEntry) {
+          userEntry.identityKey = canonicalKey;
+          userEntry.userId = userId;
+          if (extEntry.firstSeenAt < userEntry.firstSeenAt) userEntry.firstSeenAt = extEntry.firstSeenAt;
+          if (extEntry.lastSeenAt > userEntry.lastSeenAt) userEntry.lastSeenAt = extEntry.lastSeenAt;
+          removeIds.add(extEntry.id);
+        } else {
+          extEntry.identityKey = canonicalKey;
+          extEntry.userId = userId;
+          extEntry.lastSeenAt = nowIso;
+        }
+      }
+      if (removeIds.size > 0) {
+        db.monthlyActiveMembersLedger = ledger.filter((e) => !removeIds.has(e.id));
+      }
     }
 
     saveDatabase(db);
@@ -5918,7 +5923,7 @@ export const dbOperations = {
                 groupId: nextPrimary.groupId,
                 groupTitle: nextPrimary.groupTitle,
                 channelId: nextPrimary.channelId,
-                status: nextPrimary.status,
+                status: (nextPrimary.status || 'connected') as Community['telegramConfig']['status'],
                 lastChecked: nowIso,
                 permissions: nextPrimary.permissions,
                 botIsAdmin: nextPrimary.botIsAdmin,
@@ -5947,7 +5952,7 @@ export const dbOperations = {
           groupId: extId,
           groupTitle: movedMeta.groupTitle || `Telegram Group (${extId})`,
           channelId: movedMeta.channelId,
-          status: movedMeta.status || 'connected',
+          status: (movedMeta.status || 'connected') as Community['telegramConfig']['status'],
           lastChecked: nowIso,
           permissions: movedMeta.permissions,
           botIsAdmin: movedMeta.botIsAdmin,
@@ -5999,7 +6004,7 @@ export const dbOperations = {
                 serverId: nextPrimary.serverId,
                 serverName: nextPrimary.serverName,
                 channelId: nextPrimary.channelId,
-                status: nextPrimary.status,
+                status: (nextPrimary.status || 'connected') as Community['discordConfig']['status'],
                 lastChecked: nowIso,
                 permissions: nextPrimary.permissions,
                 missingPermissions: nextPrimary.missingPermissions,
@@ -6028,7 +6033,7 @@ export const dbOperations = {
           serverId: extId,
           serverName: movedMeta.serverName || `Discord Server (${extId})`,
           channelId: movedMeta.channelId,
-          status: movedMeta.status || 'connected',
+          status: (movedMeta.status || 'connected') as Community['discordConfig']['status'],
           lastChecked: nowIso,
           permissions: movedMeta.permissions,
           missingPermissions: movedMeta.missingPermissions,
@@ -6063,6 +6068,84 @@ export const dbOperations = {
     });
     saveDatabase(db);
     return { success: true, community: targetComm };
+  },
+
+  setWorkspaceActiveConnections: (
+    ownerUserId: string,
+    params: {
+      activeTelegramGroupIds?: string[];
+      activeDiscordServerIds?: string[];
+    }
+  ): { success: boolean; workspace: BillingWorkspace; error?: string } => {
+    const db = getDatabase();
+    const ws = dbOperations.getOrCreateBillingWorkspace(ownerUserId);
+    const isPro = isWorkspaceProActive(db, ownerUserId);
+    const maxTg = isPro ? 5 : 1;
+    const maxDc = isPro ? 5 : 1;
+    const ownedComms = (db.communities || []).filter((c) => c.ownerId === ownerUserId);
+
+    const allOwnedTgIds = new Set<string>();
+    const allOwnedDcIds = new Set<string>();
+    for (const c of ownedComms) {
+      if (c.telegramConfig?.connected && c.telegramConfig.groupId) allOwnedTgIds.add(c.telegramConfig.groupId);
+      for (const g of c.connectedTelegramGroups || []) {
+        if (g.groupId) allOwnedTgIds.add(g.groupId);
+      }
+      if (c.discordConfig?.connected && c.discordConfig.serverId) allOwnedDcIds.add(c.discordConfig.serverId);
+      for (const s of c.connectedDiscordServers || []) {
+        if (s.serverId) allOwnedDcIds.add(s.serverId);
+      }
+    }
+
+    if (params.activeTelegramGroupIds !== undefined) {
+      const requestedTg = Array.from(
+        new Set(params.activeTelegramGroupIds.map((x) => String(x).trim()).filter(Boolean))
+      );
+      for (const id of requestedTg) {
+        if (!allOwnedTgIds.has(id)) {
+          return { success: false, workspace: ws, error: `Telegram group ${id} is not connected to your workspace` };
+        }
+      }
+      if (requestedTg.length > maxTg) {
+        return {
+          success: false,
+          workspace: ws,
+          error: `Your current plan allows at most ${maxTg} active Telegram group${maxTg > 1 ? 's' : ''}.`
+        };
+      }
+      ws.activeTelegramGroupIds = requestedTg;
+    }
+
+    if (params.activeDiscordServerIds !== undefined) {
+      const requestedDc = Array.from(
+        new Set(params.activeDiscordServerIds.map((x) => String(x).trim()).filter(Boolean))
+      );
+      for (const id of requestedDc) {
+        if (!allOwnedDcIds.has(id)) {
+          return { success: false, workspace: ws, error: `Discord server ${id} is not connected to your workspace` };
+        }
+      }
+      if (requestedDc.length > maxDc) {
+        return {
+          success: false,
+          workspace: ws,
+          error: `Your current plan allows at most ${maxDc} active Discord server${maxDc > 1 ? 's' : ''}.`
+        };
+      }
+      ws.activeDiscordServerIds = requestedDc;
+    }
+
+    ws.updatedAt = new Date().toISOString();
+    db.auditLogs.unshift({
+      id: `aud_wsconn_${Date.now()}`,
+      communityId: ownedComms[0]?.id || 'all',
+      actorId: ownerUserId,
+      action: 'workspace_active_connections_updated',
+      details: `Updated active workspace connections (TG: ${ws.activeTelegramGroupIds.length}, DC: ${ws.activeDiscordServerIds.length})`,
+      timestamp: ws.updatedAt
+    });
+    saveDatabase(db);
+    return { success: true, workspace: ws };
   },
 
   getScheduledPosts: (communityId?: string): ScheduledPost[] => {

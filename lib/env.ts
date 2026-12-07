@@ -35,6 +35,7 @@ export interface CloudflareEnv {
   // Whop
   WHOP_COMPANY_API_KEY?: string;
   WHOP_API_KEY?: string;
+  WHOP_COMPANY_ID?: string;
   WHOP_WEBHOOK_SECRET?: string;
   WHOP_PRO_PLAN_ID?: string;
   WHOP_PURCHASE_URL?: string;

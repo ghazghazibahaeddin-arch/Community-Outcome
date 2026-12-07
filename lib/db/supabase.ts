@@ -559,6 +559,11 @@ export function markHydratedCollectionDigests(
   for (const key of keys) {
     tableSyncSignatures.set(`${prefix}::${key}`, computeCollectionDigest(dbData[key]));
   }
+  if (scope === 'auth' && usedSnapshotFastPath) {
+    for (const extraKey of ['billingWorkspaces', 'monthlyActiveMembersLedger', 'monthlyActiveWarnings', 'subscriptions']) {
+      tableSyncSignatures.set(`${prefix}::${extraKey}`, computeCollectionDigest(dbData[extraKey]));
+    }
+  }
   const singletonValue = {
     dataMode: dbData.dataMode || 'production',
     processedInteractionIds: (dbData.processedInteractionIds || []).slice(0, 500)
@@ -2007,6 +2012,19 @@ export async function hydrateDatabaseFromSupabase(
     };
 
     if (scope === 'auth') {
+      if (fullSnapshotKv && typeof fullSnapshotKv === 'object') {
+        const snap = fullSnapshotKv as Record<string, any>;
+        return {
+          ...baseCoreState,
+          usedSnapshotFastPath: true,
+          ...(Array.isArray(snap.subscriptions) ? { subscriptions: snap.subscriptions } : {}),
+          ...(Array.isArray(snap.billingWorkspaces) ? { billingWorkspaces: snap.billingWorkspaces } : {}),
+          ...(Array.isArray(snap.monthlyActiveMembersLedger)
+            ? { monthlyActiveMembersLedger: snap.monthlyActiveMembersLedger }
+            : {}),
+          ...(Array.isArray(snap.monthlyActiveWarnings) ? { monthlyActiveWarnings: snap.monthlyActiveWarnings } : {})
+        };
+      }
       return baseCoreState;
     }
 
@@ -2014,6 +2032,7 @@ export async function hydrateDatabaseFromSupabase(
       const snap = fullSnapshotKv as Record<string, any>;
       return {
         ...baseCoreState,
+        usedSnapshotFastPath: true,
         requests: Array.isArray(snap.requests) ? snap.requests : [],
         offers: Array.isArray(snap.offers) ? snap.offers : [],
         tasks: Array.isArray(snap.tasks) ? snap.tasks : [],

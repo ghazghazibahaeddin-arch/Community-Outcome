@@ -15,6 +15,7 @@ import {
   TELEGRAM_PENDING_TICKET_COOKIE_NAME
 } from '@/lib/services/securityConfig';
 import { getRuntimeEnv } from '@/lib/env';
+import { MEMBER_CAPACITY_MESSAGE, trackMonthlyActiveMemberForCommunity } from '@/lib/services/subscriptionService';
 
 export async function GET(req: NextRequest, _context?: any) {
   const env = getRuntimeEnv(_context?.env || _context);
@@ -197,6 +198,23 @@ export async function GET(req: NextRequest, _context?: any) {
             revokedStatus === 'removed'
               ? 'Access denied: you were removed from this Telegram group.'
               : 'Access denied: you are not an active member of this Telegram group.'
+          )}`
+        )
+      );
+    }
+
+    const mamEntryCheck = await trackMonthlyActiveMemberForCommunity({
+      communityId: ticket.communityId,
+      userId: authUser.id,
+      platform: 'telegram',
+      externalUserId: ticketTgId,
+      explicitEnv: env
+    });
+    if (!mamEntryCheck.allowed) {
+      return clearPendingCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=member&discovery=none&entry_status=capacity&auth_error=${encodeURIComponent(
+            mamEntryCheck.memberMessage || MEMBER_CAPACITY_MESSAGE
           )}`
         )
       );
