@@ -121,7 +121,7 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>{isRtl ? 'ترقية إلى Pro ($15/شهر عبر Whop)' : 'Upgrade to Pro ($15/mo via Whop)'}</span>
+                  <span>{isRtl ? 'ترقية إلى Community Pro عبر Whop' : 'Upgrade to Community Pro via Whop'}</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
                 {onOpenBilling && (

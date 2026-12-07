@@ -208,7 +208,7 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
             botUsername: 'CommunityOutcomeBot',
             domain: typeof window !== 'undefined' ? window.location.host : '',
             widgetUrl: TELEGRAM_WIDGET_SCRIPT_URL,
-            isConfigured: true
+            isConfigured: false
           });
         }
       });

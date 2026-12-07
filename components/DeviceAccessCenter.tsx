@@ -481,7 +481,7 @@ export const DeviceAccessCenter: React.FC<DeviceAccessCenterProps> = ({
             </div>
             <p className="text-slate-400 leading-relaxed">
               {isRtl
-                ? 'بوابة الوحدات (NeedSignal, QuestLoop, TrustGraph, Links, Knowledge)، توقيت ومكان الدفع ($0 للعضو / $15 للمالك Pro)، ومركز الخصوصية والسياسات.'
+                ? 'بوابة الوحدات (NeedSignal, QuestLoop, TrustGraph, Links, Knowledge)، توقيت ومكان الدفع ($0 للعضو / المالك Pro عبر Whop)، ومركز الخصوصية والسياسات.'
                 : 'All Modules hub, transparent Billing Timing & Whop checkout, PC/Mobile device switcher, and Privacy & Governance Policies.'}
             </p>
           </div>

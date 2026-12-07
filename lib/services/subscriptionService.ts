@@ -596,7 +596,35 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
         (linkedDcKey && e.identityKey === linkedDcKey))
   );
 
-  // Also check atomic Supabase RPC when configured
+  if (existingEntry) {
+    let changed = false;
+    if (resolvedUserId && existingEntry.identityKey !== `user:${resolvedUserId}`) {
+      existingEntry.identityKey = `user:${resolvedUserId}`;
+      existingEntry.userId = resolvedUserId;
+      changed = true;
+    } else if (resolvedUserId && existingEntry.userId !== resolvedUserId) {
+      existingEntry.userId = resolvedUserId;
+      changed = true;
+    }
+    if (cleanExt && !existingEntry.externalUserId) {
+      existingEntry.externalUserId = cleanExt;
+      changed = true;
+    }
+    const lastSeenMs = Date.parse(existingEntry.lastSeenAt || '') || 0;
+    if (changed || Date.now() - lastSeenMs > 6 * 3600_000) {
+      existingEntry.lastSeenAt = nowIso;
+      saveDatabase(db);
+    }
+    return {
+      allowed: true,
+      newlyCounted: false,
+      alreadyCounted: true,
+      currentCount: getWorkspaceMamCount(ws.id, monthKey),
+      mamLimit
+    };
+  }
+
+  // Also check atomic Supabase RPC when configured for brand-new monthly entries
   if (isSupabaseConfigured(params.explicitEnv)) {
     const rpcRes = await recordMonthlyActiveMemberInSupabase(
       {
@@ -625,25 +653,15 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
         upgradeUrl: `${getWhopCheckoutUrl(params.explicitEnv)}?custom_owner_id=${encodeURIComponent(ws.ownerUserId)}`
       };
     }
-  }
-
-  if (existingEntry) {
-    existingEntry.lastSeenAt = nowIso;
-    if (resolvedUserId) {
-      existingEntry.identityKey = `user:${resolvedUserId}`;
-      existingEntry.userId = resolvedUserId;
+    if (rpcRes && rpcRes.alreadyCounted) {
+      return {
+        allowed: true,
+        newlyCounted: false,
+        alreadyCounted: true,
+        currentCount: rpcRes.currentCount || getWorkspaceMamCount(ws.id, monthKey),
+        mamLimit
+      };
     }
-    if (cleanExt && !existingEntry.externalUserId) {
-      existingEntry.externalUserId = cleanExt;
-    }
-    saveDatabase(db);
-    return {
-      allowed: true,
-      newlyCounted: false,
-      alreadyCounted: true,
-      currentCount: getWorkspaceMamCount(ws.id, monthKey),
-      mamLimit
-    };
   }
 
   const currentCount = getWorkspaceMamCount(ws.id, monthKey);

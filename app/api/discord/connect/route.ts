@@ -252,7 +252,7 @@ export async function POST(req: NextRequest, _context?: any) {
         lastE2eTestedAt: comm.discordConfig.lastE2eTestedAt
       };
     }
-    await persistDatabaseNow(env);
+    await persistDatabaseNow(env, { scope: 'auth' });
 
     return NextResponse.json({
       success: true,

@@ -198,7 +198,7 @@ export async function completeVerifiedTelegramAuth(
     externalUserId: telegramId,
     env
   });
-  const persistRes = await persistDatabaseNow(env);
+  const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
   if (!persistRes.ok) {
     return {
       ok: false,

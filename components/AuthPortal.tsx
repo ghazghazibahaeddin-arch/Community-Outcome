@@ -104,7 +104,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       if (data.success) {
         setTelegramConfig(data);
       } else {
-        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram OAuth configuration.'));
+        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram Login Widget configuration.'));
       }
     } catch (err) {
       console.warn('[AuthPortal] Failed to fetch Telegram config:', err);

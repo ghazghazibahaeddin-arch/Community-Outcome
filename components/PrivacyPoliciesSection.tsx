@@ -369,8 +369,8 @@ export const PrivacyPoliciesSection: React.FC<PrivacyPoliciesSectionProps> = ({
             <li>
               <strong>{isRtl ? 'متى وأين يدفع المالك:' : 'When & Where Owners Pay:'}</strong>{' '}
               {isRtl
-                ? 'التأسيس والعمل الأساسي مجاني (1 مجتمع، 1 خادم ديسكورد، 1 جروب تيلغرام، 100 عضو). الدفع ($15/شهر عبر Whop Checkout) مطلوب فقط عند التوسع فوق هذه الحدود أو تفعيل مزايا Pro.'
-                : 'Launching is free (1 community, 1 Discord server, 1 Telegram group, 100 members). Payment ($15/mo via Whop) only applies when expanding beyond Free limits.'}
+                ? 'التأسيس والعمل الأساسي مجاني (1 مجتمع، 1 خادم ديسكورد، 1 جروب تيلغرام، 100 عضو). الدفع (ترقية Community Pro عبر Whop Checkout) مطلوب فقط عند التوسع فوق هذه الحدود أو تفعيل مزايا Pro.'
+                : 'Launching is free (1 community, 1 Discord server, 1 Telegram group, 100 members). Payment (Community Pro via Whop Checkout) only applies when expanding beyond Free limits.'}
             </li>
             <li>
               <strong>{isRtl ? 'الإلغاء والرجوع للخطة المجانية:' : 'Cancellation & Zero Data Loss:'}</strong>{' '}

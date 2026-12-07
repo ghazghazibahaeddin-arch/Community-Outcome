@@ -122,7 +122,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'nav_billing',
         group: isRtl ? 'تنقل سريع' : 'Quick Jump',
         title: isRtl ? 'الدفع والخطط وحدود الاستهلاك' : 'Plans, Payment Timing & Quota Usage',
-        subtitle: isRtl ? 'الأعضاء $0 للأبد · ترقية المالك عبر Whop' : 'Members $0 forever · Owner Pro ($15/mo)',
+        subtitle: isRtl ? 'الأعضاء $0 للأبد · ترقية المالك عبر Whop' : 'Members $0 forever · Owner Pro via Whop',
         icon: CreditCard,
         onSelect: () => onNavigate('billing')
       },

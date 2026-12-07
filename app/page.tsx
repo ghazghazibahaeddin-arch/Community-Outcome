@@ -523,23 +523,27 @@ export default function HomePage() {
     if (!silent) setIsRefreshing(true);
     try {
       // Credentials: 'include' sends the HttpOnly, Secure SameSite=Lax cookie automatically
-      const [res, discoveryRes] = await Promise.all([
-        fetch(`/api/data?communityId=${encodeURIComponent(commId)}`, {
-          credentials: 'include',
-          cache: 'no-store'
-        }),
-        fetch('/api/member/discovery', {
-          credentials: 'include',
-          cache: 'no-store'
-        }).catch(() => null)
-      ]);
+      const res = await fetch(`/api/data?communityId=${encodeURIComponent(commId)}`, {
+        credentials: 'include',
+        cache: 'no-store'
+      });
       const json = (await res.json()) as any;
-      const discoveryJson = discoveryRes && discoveryRes.ok ? ((await discoveryRes.json().catch(() => null)) as any) : null;
       if (seq !== fetchSeqRef.current) return;
 
-      if (discoveryJson?.success && discoveryJson.discovery) {
-        setDiscoveryData(discoveryJson.discovery);
-      } else if (discoveryRes && discoveryRes.status === 401) {
+      let discoveryJson: any = null;
+      if (res.ok && json?.data?.authUser) {
+        const discoveryRes = await fetch('/api/member/discovery', {
+          credentials: 'include',
+          cache: 'no-store'
+        }).catch(() => null);
+        if (seq !== fetchSeqRef.current) return;
+        if (discoveryRes && discoveryRes.ok) {
+          discoveryJson = await discoveryRes.json().catch(() => null);
+        }
+        if (discoveryJson?.success && discoveryJson.discovery) {
+          setDiscoveryData(discoveryJson.discovery);
+        }
+      } else {
         setDiscoveryData(null);
       }
 
@@ -647,26 +651,8 @@ export default function HomePage() {
             }
           }
         } else {
-          try {
-            const meRes = await fetch('/api/auth/me', { credentials: 'include' });
-            const meJson = (await meRes.json()) as any;
-            if (meJson.authenticated && meJson.user) {
-              setAuthUser(meJson.user);
-              setCurrentUserRole('guest');
-              if (!hasAppliedInitialRoleRef.current) {
-                hasAppliedInitialRoleRef.current = true;
-                if (!explicitTabRef.current) {
-                  setWorkspaceMode('member');
-                }
-              }
-            } else {
-              setAuthUser(null);
-              setCurrentUserRole('guest');
-            }
-          } catch {
-            setAuthUser(null);
-            setCurrentUserRole('guest');
-          }
+          setAuthUser(null);
+          setCurrentUserRole('guest');
         }
 
         const activeUserId = d.authUser?.id || '';

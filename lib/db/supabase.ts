@@ -559,8 +559,14 @@ export function markHydratedCollectionDigests(
   for (const key of keys) {
     tableSyncSignatures.set(`${prefix}::${key}`, computeCollectionDigest(dbData[key]));
   }
-  if (scope === 'auth' && usedSnapshotFastPath) {
-    for (const extraKey of ['billingWorkspaces', 'monthlyActiveMembersLedger', 'monthlyActiveWarnings', 'subscriptions']) {
+  if (scope === 'auth') {
+    for (const extraKey of [
+      'billingWorkspaces',
+      'monthlyActiveMembersLedger',
+      'monthlyActiveWarnings',
+      'subscriptions',
+      'notifications'
+    ]) {
       tableSyncSignatures.set(`${prefix}::${extraKey}`, computeCollectionDigest(dbData[extraKey]));
     }
   }
@@ -610,13 +616,15 @@ async function safeUpsert(
  */
 export async function syncDatabaseToSupabase(
   dbData: any,
-  explicitEnv?: CloudflareEnv
+  explicitEnv?: CloudflareEnv,
+  options?: { scope?: HydrationScope }
 ): Promise<{ success: boolean; syncedCount: number; error?: string }> {
   const client = getSupabaseClient(explicitEnv);
   if (!client) {
     return { success: false, syncedCount: 0, error: 'Supabase credentials not configured' };
   }
 
+  const syncScope: HydrationScope = options?.scope || 'full';
   const urlPrefix = getSupabaseUrlCachePrefix(explicitEnv);
   let count = 0;
   const criticalErrors: string[] = [];
@@ -897,6 +905,130 @@ export async function syncDatabaseToSupabase(
         }))
     );
 
+    // 3f. Core Billing, MAM & Notifications (synced in both 'auth' and 'full' scopes when dirty)
+    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () =>
+      (dbData.subscriptions || [])
+        .filter((s: any) => commIds.has(s.communityId))
+        .map((s: any) => ({
+          id: s.id,
+          community_id: s.communityId,
+          tier: s.tier || 'free',
+          status: s.status || 'active',
+          provider: s.provider || 'whop',
+          provider_customer_id: s.providerCustomerId || null,
+          provider_subscription_id: s.providerSubscriptionId || null,
+          provider_plan_id: s.providerPlanId || null,
+          current_period_start: s.currentPeriodStart || new Date().toISOString(),
+          current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
+          cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
+          canceled_at: s.canceledAt || null,
+          amount_usd: s.amountUsd || 0.0,
+          currency: s.currency || 'USD',
+          billing_interval: s.billingInterval || 'month',
+          last_payment_event_id: s.lastPaymentEventId || null,
+          last_payment_at: s.lastPaymentAt || null,
+          created_at: s.createdAt || new Date().toISOString(),
+          updated_at: s.updatedAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty(
+      'billingWorkspaces',
+      'billing_workspaces',
+      () =>
+        (dbData.billingWorkspaces || [])
+          .filter((w: any) => userIds.has(w.ownerUserId))
+          .map((w: any) => ({
+            id: w.id,
+            owner_user_id: w.ownerUserId,
+            tier: w.tier || 'free',
+            status: w.status || 'active',
+            provider: w.provider || 'manual',
+            provider_customer_id: w.providerCustomerId || null,
+            provider_subscription_id: w.providerSubscriptionId || null,
+            provider_plan_id: w.providerPlanId || null,
+            amount_usd: Number(w.amountUsd || 0),
+            currency: w.currency || 'USD',
+            billing_interval: w.billingInterval || 'month',
+            current_period_start: w.currentPeriodStart || new Date().toISOString(),
+            current_period_end: w.currentPeriodEnd || new Date(Date.now() + 365 * 86400000).toISOString(),
+            cancel_at_period_end: Boolean(w.cancelAtPeriodEnd),
+            canceled_at: w.canceledAt || null,
+            last_payment_event_id: w.lastPaymentEventId || null,
+            last_payment_at: w.lastPaymentAt || null,
+            community_mode: w.communityMode || 'unified',
+            active_telegram_group_ids: w.activeTelegramGroupIds || [],
+            active_discord_server_ids: w.activeDiscordServerIds || [],
+            created_at: w.createdAt || new Date().toISOString(),
+            updated_at: w.updatedAt || new Date().toISOString()
+          })),
+      'id'
+    );
+
+    count += await syncCollectionIfDirty(
+      'monthlyActiveMembersLedger',
+      'monthly_active_members_ledger',
+      () =>
+        (dbData.monthlyActiveMembersLedger || []).map((e: any) => ({
+          id: e.id,
+          workspace_id: e.workspaceId,
+          owner_user_id: e.ownerUserId,
+          month_key: e.monthKey,
+          identity_key: e.identityKey,
+          user_id: e.userId || null,
+          platform: e.platform || 'web',
+          external_user_id: e.externalUserId || null,
+          community_id: e.communityId || null,
+          first_seen_at: e.firstSeenAt || new Date().toISOString(),
+          last_seen_at: e.lastSeenAt || new Date().toISOString()
+        })),
+      'id'
+    );
+
+    count += await syncCollectionIfDirty(
+      'monthlyActiveWarnings',
+      'monthly_active_warnings',
+      () =>
+        (dbData.monthlyActiveWarnings || []).map((w: any) => ({
+          id: w.id,
+          workspace_id: w.workspaceId,
+          month_key: w.monthKey,
+          threshold_pct: Number(w.thresholdPct || 80),
+          sent_at: w.sentAt || new Date().toISOString()
+        })),
+      'id'
+    );
+
+    count += await syncCollectionIfDirty('notifications', 'notifications', () =>
+      (dbData.notifications || [])
+        .slice(0, 300)
+        .filter((n: any) => commIds.has(n.communityId) || n.communityId === 'all')
+        .map((n: any) => ({
+          id: n.id,
+          user_id: n.userId,
+          community_id: n.communityId,
+          title: n.title,
+          message: n.message,
+          link_url: n.linkUrl || '/hub',
+          type: n.type || 'event',
+          read: Boolean(n.read),
+          channel_attempts: n.channelAttempts || {},
+          created_at: n.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('auditLogs', 'audit_logs', () =>
+      (dbData.auditLogs || []).slice(0, 250).map((a: any) => ({
+        id: a.id,
+        community_id: a.communityId || null,
+        actor_id: a.actorId || null,
+        action: a.action || 'event',
+        details: a.details || null,
+        timestamp: a.timestamp || new Date().toISOString()
+      }))
+    );
+
+    if (syncScope === 'full') {
     // 4. Requests & Offers
     count += await syncCollectionIfDirty(
       'requests',
@@ -993,100 +1125,7 @@ export async function syncDatabaseToSupabase(
       criticalErrors
     );
 
-    // 7. Subscriptions & Referrals
-    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () =>
-      (dbData.subscriptions || [])
-        .filter((s: any) => commIds.has(s.communityId))
-        .map((s: any) => ({
-          id: s.id,
-          community_id: s.communityId,
-          tier: s.tier || 'free',
-          status: s.status || 'active',
-          provider: s.provider || 'whop',
-          provider_customer_id: s.providerCustomerId || null,
-          provider_subscription_id: s.providerSubscriptionId || null,
-          provider_plan_id: s.providerPlanId || null,
-          current_period_start: s.currentPeriodStart || new Date().toISOString(),
-          current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
-          cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
-          canceled_at: s.canceledAt || null,
-          amount_usd: s.amountUsd || 0.0,
-          currency: s.currency || 'USD',
-          billing_interval: s.billingInterval || 'month',
-          last_payment_event_id: s.lastPaymentEventId || null,
-          last_payment_at: s.lastPaymentAt || null,
-          created_at: s.createdAt || new Date().toISOString(),
-          updated_at: s.updatedAt || new Date().toISOString()
-        }))
-    );
-
-    count += await syncCollectionIfDirty(
-      'billingWorkspaces',
-      'billing_workspaces',
-      () =>
-        (dbData.billingWorkspaces || [])
-          .filter((w: any) => userIds.has(w.ownerUserId))
-          .map((w: any) => ({
-            id: w.id,
-            owner_user_id: w.ownerUserId,
-            tier: w.tier || 'free',
-            status: w.status || 'active',
-            provider: w.provider || 'manual',
-            provider_customer_id: w.providerCustomerId || null,
-            provider_subscription_id: w.providerSubscriptionId || null,
-            provider_plan_id: w.providerPlanId || null,
-            amount_usd: Number(w.amountUsd || 0),
-            currency: w.currency || 'USD',
-            billing_interval: w.billingInterval || 'month',
-            current_period_start: w.currentPeriodStart || new Date().toISOString(),
-            current_period_end: w.currentPeriodEnd || new Date(Date.now() + 365 * 86400000).toISOString(),
-            cancel_at_period_end: Boolean(w.cancelAtPeriodEnd),
-            canceled_at: w.canceledAt || null,
-            last_payment_event_id: w.lastPaymentEventId || null,
-            last_payment_at: w.lastPaymentAt || null,
-            community_mode: w.communityMode || 'unified',
-            active_telegram_group_ids: w.activeTelegramGroupIds || [],
-            active_discord_server_ids: w.activeDiscordServerIds || [],
-            created_at: w.createdAt || new Date().toISOString(),
-            updated_at: w.updatedAt || new Date().toISOString()
-          })),
-      'id'
-    );
-
-    count += await syncCollectionIfDirty(
-      'monthlyActiveMembersLedger',
-      'monthly_active_members_ledger',
-      () =>
-        (dbData.monthlyActiveMembersLedger || []).map((e: any) => ({
-          id: e.id,
-          workspace_id: e.workspaceId,
-          owner_user_id: e.ownerUserId,
-          month_key: e.monthKey,
-          identity_key: e.identityKey,
-          user_id: e.userId || null,
-          platform: e.platform || 'web',
-          external_user_id: e.externalUserId || null,
-          community_id: e.communityId || null,
-          first_seen_at: e.firstSeenAt || new Date().toISOString(),
-          last_seen_at: e.lastSeenAt || new Date().toISOString()
-        })),
-      'id'
-    );
-
-    count += await syncCollectionIfDirty(
-      'monthlyActiveWarnings',
-      'monthly_active_warnings',
-      () =>
-        (dbData.monthlyActiveWarnings || []).map((w: any) => ({
-          id: w.id,
-          workspace_id: w.workspaceId,
-          month_key: w.monthKey,
-          threshold_pct: Number(w.thresholdPct || 80),
-          sent_at: w.sentAt || new Date().toISOString()
-        })),
-      'id'
-    );
-
+    // 7. Referrals
     count += await syncCollectionIfDirty('referrals', 'referrals', () =>
       (dbData.referrals || [])
         .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.referrerUserId))
@@ -1393,23 +1432,7 @@ export async function syncDatabaseToSupabase(
         }))
     );
 
-    count += await syncCollectionIfDirty('notifications', 'notifications', () =>
-      (dbData.notifications || [])
-        .slice(0, 300)
-        .filter((n: any) => commIds.has(n.communityId))
-        .map((n: any) => ({
-          id: n.id,
-          user_id: n.userId,
-          community_id: n.communityId,
-          title: n.title,
-          message: n.message,
-          link_url: n.linkUrl || '/hub',
-          type: n.type || 'event',
-          read: Boolean(n.read),
-          channel_attempts: n.channelAttempts || {},
-          created_at: n.createdAt || new Date().toISOString()
-        }))
-    );
+
 
     count += await syncCollectionIfDirty('announcements', 'announcements', () =>
       (dbData.announcements || [])
@@ -1564,16 +1587,7 @@ export async function syncDatabaseToSupabase(
       }))
     );
 
-    count += await syncCollectionIfDirty('auditLogs', 'audit_logs', () =>
-      (dbData.auditLogs || []).slice(0, 250).map((a: any) => ({
-        id: a.id,
-        community_id: a.communityId || null,
-        actor_id: a.actorId || null,
-        action: a.action || 'event',
-        details: a.details || null,
-        timestamp: a.timestamp || new Date().toISOString()
-      }))
-    );
+
 
     count += await syncCollectionIfDirty('botConversationStates', 'bot_conversation_states', () => {
       const nowMs = Date.now();
@@ -1613,6 +1627,8 @@ export async function syncDatabaseToSupabase(
       }))
     );
 
+    }
+
     const singletonValue = {
       dataMode: dbData.dataMode || 'production',
       processedInteractionIds: (dbData.processedInteractionIds || []).slice(0, 500)
@@ -1626,7 +1642,7 @@ export async function syncDatabaseToSupabase(
       });
     }
 
-    if (hydratedFullSnapshotUrls.has(urlPrefix)) {
+    if (syncScope === 'full' && hydratedFullSnapshotUrls.has(urlPrefix)) {
       const fullSnapshotPayload = buildFullSnapshotPayload(dbData);
       if (isCollectionDirty('full_db_snapshot_v1', fullSnapshotPayload)) {
         kvRows.push({
@@ -1701,7 +1717,12 @@ export async function hydrateDatabaseFromSupabase(
       commConnsRows,
       extMemsRows,
       entryTicketsRows,
-      kvRows
+      kvRows,
+      subsRes,
+      billingWorkspacesRows,
+      mamLedgerRows,
+      mamWarningsRows,
+      notificationsRows
     ] = await Promise.all([
       client.from('users').select('*'),
       client.from('auth_accounts').select('*'),
@@ -1712,7 +1733,12 @@ export async function hydrateDatabaseFromSupabase(
       safeSelect(client, 'community_connections'),
       safeSelect(client, 'external_memberships'),
       safeSelect(client, 'membership_entry_tickets', 'created_at', 250),
-      safeSelect(client, 'app_state_kv')
+      safeSelect(client, 'app_state_kv'),
+      safeSelect(client, 'subscriptions'),
+      safeSelect(client, 'billing_workspaces'),
+      safeSelect(client, 'monthly_active_members_ledger'),
+      safeSelect(client, 'monthly_active_warnings'),
+      safeSelect(client, 'notifications', 'created_at', 200)
     ]);
 
     if (usersRes.error || commsRes.error) {
@@ -1727,7 +1753,6 @@ export async function hydrateDatabaseFromSupabase(
     let offersRes: any = { data: [] };
     let tasksRes: any = { data: [] };
     let contribsRes: any = { data: [] };
-    let subsRes: any = { data: [] };
     let refsRes: any = { data: [] };
     let idChallengesRes: any = { data: [] };
     let grpChallengesRes: any = { data: [] };
@@ -1735,43 +1760,39 @@ export async function hydrateDatabaseFromSupabase(
     let pollsRows: any[] = [];
     let plansRows: any[] = [];
     let expertsRows: any[] = [];
-    let appointmentsRows: any[] = [];
-    let handoffsRows: any[] = [];
-    let intentsRows: any[] = [];
-    let attestationsRows: any[] = [];
+    const appointmentsRows: any[] = [];
+    const handoffsRows: any[] = [];
+    const intentsRows: any[] = [];
+    const attestationsRows: any[] = [];
     let disputesRows: any[] = [];
     let outcomesRows: any[] = [];
-    let portfolioRows: any[] = [];
+    const portfolioRows: any[] = [];
     let knowledgeRows: any[] = [];
-    let sourceCardRows: any[] = [];
+    const sourceCardRows: any[] = [];
     let linksRows: any[] = [];
     let eventsRows: any[] = [];
-    let agentKitsRows: any[] = [];
-    let notificationsRows: any[] = [];
+    const agentKitsRows: any[] = [];
     let announcementsRows: any[] = [];
     let inviteCodesRows: any[] = [];
-    let moderationRows: any[] = [];
+    const moderationRows: any[] = [];
     let pendingCheckoutsRows: any[] = [];
     let scheduledPostsRows: any[] = [];
     let apiKeysRows: any[] = [];
     let outboundWebhooksRows: any[] = [];
-    let webhookDeliveriesRows: any[] = [];
+    const webhookDeliveriesRows: any[] = [];
     let paymentEventsRows: any[] = [];
-    let botStatesRows: any[] = [];
-    let botLogsRows: any[] = [];
-    let billingWorkspacesRows: any[] = [];
-    let mamLedgerRows: any[] = [];
-    let mamWarningsRows: any[] = [];
+    const botStatesRows: any[] = [];
+    const botLogsRows: any[] = [];
     const useSnapshotFastPath =
       scope === 'full' && fullSnapshotKv && typeof fullSnapshotKv === 'object' && Array.isArray(fullSnapshotKv.requests);
 
     if (scope === 'full' && !useSnapshotFastPath) {
+      // Capped cold non-snapshot fallback (<= 38 total subrequests) to stay well below Cloudflare Workers' 50-subrequest limit
       const domainResults = await Promise.all([
         client.from('requests').select('*'),
         client.from('offers').select('*'),
         client.from('tasks').select('*'),
         client.from('contributions').select('*'),
-        client.from('subscriptions').select('*'),
         client.from('referrals').select('*'),
         client.from('identity_challenges').select('*'),
         client.from('group_connection_challenges').select('*'),
@@ -1779,40 +1800,24 @@ export async function hydrateDatabaseFromSupabase(
         safeSelect(client, 'polls'),
         safeSelect(client, 'execution_plans'),
         safeSelect(client, 'expert_profiles'),
-        safeSelect(client, 'appointments'),
-        safeSelect(client, 'task_handoffs'),
-        safeSelect(client, 'intents'),
-        safeSelect(client, 'mutual_attestations'),
         safeSelect(client, 'disputes'),
         safeSelect(client, 'outcomes'),
-        safeSelect(client, 'portfolio_items'),
         safeSelect(client, 'knowledge_articles'),
-        safeSelect(client, 'source_cards'),
         safeSelect(client, 'action_links'),
         safeSelect(client, 'community_events'),
-        safeSelect(client, 'agent_kits'),
-        safeSelect(client, 'notifications', 'created_at', 300),
         safeSelect(client, 'announcements', 'created_at', 100),
         safeSelect(client, 'invite_codes'),
-        safeSelect(client, 'moderation_actions', 'created_at', 200),
         safeSelect(client, 'pending_checkouts'),
         safeSelect(client, 'scheduled_posts'),
         safeSelect(client, 'community_api_keys'),
         safeSelect(client, 'outbound_webhooks'),
-        safeSelect(client, 'webhook_deliveries', 'delivered_at', 200),
-        safeSelect(client, 'payment_webhook_events', 'received_at', 200),
-        safeSelect(client, 'bot_conversation_states', 'updated_at', 300),
-        safeSelect(client, 'bot_interaction_logs', 'created_at', 300),
-        safeSelect(client, 'billing_workspaces'),
-        safeSelect(client, 'monthly_active_members_ledger'),
-        safeSelect(client, 'monthly_active_warnings')
+        safeSelect(client, 'payment_webhook_events', 'received_at', 200)
       ]);
       [
         reqsRes,
         offersRes,
         tasksRes,
         contribsRes,
-        subsRes,
         refsRes,
         idChallengesRes,
         grpChallengesRes,
@@ -1820,33 +1825,18 @@ export async function hydrateDatabaseFromSupabase(
         pollsRows,
         plansRows,
         expertsRows,
-        appointmentsRows,
-        handoffsRows,
-        intentsRows,
-        attestationsRows,
         disputesRows,
         outcomesRows,
-        portfolioRows,
         knowledgeRows,
-        sourceCardRows,
         linksRows,
         eventsRows,
-        agentKitsRows,
-        notificationsRows,
         announcementsRows,
         inviteCodesRows,
-        moderationRows,
         pendingCheckoutsRows,
         scheduledPostsRows,
         apiKeysRows,
         outboundWebhooksRows,
-        webhookDeliveriesRows,
-        paymentEventsRows,
-        botStatesRows,
-        botLogsRows,
-        billingWorkspacesRows,
-        mamLedgerRows,
-        mamWarningsRows
+        paymentEventsRows
       ] = domainResults;
     }
 
@@ -1993,6 +1983,121 @@ export async function hydrateDatabaseFromSupabase(
       usedAt: t.used_at || undefined
     }));
 
+    const mergePreferNewer = <T extends Record<string, any>>(
+      snapItems: T[] | undefined,
+      relItems: T[],
+      tsKey: string
+    ): T[] => {
+      const map = new Map<string, T>();
+      for (const item of Array.isArray(snapItems) ? snapItems : []) {
+        if (item?.id) map.set(String(item.id), item);
+      }
+      for (const row of relItems) {
+        if (!row?.id) continue;
+        const key = String(row.id);
+        const prev = map.get(key);
+        if (!prev) {
+          map.set(key, row);
+          continue;
+        }
+        const prevTs = Date.parse(String(prev[tsKey] || '')) || 0;
+        const rowTs = Date.parse(String(row[tsKey] || '')) || 0;
+        if (rowTs >= prevTs) {
+          map.set(key, row);
+        }
+      }
+      return Array.from(map.values());
+    };
+
+    const mappedSubscriptions = (subsRes || []).map((s: any) => ({
+      id: s.id,
+      communityId: s.community_id,
+      tier: s.tier || 'free',
+      status: s.status || 'active',
+      provider: s.provider || 'whop',
+      providerCustomerId: s.provider_customer_id,
+      providerSubscriptionId: s.provider_subscription_id,
+      providerPlanId: s.provider_plan_id,
+      currentPeriodStart: s.current_period_start,
+      currentPeriodEnd: s.current_period_end,
+      cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
+      canceledAt: s.canceled_at || undefined,
+      amountUsd: Number(s.amount_usd || 0),
+      currency: s.currency || 'USD',
+      billingInterval: s.billing_interval || 'month',
+      lastPaymentEventId: s.last_payment_event_id || undefined,
+      lastPaymentAt: s.last_payment_at || undefined,
+      createdAt: s.created_at,
+      updatedAt: s.updated_at
+    }));
+
+    const mappedBillingWorkspaces = (billingWorkspacesRows || []).map((w: any) => ({
+      id: w.id,
+      ownerUserId: w.owner_user_id,
+      tier: w.tier || 'free',
+      status: w.status || 'active',
+      provider: w.provider || 'manual',
+      providerCustomerId: w.provider_customer_id || undefined,
+      providerSubscriptionId: w.provider_subscription_id || undefined,
+      providerPlanId: w.provider_plan_id || undefined,
+      amountUsd: Number(w.amount_usd || 0),
+      currency: w.currency || 'USD',
+      billingInterval: w.billing_interval || 'month',
+      currentPeriodStart: w.current_period_start,
+      currentPeriodEnd: w.current_period_end,
+      cancelAtPeriodEnd: Boolean(w.cancel_at_period_end),
+      canceledAt: w.canceled_at || undefined,
+      lastPaymentEventId: w.last_payment_event_id || undefined,
+      lastPaymentAt: w.last_payment_at || undefined,
+      communityMode: w.community_mode || 'unified',
+      activeTelegramGroupIds: Array.isArray(w.active_telegram_group_ids) ? w.active_telegram_group_ids : [],
+      activeDiscordServerIds: Array.isArray(w.active_discord_server_ids) ? w.active_discord_server_ids : [],
+      createdAt: w.created_at,
+      updatedAt: w.updated_at
+    }));
+
+    const mappedMamLedger = (mamLedgerRows || []).map((e: any) => ({
+      id: e.id,
+      workspaceId: e.workspace_id,
+      ownerUserId: e.owner_user_id,
+      monthKey: e.month_key,
+      identityKey: e.identity_key,
+      userId: e.user_id || undefined,
+      platform: e.platform || 'web',
+      externalUserId: e.external_user_id || undefined,
+      communityId: e.community_id || undefined,
+      firstSeenAt: e.first_seen_at,
+      lastSeenAt: e.last_seen_at
+    }));
+
+    const mappedMamWarnings = (mamWarningsRows || []).map((w: any) => ({
+      id: w.id,
+      workspaceId: w.workspace_id,
+      monthKey: w.month_key,
+      thresholdPct: w.threshold_pct === 100 ? 100 : 80,
+      sentAt: w.sent_at
+    }));
+
+    const mappedNotifications = (notificationsRows || []).map((n: any) => ({
+      id: n.id,
+      userId: n.user_id,
+      communityId: n.community_id,
+      title: n.title,
+      message: n.message,
+      linkUrl: n.link_url || '/hub',
+      type: n.type || 'event',
+      read: Boolean(n.read),
+      channelAttempts: n.channel_attempts || { inApp: true, discord: false, telegram: false },
+      createdAt: n.created_at
+    }));
+
+    const snapObj = fullSnapshotKv && typeof fullSnapshotKv === 'object' ? (fullSnapshotKv as Record<string, any>) : null;
+    const mergedSubscriptions = mergePreferNewer(snapObj?.subscriptions, mappedSubscriptions, 'updatedAt');
+    const mergedBillingWorkspaces = mergePreferNewer(snapObj?.billingWorkspaces, mappedBillingWorkspaces, 'updatedAt');
+    const mergedMamLedger = mergePreferNewer(snapObj?.monthlyActiveMembersLedger, mappedMamLedger, 'lastSeenAt');
+    const mergedMamWarnings = mergePreferNewer(snapObj?.monthlyActiveWarnings, mappedMamWarnings, 'sentAt');
+    const mergedNotifications = mergePreferNewer(snapObj?.notifications, mappedNotifications, 'createdAt');
+
     const baseCoreState = {
       hydratedScope: scope,
       usedSnapshotFastPath: useSnapshotFastPath,
@@ -2005,6 +2110,11 @@ export async function hydrateDatabaseFromSupabase(
       communityConnections: mappedCommunityConnections,
       externalMemberships: mappedExternalMemberships,
       membershipEntryTickets: mappedMembershipEntryTickets,
+      subscriptions: mergedSubscriptions,
+      billingWorkspaces: mergedBillingWorkspaces,
+      monthlyActiveMembersLedger: mergedMamLedger,
+      monthlyActiveWarnings: mergedMamWarnings,
+      notifications: mergedNotifications,
       dataMode: singletonKv?.dataMode || undefined,
       processedInteractionIds: Array.isArray(singletonKv?.processedInteractionIds)
         ? singletonKv.processedInteractionIds
@@ -2012,24 +2122,14 @@ export async function hydrateDatabaseFromSupabase(
     };
 
     if (scope === 'auth') {
-      if (fullSnapshotKv && typeof fullSnapshotKv === 'object') {
-        const snap = fullSnapshotKv as Record<string, any>;
-        return {
-          ...baseCoreState,
-          usedSnapshotFastPath: true,
-          ...(Array.isArray(snap.subscriptions) ? { subscriptions: snap.subscriptions } : {}),
-          ...(Array.isArray(snap.billingWorkspaces) ? { billingWorkspaces: snap.billingWorkspaces } : {}),
-          ...(Array.isArray(snap.monthlyActiveMembersLedger)
-            ? { monthlyActiveMembersLedger: snap.monthlyActiveMembersLedger }
-            : {}),
-          ...(Array.isArray(snap.monthlyActiveWarnings) ? { monthlyActiveWarnings: snap.monthlyActiveWarnings } : {})
-        };
-      }
-      return baseCoreState;
+      return {
+        ...baseCoreState,
+        usedSnapshotFastPath: Boolean(snapObj)
+      };
     }
 
     if (useSnapshotFastPath) {
-      const snap = fullSnapshotKv as Record<string, any>;
+      const snap = snapObj!;
       return {
         ...baseCoreState,
         usedSnapshotFastPath: true,
@@ -2037,10 +2137,10 @@ export async function hydrateDatabaseFromSupabase(
         offers: Array.isArray(snap.offers) ? snap.offers : [],
         tasks: Array.isArray(snap.tasks) ? snap.tasks : [],
         contributions: Array.isArray(snap.contributions) ? snap.contributions : [],
-        subscriptions: Array.isArray(snap.subscriptions) ? snap.subscriptions : [],
-        billingWorkspaces: Array.isArray(snap.billingWorkspaces) ? snap.billingWorkspaces : [],
-        monthlyActiveMembersLedger: Array.isArray(snap.monthlyActiveMembersLedger) ? snap.monthlyActiveMembersLedger : [],
-        monthlyActiveWarnings: Array.isArray(snap.monthlyActiveWarnings) ? snap.monthlyActiveWarnings : [],
+        subscriptions: mergedSubscriptions,
+        billingWorkspaces: mergedBillingWorkspaces,
+        monthlyActiveMembersLedger: mergedMamLedger,
+        monthlyActiveWarnings: mergedMamWarnings,
         referrals: Array.isArray(snap.referrals) ? snap.referrals : [],
         identityChallenges: Array.isArray(snap.identityChallenges) ? snap.identityChallenges : [],
         groupConnectionChallenges: Array.isArray(snap.groupConnectionChallenges) ? snap.groupConnectionChallenges : [],
@@ -2060,7 +2160,7 @@ export async function hydrateDatabaseFromSupabase(
         links: Array.isArray(snap.links) ? snap.links : [],
         events: Array.isArray(snap.events) ? snap.events : [],
         agentKits: Array.isArray(snap.agentKits) ? snap.agentKits : [],
-        notifications: Array.isArray(snap.notifications) ? snap.notifications : [],
+        notifications: mergedNotifications,
         announcements: Array.isArray(snap.announcements) ? snap.announcements : [],
         inviteCodes: Array.isArray(snap.inviteCodes) ? snap.inviteCodes : [],
         moderationActions: Array.isArray(snap.moderationActions) ? snap.moderationActions : [],
@@ -2155,28 +2255,6 @@ export async function hydrateDatabaseFromSupabase(
       createdAt: cnt.submitted_at
     }));
 
-    const subscriptions = (subsRes.data || []).map((s: any) => ({
-      id: s.id,
-      communityId: s.community_id,
-      tier: s.tier || 'free',
-      status: s.status || 'active',
-      provider: s.provider || 'whop',
-      providerCustomerId: s.provider_customer_id,
-      providerSubscriptionId: s.provider_subscription_id,
-      providerPlanId: s.provider_plan_id,
-      currentPeriodStart: s.current_period_start,
-      currentPeriodEnd: s.current_period_end,
-      cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
-      canceledAt: s.canceled_at || undefined,
-      amountUsd: Number(s.amount_usd || 0),
-      currency: s.currency || 'USD',
-      billingInterval: s.billing_interval || 'month',
-      lastPaymentEventId: s.last_payment_event_id || undefined,
-      lastPaymentAt: s.last_payment_at || undefined,
-      createdAt: s.created_at,
-      updatedAt: s.updated_at
-    }));
-
     const referrals = (refsRes.data || []).map((r: any) => ({
       id: r.id,
       referralCode: r.referral_code,
@@ -2227,51 +2305,10 @@ export async function hydrateDatabaseFromSupabase(
       offers,
       tasks,
       contributions,
-      subscriptions,
-      billingWorkspaces: billingWorkspacesRows.map((w: any) => ({
-        id: w.id,
-        ownerUserId: w.owner_user_id,
-        tier: w.tier || 'free',
-        status: w.status || 'active',
-        provider: w.provider || 'manual',
-        providerCustomerId: w.provider_customer_id || undefined,
-        providerSubscriptionId: w.provider_subscription_id || undefined,
-        providerPlanId: w.provider_plan_id || undefined,
-        amountUsd: Number(w.amount_usd || 0),
-        currency: w.currency || 'USD',
-        billingInterval: w.billing_interval || 'month',
-        currentPeriodStart: w.current_period_start,
-        currentPeriodEnd: w.current_period_end,
-        cancelAtPeriodEnd: Boolean(w.cancel_at_period_end),
-        canceledAt: w.canceled_at || undefined,
-        lastPaymentEventId: w.last_payment_event_id || undefined,
-        lastPaymentAt: w.last_payment_at || undefined,
-        communityMode: w.community_mode || 'unified',
-        activeTelegramGroupIds: Array.isArray(w.active_telegram_group_ids) ? w.active_telegram_group_ids : [],
-        activeDiscordServerIds: Array.isArray(w.active_discord_server_ids) ? w.active_discord_server_ids : [],
-        createdAt: w.created_at,
-        updatedAt: w.updated_at
-      })),
-      monthlyActiveMembersLedger: mamLedgerRows.map((e: any) => ({
-        id: e.id,
-        workspaceId: e.workspace_id,
-        ownerUserId: e.owner_user_id,
-        monthKey: e.month_key,
-        identityKey: e.identity_key,
-        userId: e.user_id || undefined,
-        platform: e.platform || 'web',
-        externalUserId: e.external_user_id || undefined,
-        communityId: e.community_id || undefined,
-        firstSeenAt: e.first_seen_at,
-        lastSeenAt: e.last_seen_at
-      })),
-      monthlyActiveWarnings: mamWarningsRows.map((w: any) => ({
-        id: w.id,
-        workspaceId: w.workspace_id,
-        monthKey: w.month_key,
-        thresholdPct: w.threshold_pct === 100 ? 100 : 80,
-        sentAt: w.sent_at
-      })),
+      subscriptions: mappedSubscriptions,
+      billingWorkspaces: mappedBillingWorkspaces,
+      monthlyActiveMembersLedger: mappedMamLedger,
+      monthlyActiveWarnings: mappedMamWarnings,
       referrals,
       identityChallenges,
       groupConnectionChallenges,
@@ -2460,18 +2497,7 @@ export async function hydrateDatabaseFromSupabase(
         lastExecutedAt: k.last_executed_at || undefined,
         actionLog: k.action_log || []
       })),
-      notifications: notificationsRows.map((n: any) => ({
-        id: n.id,
-        userId: n.user_id,
-        communityId: n.community_id,
-        title: n.title,
-        message: n.message,
-        linkUrl: n.link_url || '/hub',
-        type: n.type || 'event',
-        read: Boolean(n.read),
-        channelAttempts: n.channel_attempts || { inApp: true, discord: false, telegram: false },
-        createdAt: n.created_at
-      })),
+      notifications: mappedNotifications,
       announcements: announcementsRows.map((a: any) => ({
         id: a.id,
         communityId: a.community_id,

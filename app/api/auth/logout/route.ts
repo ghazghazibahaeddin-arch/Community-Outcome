@@ -14,7 +14,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     if (token) {
       await destroySessionAsync(token, env);
-      await persistDatabaseNow(env);
+      await persistDatabaseNow(env, { scope: 'auth' });
     }
 
     const res = NextResponse.json({ success: true, message: 'Logged out successfully' });

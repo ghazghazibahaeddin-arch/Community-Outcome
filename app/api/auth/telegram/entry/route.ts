@@ -119,7 +119,7 @@ export async function GET(req: NextRequest, _context?: any) {
       verificationMethod: 'telegram_group_check',
       reason: 'Bot token not configured for live group membership verification'
     });
-    await persistDatabaseNow(env);
+    await persistDatabaseNow(env, { scope: 'auth' });
     return clearPendingCookie(
       NextResponse.redirect(
         `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
@@ -149,7 +149,7 @@ export async function GET(req: NextRequest, _context?: any) {
         verificationMethod: 'telegram_group_check',
         reason: desc
       });
-      await persistDatabaseNow(env);
+      await persistDatabaseNow(env, { scope: 'auth' });
       return clearPendingCookie(
         NextResponse.redirect(
           `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
@@ -191,7 +191,7 @@ export async function GET(req: NextRequest, _context?: any) {
             ? 'Removed or banned from the linked Telegram group'
             : 'No longer a member of the linked Telegram group'
       });
-      await persistDatabaseNow(env);
+      await persistDatabaseNow(env, { scope: 'auth' });
       return clearPendingCookie(
         NextResponse.redirect(
           `${appUrl}/?tab=member&discovery=none&entry_status=${revokedStatus}&auth_error=${encodeURIComponent(
@@ -229,7 +229,7 @@ export async function GET(req: NextRequest, _context?: any) {
       status: 'verified',
       verificationMethod: 'telegram_group_check'
     });
-    await persistDatabaseNow(env);
+    await persistDatabaseNow(env, { scope: 'auth' });
 
     if (upsertRes.denied) {
       return clearPendingCookie(

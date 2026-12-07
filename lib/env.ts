@@ -19,11 +19,7 @@ export interface CloudflareEnv {
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_BOT_USERNAME?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
-  TELEGRAM_OIDC_CLIENT_ID?: string;
-  TELEGRAM_OIDC_CLIENT_SECRET?: string;
-  TELEGRAM_REDIRECT_URI?: string;
   TELEGRAM_API_BASE_URL?: string;
-  TELEGRAM_OIDC_BASE_URL?: string;
 
   // Supabase
   SUPABASE_URL?: string;
@@ -54,8 +50,6 @@ export const DEFAULT_VARS: Partial<CloudflareEnv> = Object.freeze({
   DISCORD_APPLICATION_ID: '1565501338597462099',
   DISCORD_REDIRECT_URI: 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/discord/callback',
   TELEGRAM_BOT_USERNAME: 'CommunityOutcomeBot',
-  TELEGRAM_OIDC_CLIENT_ID: '9018720052',
-  TELEGRAM_REDIRECT_URI: 'https://community-outcome.ghazghazibahaeddin.workers.dev/api/auth/telegram/callback',
   WHOP_PRO_PLAN_ID: 'plan_EnLTk9EEABS5m',
   WHOP_PURCHASE_URL: 'https://whop.com/checkout/plan_EnLTk9EEABS5m',
   WHOP_PRODUCT_URL: 'https://whop.com/baha-1a44/community-os-pro'

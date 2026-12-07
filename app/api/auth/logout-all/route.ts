@@ -16,7 +16,7 @@ export async function POST(req: NextRequest, _context?: any) {
   }
 
   await destroyAllUserSessionsAsync(authUser.id, env);
-  await persistDatabaseNow(env);
+  await persistDatabaseNow(env, { scope: 'auth' });
 
   const res = NextResponse.json({ success: true, message: 'All active sessions invalidated.' });
   clearSessionCookie(res, { req });

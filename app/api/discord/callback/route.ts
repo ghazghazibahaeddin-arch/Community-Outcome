@@ -229,6 +229,7 @@ export async function GET(req: NextRequest, _context?: any) {
       }
 
       const mamBlocked = new Map<string, string>();
+      const ownerMamCache = new Map<string, { allowed: boolean; memberMessage?: string }>();
       const guildIdSet = new Set(userGuilds.map((g) => String(g.id || '').trim()).filter(Boolean));
       for (const comm of db.communities) {
         if (comm.ownerId === existingUser.id) continue;
@@ -236,13 +237,18 @@ export async function GET(req: NextRequest, _context?: any) {
           (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) ||
           (comm.connectedDiscordServers || []).some((s) => s.serverId && guildIdSet.has(s.serverId));
         if (!hasGuildMatch) continue;
-        const mamRes = await trackMonthlyActiveMemberForCommunity({
-          communityId: comm.id,
-          userId: existingUser.id,
-          platform: 'discord',
-          externalUserId: discordUser.id,
-          explicitEnv: env
-        });
+        const ownerKey = comm.ownerId || comm.id;
+        let mamRes = ownerMamCache.get(ownerKey);
+        if (!mamRes) {
+          mamRes = await trackMonthlyActiveMemberForCommunity({
+            communityId: comm.id,
+            userId: existingUser.id,
+            platform: 'discord',
+            externalUserId: discordUser.id,
+            explicitEnv: env
+          });
+          ownerMamCache.set(ownerKey, mamRes);
+        }
         if (!mamRes.allowed) {
           mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
         }
@@ -251,7 +257,7 @@ export async function GET(req: NextRequest, _context?: any) {
       const sync = dbOperations.syncDiscordUserGuildMemberships(existingUser.id, discordUser.id, userGuilds, {
         mamBlockedCommunityIds: mamBlocked
       });
-      const persistRes = await persistDatabaseNow(env);
+      const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
       if (!persistRes.ok) {
         return clearStateCookie(
           NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent(persistRes.error || 'Failed to persist Discord connection to production database.')}`)
@@ -364,6 +370,7 @@ export async function GET(req: NextRequest, _context?: any) {
 
     // Reconcile verified guild memberships against active Community OS Discord servers with atomic MAM check
     const mamBlocked = new Map<string, string>();
+    const ownerMamCache = new Map<string, { allowed: boolean; memberMessage?: string }>();
     const guildIdSet = new Set(userGuilds.map((g) => String(g.id || '').trim()).filter(Boolean));
     for (const comm of db.communities) {
       if (comm.ownerId === user.id) continue;
@@ -371,13 +378,18 @@ export async function GET(req: NextRequest, _context?: any) {
         (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) ||
         (comm.connectedDiscordServers || []).some((s) => s.serverId && guildIdSet.has(s.serverId));
       if (!hasGuildMatch) continue;
-      const mamRes = await trackMonthlyActiveMemberForCommunity({
-        communityId: comm.id,
-        userId: user.id,
-        platform: 'discord',
-        externalUserId: discordUser.id,
-        explicitEnv: env
-      });
+      const ownerKey = comm.ownerId || comm.id;
+      let mamRes = ownerMamCache.get(ownerKey);
+      if (!mamRes) {
+        mamRes = await trackMonthlyActiveMemberForCommunity({
+          communityId: comm.id,
+          userId: user.id,
+          platform: 'discord',
+          externalUserId: discordUser.id,
+          explicitEnv: env
+        });
+        ownerMamCache.set(ownerKey, mamRes);
+      }
       if (!mamRes.allowed) {
         mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
       }
@@ -390,7 +402,7 @@ export async function GET(req: NextRequest, _context?: any) {
       externalUserId: discordUser.id,
       env
     });
-    const persistRes = await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
     if (!persistRes.ok) {
       return clearStateCookie(
         NextResponse.redirect(`${appUrl}/?discord_error=${encodeURIComponent(persistRes.error || 'Failed to persist Discord login session to production database.')}`)
@@ -528,7 +540,7 @@ export async function GET(req: NextRequest, _context?: any) {
       mappingValid: Boolean(guildId && firstChannelId && firstChannelId !== 'default'),
       e2eTested: false
     };
-    const persistRes = await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
     if (!persistRes.ok) {
       return clearStateCookie(
         NextResponse.redirect(

@@ -45,7 +45,7 @@ export async function POST(req: NextRequest, _context?: any) {
       externalUserId: authResult.user.email,
       env
     });
-    const persistRes = await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
     if (!persistRes.ok) {
       return NextResponse.json(
         { success: false, error: persistRes.error || 'Unable to persist session to production database.' },

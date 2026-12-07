@@ -2050,12 +2050,13 @@ export function isCloudflareWorkerRuntime(): boolean {
 }
 
 export async function persistDatabaseNow(
-  explicitEnv?: CloudflareEnv
+  explicitEnv?: CloudflareEnv,
+  options?: { scope?: HydrationScope }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!cachedDb) return { ok: true };
   if (isSupabaseConfigured(explicitEnv)) {
     try {
-      const res = await syncDatabaseToSupabase(cachedDb, explicitEnv);
+      const res = await syncDatabaseToSupabase(cachedDb, explicitEnv, options);
       if (res.success) {
         const now = Date.now();
         lastHydratedAt = now;

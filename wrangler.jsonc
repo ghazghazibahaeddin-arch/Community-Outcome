@@ -23,8 +23,6 @@
     "DISCORD_PUBLIC_KEY": "b8eac088933e82f4025ac3063b4a35c1a5c53533225117b27e4910870f226482",
     "DISCORD_REDIRECT_URI": "https://community-outcome.ghazghazibahaeddin.workers.dev/api/discord/callback",
     "TELEGRAM_BOT_USERNAME": "CommunityOutcomeBot",
-    "TELEGRAM_OIDC_CLIENT_ID": "9018720052",
-    "TELEGRAM_REDIRECT_URI": "https://community-outcome.ghazghazibahaeddin.workers.dev/api/auth/telegram/callback",
     "WHOP_PRO_PLAN_ID": "plan_EnLTk9EEABS5m",
     "WHOP_PURCHASE_URL": "https://whop.com/checkout/plan_EnLTk9EEABS5m",
     "WHOP_PRODUCT_URL": "https://whop.com/baha-1a44/community-os-pro"
