@@ -61,14 +61,14 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
   if (!configured) {
     const missingParts: string[] = [];
     if (!creds.hasUrl) missingParts.push(creds.urlError || 'SUPABASE_URL');
-    if (!creds.hasSecretKey) missingParts.push('SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY');
+    if (!creds.hasSecretKey) missingParts.push(creds.keyError || 'SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY');
     return {
       configured: false,
       urlConfigured: creds.hasUrl,
       secretKeyConfigured: creds.hasSecretKey,
       connected: false,
       schema20261201Applied: false,
-      error: `Missing or invalid Cloudflare runtime env: ${missingParts.join(' and ')}`
+      error: creds.keyError || `Missing or invalid Cloudflare runtime env: ${missingParts.join(' and ')}`
     };
   }
 
@@ -88,6 +88,10 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
   try {
     const pingRes = await client.from('users').select('id', { count: 'exact', head: true });
     if (pingRes.error) {
+      const msg = pingRes.error.message;
+      const permissionHint = /permission denied/i.test(msg)
+        ? ' — Run migration 20261208_fix_service_role_table_grants.sql in Supabase SQL Editor and confirm SUPABASE_SECRET_KEY is your service_role / sb_secret_ key.'
+        : '';
       return {
         configured: true,
         urlConfigured: creds.hasUrl,
@@ -95,7 +99,7 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
         connected: false,
         schema20261201Applied: false,
         latencyMs: Date.now() - startedAt,
-        error: pingRes.error.message
+        error: `${msg}${permissionHint}`
       };
     }
 
@@ -1670,7 +1674,11 @@ export async function syncDatabaseToSupabase(
     }
 
     if (criticalErrors.length > 0) {
-      return { success: false, syncedCount: count, error: criticalErrors.join('; ') };
+      const joined = criticalErrors.join('; ');
+      const permissionHint = /permission denied/i.test(joined)
+        ? ' (Run migration 20261208_fix_service_role_table_grants.sql in Supabase SQL Editor and verify SUPABASE_SECRET_KEY in Cloudflare Workers is your service_role / sb_secret_ key, not the anon/publishable key.)'
+        : '';
+      return { success: false, syncedCount: count, error: `${joined}${permissionHint}` };
     }
     return { success: true, syncedCount: count };
   } catch (err: any) {

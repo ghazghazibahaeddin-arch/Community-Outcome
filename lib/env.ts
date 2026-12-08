@@ -228,6 +228,38 @@ export async function resolveRuntimeEnvAsync(explicitEnv?: CloudflareEnv): Promi
   return getRuntimeEnv(explicitEnv);
 }
 
+export type SupabaseKeyRole = 'service_role' | 'anon_or_publishable' | 'unknown';
+
+export function inspectSupabaseKeyRole(key: string): SupabaseKeyRole {
+  const clean = sanitizeEnvString(key);
+  if (!clean) return 'unknown';
+  if (clean.startsWith('sb_secret_')) return 'service_role';
+  if (clean.startsWith('sb_publishable_')) return 'anon_or_publishable';
+
+  const parts = clean.split('.');
+  if (parts.length === 3) {
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      let jsonStr = '';
+      if (typeof Buffer !== 'undefined') {
+        jsonStr = Buffer.from(padded, 'base64').toString('utf8');
+      } else if (typeof atob === 'function') {
+        jsonStr = atob(padded);
+      }
+      if (jsonStr) {
+        const payload = JSON.parse(jsonStr);
+        const role = String(payload?.role || '').toLowerCase();
+        if (role === 'service_role' || role === 'supabase_admin') return 'service_role';
+        if (role === 'anon' || role === 'authenticated') return 'anon_or_publishable';
+      }
+    } catch {
+      // Non-JWT or malformed token
+    }
+  }
+  return 'unknown';
+}
+
 export function resolveSupabaseCredentials(explicitEnv?: CloudflareEnv): {
   url: string;
   key: string;
@@ -235,6 +267,7 @@ export function resolveSupabaseCredentials(explicitEnv?: CloudflareEnv): {
   hasSecretKey: boolean;
   hasPublicKey: boolean;
   urlError?: string;
+  keyError?: string;
 } {
   const env = getRuntimeEnv(explicitEnv);
   const rawUrl = sanitizeEnvString(
@@ -261,21 +294,41 @@ export function resolveSupabaseCredentials(explicitEnv?: CloudflareEnv): {
     }
   }
 
-  const secretKey = sanitizeEnvString(
-    env.SUPABASE_SECRET_KEY ||
-      env.SUPABASE_SERVICE_ROLE_KEY ||
-      env.SUPABASE_SERVICE_KEY ||
-      env.SUPABASE_SECRET ||
-      env.SUPABASE_SERVICE_ROLE ||
-      env.SUPABASE_ADMIN_KEY ||
-      env.NEXT_PUBLIC_SUPABASE_SECRET_KEY
-  );
+  const secretCandidates = [
+    env.SUPABASE_SECRET_KEY,
+    env.SUPABASE_SERVICE_ROLE_KEY,
+    env.SUPABASE_SERVICE_KEY,
+    env.SUPABASE_SECRET,
+    env.SUPABASE_SERVICE_ROLE,
+    env.SUPABASE_ADMIN_KEY,
+    env.NEXT_PUBLIC_SUPABASE_SECRET_KEY
+  ]
+    .map((v) => sanitizeEnvString(v))
+    .filter(Boolean);
+
+  let secretKey = '';
+  let sawAnonAsSecret = false;
+  for (const candidate of secretCandidates) {
+    const role = inspectSupabaseKeyRole(candidate);
+    if (role === 'anon_or_publishable') {
+      sawAnonAsSecret = true;
+      continue;
+    }
+    secretKey = candidate;
+    break;
+  }
+
   const publicKey = sanitizeEnvString(
     env.SUPABASE_PUBLISHABLE_KEY ||
       env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
       env.SUPABASE_ANON_KEY ||
       env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   );
+
+  const keyError =
+    !secretKey && sawAnonAsSecret
+      ? 'SUPABASE_SECRET_KEY contains a public/anon key (sb_publishable_ or role=anon). Replace it in Cloudflare Workers Secrets with your Supabase Secret key (sb_secret_... or service_role JWT).'
+      : undefined;
 
   const isProd = env.NODE_ENV === 'production';
   const effectiveKey = isProd ? secretKey : secretKey || publicKey;
@@ -286,6 +339,7 @@ export function resolveSupabaseCredentials(explicitEnv?: CloudflareEnv): {
     hasUrl: Boolean(validUrl),
     hasSecretKey: Boolean(secretKey),
     hasPublicKey: Boolean(publicKey),
-    urlError
+    urlError,
+    keyError
   };
 }

@@ -15,7 +15,7 @@ import {
   releaseBotWebhookDedupeInSupabase,
   deleteBotConversationStateFromSupabase
 } from './supabase';
-import { getCloudflareExecutionContext, getRuntimeEnv, resolveRuntimeEnvAsync, CloudflareEnv } from '../env';
+import { getCloudflareExecutionContext, getRuntimeEnv, resolveRuntimeEnvAsync, resolveSupabaseCredentials, CloudflareEnv } from '../env';
 import { isValidHttpUrl, sanitizeSlug, sanitizeUrlList, validateEvidenceUrl } from '../services/validation';
 import {
   encryptWebhookSecret,
@@ -2087,9 +2087,13 @@ export async function persistDatabaseNow(
     }
   }
   if (isProductionRuntime(explicitEnv) && isCloudflareWorkerRuntime()) {
+    const creds = resolveSupabaseCredentials(explicitEnv);
     return {
       ok: false,
-      error: 'Production persistence unavailable: SUPABASE_URL and SUPABASE_SECRET_KEY are required in Cloudflare Workers.'
+      error:
+        creds.keyError ||
+        creds.urlError ||
+        'Production persistence unavailable: SUPABASE_URL and SUPABASE_SECRET_KEY are required in Cloudflare Workers.'
     };
   }
   return { ok: true };

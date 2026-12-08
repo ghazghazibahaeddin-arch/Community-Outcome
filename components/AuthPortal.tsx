@@ -663,7 +663,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       window.location.assign(res.nextUrl || '/?tab=member');
                     }
                   }}
-                  onError={(err) => setErrorMessage(err)}
+                  onError={() => setErrorMessage(null)}
                 />
 
                 <div className="flex items-center gap-2 text-[11px] text-slate-400 border-t border-[#229ED9]/20 pt-3">
