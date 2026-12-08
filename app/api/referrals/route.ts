@@ -3,7 +3,7 @@ import { createOrGetReferral, trackReferralEvent } from '@/lib/services/subscrip
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
 /**
@@ -11,7 +11,7 @@ import { safeParseJsonBody } from '@/lib/services/validation';
  * Resolves referral code and records a click event
  */
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const url = new URL(req.url);
     const code = url.searchParams.get('code');
@@ -56,10 +56,10 @@ export async function GET(req: NextRequest, _context?: any) {
  * Generates or retrieves a shareable viral invitation / referral link
  */
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     await ensureDatabaseHydrated(env);
-    const authUser = await getAuthenticatedUserFromRequest(req);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
     const parsedBody = await safeParseJsonBody<{ communityId?: string; targetType?: 'passport' | 'community' | 'request' | 'task'; targetId?: string }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });

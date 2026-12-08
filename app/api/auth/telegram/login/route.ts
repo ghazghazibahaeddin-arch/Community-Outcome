@@ -7,7 +7,7 @@ import {
   TELEGRAM_LOGIN_NONCE_COOKIE_NAME,
   verifyCookiePayload
 } from '@/lib/services/securityConfig';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
@@ -17,7 +17,7 @@ interface StoredLoginNoncePayload {
 }
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const appUrl = getVerifiedAppUrl(env);
   const url = new URL(req.url);
 
@@ -33,7 +33,7 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const clientIp = getClientIp(req);
   const rl = await checkRateLimitAsync({ key: `auth_tg_login:${clientIp}`, limit: 30, windowMs: 60_000 }, env);
   if (!rl.allowed) {

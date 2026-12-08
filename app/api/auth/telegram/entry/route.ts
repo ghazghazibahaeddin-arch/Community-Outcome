@@ -14,11 +14,11 @@ import {
   signCookiePayload,
   TELEGRAM_PENDING_TICKET_COOKIE_NAME
 } from '@/lib/services/securityConfig';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { MEMBER_CAPACITY_MESSAGE, trackMonthlyActiveMemberForCommunity } from '@/lib/services/subscriptionService';
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const appUrl = getVerifiedAppUrl(env);
   const url = new URL(req.url);
   const rawToken = (url.searchParams.get('ticket') || '').trim();

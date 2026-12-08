@@ -5,10 +5,10 @@ import {
   getAuthenticatedUserFromRequest
 } from '@/lib/services/auth';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   await ensureDatabaseHydrated(env, { scope: 'auth' });
   const authUser = await getAuthenticatedUserFromRequest(req, env);
   if (!authUser) {

@@ -1759,14 +1759,28 @@ export async function ensureDatabaseHydrated(
         if (remote.subscriptions?.length) db.subscriptions = mergeById(db.subscriptions || [], remote.subscriptions, 'id');
         if (remote.billingWorkspaces?.length) db.billingWorkspaces = mergeById(db.billingWorkspaces || [], remote.billingWorkspaces, 'id');
         if (remote.monthlyActiveMembersLedger?.length) {
-          db.monthlyActiveMembersLedger = mergeById(
+          const combined = mergeById(
             db.monthlyActiveMembersLedger || [],
             remote.monthlyActiveMembersLedger,
             'id'
           );
+          const mamMap = new Map<string, (typeof combined)[number]>();
+          for (const entry of combined) {
+            const k = `${entry.workspaceId}:${entry.monthKey}:${entry.identityKey}`;
+            const prev = mamMap.get(k);
+            if (!prev || (Date.parse(entry.lastSeenAt || '') || 0) >= (Date.parse(prev.lastSeenAt || '') || 0)) {
+              mamMap.set(k, entry);
+            }
+          }
+          db.monthlyActiveMembersLedger = Array.from(mamMap.values());
         }
         if (remote.monthlyActiveWarnings?.length) {
-          db.monthlyActiveWarnings = mergeById(db.monthlyActiveWarnings || [], remote.monthlyActiveWarnings, 'id');
+          const combinedWarn = mergeById(db.monthlyActiveWarnings || [], remote.monthlyActiveWarnings, 'id');
+          const warnMap = new Map<string, (typeof combinedWarn)[number]>();
+          for (const w of combinedWarn) {
+            warnMap.set(`${w.workspaceId}:${w.monthKey}:${w.thresholdPct}`, w);
+          }
+          db.monthlyActiveWarnings = Array.from(warnMap.values());
         }
         if (remote.referrals?.length) db.referrals = mergeById(db.referrals || [], remote.referrals, 'id');
         if (remote.identityChallenges?.length) db.identityChallenges = mergeById(db.identityChallenges || [], remote.identityChallenges, 'id');

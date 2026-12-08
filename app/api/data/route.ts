@@ -38,7 +38,7 @@ import {
   sendOwnerBotTestMessage,
   sendTelegramDirectMessage
 } from '@/lib/services/botDomainService';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { BotServiceSettings, User, UserRole } from '@/lib/types';
 
 function sanitizeCsvCell(val: unknown): string {
@@ -81,11 +81,12 @@ function redactUserForViewer(u: User, viewer: User | null, isStaffViewer: boolea
 }
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const url = new URL(req.url);
     const publicPassportUserId = url.searchParams.get('publicPassportUserId');
     const publicOutcomeId = url.searchParams.get('publicOutcomeId');
+    const publicContributionId = url.searchParams.get('publicContributionId');
     const validateInviteCodeParam = url.searchParams.get('validateInvite');
     const requestedCommunityId = url.searchParams.get('communityId');
 
@@ -194,6 +195,45 @@ export async function GET(req: NextRequest, _context?: any) {
           outcome,
           community: comm ? { id: comm.id, name: comm.name, slug: comm.slug, avatar: comm.avatar, branding: comm.branding } : null,
           participants,
+          entitlements,
+          branding: comm?.branding || null
+        }
+      });
+    }
+
+    // Scoped Public Portable Contribution Card View (/c/[contributionId])
+    if (publicContributionId) {
+      const contrib = db.contributions.find((c) => c.id === publicContributionId);
+      if (!contrib) {
+        return NextResponse.json({ success: false, error: 'Contribution card not found' }, { status: 404 });
+      }
+      const contributor = db.users.find((u) => u.id === contrib.memberId) || null;
+      const role = authUser ? getUserRoleInCommunity(authUser.id, contrib.communityId) : 'guest';
+      const isSelf = Boolean(authUser && authUser.id === contrib.memberId);
+      const isStaff = ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(role);
+      const safeViewer = authUser
+        ? redactUserForViewer(authUser, authUser, authUser.platformRole === 'platform_admin')
+        : null;
+      const isPubliclyVisible =
+        contrib.reviewStatus === 'verified' &&
+        contrib.sharingValidity !== false &&
+        (!contributor || (contributor.passport?.isPublic !== false && contributor.privacy?.allowDiscovery !== false));
+      if (!isPubliclyVisible && !isSelf && !isStaff) {
+        return NextResponse.json(
+          { success: false, error: 'This contribution card is private or pending verification.' },
+          { status: 403 }
+        );
+      }
+      const comm = db.communities.find((c) => c.id === contrib.communityId) || null;
+      const safeContributor = contributor ? redactUserForViewer(contributor, authUser, isStaff) : null;
+      const entitlements = comm ? getCommunityEntitlements(comm.id) : null;
+      return NextResponse.json({
+        success: true,
+        data: {
+          authUser: safeViewer,
+          contribution: contrib,
+          contributor: safeContributor,
+          community: comm ? { id: comm.id, name: comm.name, slug: comm.slug, avatar: comm.avatar, branding: comm.branding } : null,
           entitlements,
           branding: comm?.branding || null
         }
@@ -456,7 +496,7 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const csrf = verifyCsrfProtection(req, env);
     if (!csrf.valid) {

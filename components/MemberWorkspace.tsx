@@ -2803,7 +2803,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       {isRtl ? 'قسم تيلغرام للعضو' : 'Telegram Member Account'}
                     </h4>
                     <span className="text-[11px] text-slate-400 font-mono">
-                      Login Widget &amp; @CommunityOutcomeBot
+                      Telegram OIDC &amp; @CommunityOutcomeBot
                     </span>
                   </div>
                 </div>
@@ -2819,7 +2819,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 )}
               </div>
 
-              {/* Linked Identity or Login Widget CTA */}
+              {/* Linked Identity or Telegram OIDC CTA */}
               {currentUser.identities?.telegramId ? (
                 <div className="space-y-3">
                   <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1 text-xs font-mono">

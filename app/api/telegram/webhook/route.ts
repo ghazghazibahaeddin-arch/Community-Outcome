@@ -1,7 +1,7 @@
 // Community OS — Telegram Bot Webhook Endpoint (Fail-Closed Secret Token Verification & Reliable Dedupe)
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { dbOperations, ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { dispatchTelegramReply, processTelegramUpdate } from '@/lib/services/telegramBotProcessor';
 import { safeParseJsonBody } from '@/lib/services/validation';
@@ -22,7 +22,7 @@ const SUPPORTED_UPDATE_KEYS = new Set([
 ]);
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const startedAt = Date.now();
   let dedupeKey: string | null = null;
 
@@ -124,7 +124,7 @@ export async function POST(req: NextRequest, _context?: any) {
 }
 
 export async function GET(_req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   return NextResponse.json({
     status: 'online',
     endpoint: 'Telegram Bot Webhook Endpoint',

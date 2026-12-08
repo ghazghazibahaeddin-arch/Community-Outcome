@@ -113,6 +113,7 @@ interface OwnerWorkspaceProps {
   onSwitchToMemberSpace?: () => void;
   onOpenPrivacy?: () => void;
   onOpenCreateCommunity?: () => void;
+  previewOutcomeId?: string;
   initialSection?:
     | 'operations'
     | 'announcements'
@@ -164,6 +165,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   onSwitchToMemberSpace,
   onOpenPrivacy,
   onOpenCreateCommunity,
+  previewOutcomeId,
   initialSection
 }) => {
   const _t = translations[lang];
@@ -1171,6 +1173,8 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           onRefresh={onRefresh}
           onOpenCreateCommunity={onOpenCreateCommunity}
           onOpenPrivacy={onOpenPrivacy}
+          previewPassportUserId={currentUser.id}
+          previewOutcomeId={previewOutcomeId}
         />
       )}
 
@@ -2680,7 +2684,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       {/* SECTION: PRO STUDIO (SCHEDULED PUBLISHING, API KEYS, OUTBOUND WEBHOOKS & CUSTOM BRANDING) */}
       {activeSection === 'pro_studio' && (
         <div className="space-y-6">
-          {subscription?.tier !== 'pro' && (
+          {(workspaceSummary?.effectiveTier || subscription?.tier) !== 'pro' && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1">
                 <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">

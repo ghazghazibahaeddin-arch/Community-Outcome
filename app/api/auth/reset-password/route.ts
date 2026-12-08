@@ -1,15 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { resetPassword } from '@/lib/services/auth';
-import { checkRateLimit, getClientIp } from '@/lib/services/rateLimit';
+import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const clientIp = getClientIp(req);
-    const rl = checkRateLimit({ key: `auth_reset:${clientIp}`, limit: 10, windowMs: 60_000 });
+    const rl = await checkRateLimitAsync({ key: `auth_reset:${clientIp}`, limit: 10, windowMs: 60_000 }, env);
     if (!rl.allowed) {
       return NextResponse.json(
         { success: false, error: 'Too many reset attempts. Please try again later.' },

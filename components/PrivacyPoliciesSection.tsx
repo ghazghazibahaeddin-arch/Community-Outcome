@@ -305,8 +305,8 @@ export const PrivacyPoliciesSection: React.FC<PrivacyPoliciesSectionProps> = ({
               <span>
                 <strong>Telegram:</strong>{' '}
                 {isRtl
-                  ? 'تسجيل الدخول عبر أداة Telegram Login Widget (HMAC-SHA256) يشارك المعرف العام والاسم فقط. التحقق من عضوية المجموعة يتم عبر Telegram Bot API بدون حفظ كلمات مرور أو أرقام هواتف.'
-                  : 'Telegram Login Widget (HMAC-SHA256) shares only your public ID, name, and username. Group membership checks use Telegram Bot API without storing phone numbers or passwords.'}
+                  ? 'تسجيل الدخول عبر معيار Telegram OpenID Connect (OIDC / JWKS) يشارك المعرف العام والاسم فقط. التحقق من عضوية المجموعة يتم عبر Telegram Bot API بدون حفظ كلمات مرور أو أرقام هواتف.'
+                  : 'Telegram OpenID Connect (OIDC / JWKS) shares only your public ID, name, and username. Group membership checks use Telegram Bot API without storing phone numbers or passwords.'}
               </span>
             </li>
             <li className="flex items-start gap-2">

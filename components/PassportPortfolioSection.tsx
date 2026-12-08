@@ -777,10 +777,10 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
             </div>
           </div>
 
-          {/* Verified Platform Identity Connections (OAuth / Login Widget + Bot Challenge Code) */}
+          {/* Verified Platform Identity Connections (Discord OAuth / Telegram OIDC + Bot Challenge Code) */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
             <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-              {isRtl ? 'ربط هويات المنصات الموثق (OAuth و Telegram Widget ورمز البوت)' : 'Verified Platform Identity Connections'}
+              {isRtl ? 'ربط هويات المنصات الموثق (OAuth و Telegram OIDC ورمز البوت)' : 'Verified Platform Identity Connections'}
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Discord */}

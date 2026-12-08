@@ -18,7 +18,7 @@ import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow }
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { safeParseJsonBody } from '@/lib/services/validation';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 /**
  * GET /api/billing/subscription?communityId=comm_devforge
@@ -26,7 +26,7 @@ import { getRuntimeEnv } from '@/lib/env';
  * active subscription tier, limits, entitlement breakdown, and Whop checkout URL.
  */
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const url = new URL(req.url);
     const requestedCommunityId = String(url.searchParams.get('communityId') || '').trim();
@@ -178,7 +178,7 @@ export async function GET(req: NextRequest, _context?: any) {
  * - 'select_active_connections': Choose which Telegram groups / Discord servers stay active within plan caps
  */
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const csrf = verifyCsrfProtection(req, env);
     if (!csrf.valid) {

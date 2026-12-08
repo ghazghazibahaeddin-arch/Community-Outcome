@@ -53,6 +53,8 @@ interface PricingPlansSectionProps {
   onRefresh?: () => void;
   onOpenCreateCommunity?: () => void;
   onOpenPrivacy?: () => void;
+  previewPassportUserId?: string;
+  previewOutcomeId?: string;
 }
 
 export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
@@ -68,7 +70,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   lang,
   onRefresh,
   onOpenCreateCommunity,
-  onOpenPrivacy
+  onOpenPrivacy,
+  previewPassportUserId,
+  previewOutcomeId
 }) => {
   const isRtl = lang === 'ar';
   const effectiveWorkspace = workspaceSummary?.workspace || billingWorkspace;
@@ -229,7 +233,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
             formattedPrice: String(data.pricing.formattedPrice || `$${PRO_PLAN_PRICE_USD}/mo`),
             priceSource: data.pricing.priceSource || 'fallback_unverified',
-            checkoutUrl: String(data.checkout?.url || data.pricing.checkoutUrl || WHOP_PRO_CHECKOUT_URL)
+            checkoutUrl: String(data.checkout?.checkoutUrl || data.checkout?.url || data.pricing.checkoutUrl || WHOP_PRO_CHECKOUT_URL)
           });
         }
         const effectiveT = data.workspaceSummary?.effectiveTier || data.subscription.tier;
@@ -961,7 +965,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               </p>
               <div className="pt-2">
                 <a
-                  href="/p/usr_sarah"
+                  href={`/p/${encodeURIComponent(previewPassportUserId || community.ownerId)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-400 hover:text-indigo-300 font-mono"
@@ -981,15 +985,21 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 Showcase deliverables and verified achievements to prospective partners, sponsors, and contributors.
               </p>
               <div className="pt-2">
-                <a
-                  href="/outcome/out_01"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 font-mono"
-                >
-                  <span>Preview Public Outcome</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+                {previewOutcomeId ? (
+                  <a
+                    href={`/outcome/${encodeURIComponent(previewOutcomeId)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 font-mono"
+                  >
+                    <span>Preview Public Outcome</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-500">
+                    <span>No verified public outcome yet — review a deliverable to publish</span>
+                  </span>
+                )}
               </div>
             </div>
 

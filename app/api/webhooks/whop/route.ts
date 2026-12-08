@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { verifyWhopWebhook, processVerifiedPaymentEvent } from '@/lib/services/paymentService';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 /**
  * POST /api/webhooks/whop
@@ -10,7 +10,7 @@ import { getRuntimeEnv } from '@/lib/env';
  * - Strictly idempotent, enforces plan/action allowlist, never falls back to arbitrary tenants.
  */
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const rawBody = await req.text();
     await ensureDatabaseHydrated(env);

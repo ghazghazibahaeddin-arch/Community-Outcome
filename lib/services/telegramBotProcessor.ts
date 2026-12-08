@@ -319,7 +319,7 @@ function buildLinkAccountReply(
         `1. افتح صفحة تسجيل الدخول عبر تيليغرام بالأسفل.\n` +
         `2. أو انسخ رمز الربط <code>OS-XXXX</code> من مساحة العضو وأرسل: <code>/connect OS-XXXX</code>`
       : `🔒 <b>Account Link Required${featureLabel ? ` (${escapeHtml(featureLabel)})` : ''}</b>\n\n` +
-        `Sign in with the official <b>Telegram Login Widget</b> or link your Telegram profile:\n` +
+        `Sign in with <b>Telegram OpenID Connect (OIDC)</b> or link your Telegram profile:\n` +
         `1. Tap <b>Sign in with Telegram</b> below.\n` +
         `2. Or generate an <code>OS-XXXX</code> code in <b>Member Space &rarr; Connected Accounts</b> and send: <code>/connect OS-XXXX</code>`,
     parse_mode: 'HTML',
@@ -953,7 +953,7 @@ export async function processTelegramUpdate(
         text: linkedUser
           ? `✅ Your Telegram ID (<code>${escapeHtml(telegramUserId)}</code>) is already linked to <b>${escapeHtml(linkedUser.name)}</b>.`
           : `<b>Link Your Telegram Profile</b>\n\n` +
-            `Option 1: <a href="${escapeHtml(widgetUrl)}">Sign in with Telegram Login Widget</a>\n` +
+            `Option 1: <a href="${escapeHtml(widgetUrl)}">Sign in with Telegram (OIDC)</a>\n` +
             `Option 2: Copy code <code>OS-XXXX</code> from Member Space and reply <code>/connect OS-XXXX</code>`,
         parse_mode: 'HTML',
         reply_markup: widgetUrl.startsWith('https://') && !linkedUser
@@ -1256,7 +1256,10 @@ export async function processTelegramUpdate(
         await answerCallback(token, cb.id, 'Help Requests are disabled', true);
         return { ok: true };
       }
-      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+        autoJoinIfExternalGroup: isGroupChat,
+        platform: 'telegram'
+      });
       if (!access.ok) {
         await answerCallback(token, cb.id, access.error, true);
         logCallback('rejected', access.error);
@@ -1364,7 +1367,10 @@ export async function processTelegramUpdate(
         await answerCallback(token, cb.id, 'Contributions are disabled', true);
         return { ok: true };
       }
-      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+        autoJoinIfExternalGroup: isGroupChat,
+        platform: 'telegram'
+      });
       if (!access.ok) {
         await answerCallback(token, cb.id, access.error, true);
         logCallback('rejected', access.error);
@@ -1552,7 +1558,10 @@ export async function processTelegramUpdate(
 
     if ((cbData.startsWith('task_vol:') || cbData.startsWith('claim_task:')) && linkedUser) {
       const taskId = cbData.split(':')[1];
-      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+        autoJoinIfExternalGroup: isGroupChat,
+        platform: 'telegram'
+      });
       if (!access.ok) {
         await answerCallback(token, cb.id, access.error, true);
         logCallback('rejected', access.error);
@@ -1597,7 +1606,10 @@ export async function processTelegramUpdate(
         await answerCallback(token, cb.id, 'Request not found in this community', true);
         return { ok: true };
       }
-      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+        autoJoinIfExternalGroup: isGroupChat,
+        platform: 'telegram'
+      });
       if (!access.ok) {
         await answerCallback(token, cb.id, access.error, true);
         return { ok: true };
@@ -2517,7 +2529,7 @@ export async function processTelegramUpdate(
     };
   }
 
-  // Allow /hub or /community inside a linked Telegram group even before Login Widget sign-in so bot issues a single-use cryptographic entry ticket
+  // Allow /hub or /community inside a linked Telegram group even before OIDC sign-in so bot issues a single-use cryptographic entry ticket
   if ((normalizedCmd === '/hub' || normalizedCmd === '/community') && isGroupChat && community && telegramUserId) {
     const mamGroupHub = await trackMonthlyActiveMemberForCommunity({
       communityId: community.id,
@@ -2640,7 +2652,10 @@ export async function processTelegramUpdate(
   }
 
   // Verify access on community
-  const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: isGroupChat });
+  const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+    autoJoinIfExternalGroup: isGroupChat,
+    platform: 'telegram'
+  });
   if (!access.ok) {
     logMessage('rejected', normalizedCmd, access.error);
     return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };

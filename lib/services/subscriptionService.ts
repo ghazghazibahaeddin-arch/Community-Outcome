@@ -625,6 +625,8 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   }
 
   // Also check atomic Supabase RPC when configured for brand-new monthly entries
+  let rpcCount: number | null = null;
+  let rpcAuthorizedNew = false;
   if (isSupabaseConfigured(params.explicitEnv)) {
     const rpcRes = await recordMonthlyActiveMemberInSupabase(
       {
@@ -654,18 +656,23 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       };
     }
     if (rpcRes && rpcRes.alreadyCounted) {
+      const existingCount = Math.max(getWorkspaceMamCount(ws.id, monthKey), rpcRes.currentCount || 0);
       return {
         allowed: true,
         newlyCounted: false,
         alreadyCounted: true,
-        currentCount: rpcRes.currentCount || getWorkspaceMamCount(ws.id, monthKey),
+        currentCount: existingCount,
         mamLimit
       };
+    }
+    if (rpcRes && rpcRes.allowed && rpcRes.newlyCounted) {
+      rpcCount = rpcRes.currentCount;
+      rpcAuthorizedNew = true;
     }
   }
 
   const currentCount = getWorkspaceMamCount(ws.id, monthKey);
-  if (currentCount >= mamLimit) {
+  if (!rpcAuthorizedNew && currentCount >= mamLimit) {
     recordWarningOnce(ws, monthKey, 100, currentCount, mamLimit, params.communityId);
     return {
       allowed: false,
@@ -694,7 +701,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   };
   db.monthlyActiveMembersLedger.push(newEntry);
 
-  const nextCount = currentCount + 1;
+  const nextCount = rpcCount !== null ? Math.max(currentCount + 1, rpcCount) : currentCount + 1;
   let warning80Triggered = false;
   if (nextCount >= Math.ceil(mamLimit * 0.8)) {
     warning80Triggered = recordWarningOnce(ws, monthKey, 80, nextCount, mamLimit, params.communityId);

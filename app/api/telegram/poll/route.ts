@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import {
   dispatchTelegramReply,
   processTelegramUpdate,
@@ -16,7 +16,7 @@ const globalPollState = globalThis as unknown as {
 };
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
   if (!token) {
     return NextResponse.json({ success: false, configured: false, error: 'TELEGRAM_BOT_TOKEN missing' }, { status: 400 });
@@ -42,7 +42,7 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   await ensureDatabaseHydrated(env);
   const authUser = await getAuthenticatedUserFromRequest(req, env);
   if (!authUser) {

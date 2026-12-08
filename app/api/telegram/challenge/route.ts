@@ -2,12 +2,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const parsedBody = await safeParseJsonBody<{ communityId?: string; groupId?: string }>(req);
     if (!parsedBody.ok) {

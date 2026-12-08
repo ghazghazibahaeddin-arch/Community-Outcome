@@ -12,9 +12,9 @@ import {
   TELEGRAM_OIDC_STATE_COOKIE_NAME
 } from '@/lib/services/securityConfig';
 import { sanitizeReturnTo } from '@/lib/services/validation';
-import { getRuntimeEnv } from '@/lib/env';
+import { CloudflareEnv, resolveRuntimeEnvAsync } from '@/lib/env';
 
-function buildOidcAuthorizeResponse(req: NextRequest, env: ReturnType<typeof getRuntimeEnv>, options: { preferJson: boolean }) {
+function buildOidcAuthorizeResponse(req: NextRequest, env: CloudflareEnv, options: { preferJson: boolean }) {
   const appUrl = getVerifiedAppUrl(env);
   const url = new URL(req.url);
   const clientId = getTelegramOidcClientId(env);
@@ -104,7 +104,7 @@ function buildOidcAuthorizeResponse(req: NextRequest, env: ReturnType<typeof get
 }
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const url = new URL(req.url);
   const preferJson =
     url.searchParams.get('redirect') === 'false' || url.searchParams.get('format') === 'json';
@@ -112,6 +112,6 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   return buildOidcAuthorizeResponse(req, env, { preferJson: true });
 }

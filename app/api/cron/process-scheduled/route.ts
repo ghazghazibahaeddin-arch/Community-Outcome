@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 function safeEqualSecret(provided: string, expected: string): boolean {
   const ha = crypto.createHash('sha256').update(provided, 'utf8').digest();
@@ -11,7 +11,7 @@ function safeEqualSecret(provided: string, expected: string): boolean {
 }
 
 async function handleScheduledExecution(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const cronSecret = env.CRON_SECRET?.trim();
     const authHeader = req.headers.get('authorization') || '';
@@ -28,7 +28,7 @@ async function handleScheduledExecution(req: NextRequest, _context?: any) {
       );
     } else {
       await ensureDatabaseHydrated(env);
-      const authUser = await getAuthenticatedUserFromRequest(req);
+      const authUser = await getAuthenticatedUserFromRequest(req, env);
       const { getDatabase } = await import('@/lib/db/store');
       const db = getDatabase();
       const ownsOrAdminsAny = Boolean(

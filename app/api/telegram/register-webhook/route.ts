@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
+import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getVerifiedAppUrl, isAllowedOrigin } from '@/lib/services/securityConfig';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { syncTelegramBotCommands } from '@/lib/services/telegramBotProcessor';
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
     if (!token) {
@@ -31,7 +31,7 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req, env);
@@ -126,6 +126,7 @@ export async function POST(req: NextRequest, _context?: any) {
         comm.telegramConfig.readiness.credentialsValid = true;
       }
     }
+    saveDatabase(db);
     await persistDatabaseNow(env);
 
     return NextResponse.json({

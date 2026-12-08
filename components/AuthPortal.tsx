@@ -401,8 +401,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               </div>
               <p className="text-xs text-slate-400 leading-normal">
                 {isRtl
-                  ? 'تسجيل دخول رسمي عبر أداة Telegram Widget وأوامر تفاعلية وقوائم مثبتة داخل مجموعات تيلغرام.'
-                  : 'Official Telegram Login Widget, interactive inline menus, and real-time bot commands.'}
+                  ? 'تسجيل دخول رسمي عبر Telegram OpenID Connect وأوامر تفاعلية وقوائم مثبتة داخل مجموعات تيلغرام.'
+                  : 'Official Telegram OpenID Connect (OIDC), interactive inline menus, and real-time bot commands.'}
               </p>
             </div>
 
@@ -1065,7 +1065,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         </div>
       </footer>
 
-      {/* Telegram Login Widget & BotFather Domain Setup Modal */}
+      {/* Telegram OIDC Web Login & BotFather Domain Setup Modal */}
       {showTelegramModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-sky-950/50 space-y-5">

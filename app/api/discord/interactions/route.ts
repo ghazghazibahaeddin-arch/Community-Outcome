@@ -9,7 +9,7 @@ import {
   persistDatabaseNow
 } from '@/lib/db/store';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import {
   buildDiscordHubMessage,
   claimBotTask,
@@ -718,7 +718,7 @@ function buildCommunityInfoPayload(community: Community, appUrl: string) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const startedAt = Date.now();
   let dedupeKey: string | null = null;
 
@@ -1044,7 +1044,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (linkedUser) {
-        const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: Boolean(guildId) });
+        const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+          autoJoinIfExternalGroup: Boolean(guildId),
+          platform: 'discord'
+        });
         if (!access.ok) {
           return finalizeAndRespond(
             {
@@ -1540,7 +1543,10 @@ export async function POST(req: NextRequest, _context?: any) {
         }
       }
 
-      const access = resolveCommunityAccessForBot(db, linkedUser, community, { autoJoinIfExternalGroup: Boolean(guildId) });
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+        autoJoinIfExternalGroup: Boolean(guildId),
+        platform: 'discord'
+      });
       if (!access.ok) {
         return finalizeAndRespond({ type: 4, data: { content: `⛔ ${access.error}`, flags: 64 } });
       }
@@ -2098,7 +2104,7 @@ export async function POST(req: NextRequest, _context?: any) {
 }
 
 export async function GET(_req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   return NextResponse.json({
     status: 'online',
     endpoint: 'Discord Official HTTP Interactions Endpoint (Ed25519 Verified)',

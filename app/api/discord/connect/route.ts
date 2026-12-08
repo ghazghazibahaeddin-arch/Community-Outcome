@@ -11,11 +11,11 @@ import {
 } from '@/lib/services/securityConfig';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const url = new URL(req.url);
     const mode = url.searchParams.get('mode') || 'bot';
@@ -120,7 +120,7 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const parsedBody = await safeParseJsonBody<{
       communityId?: string;

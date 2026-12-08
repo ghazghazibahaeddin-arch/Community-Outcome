@@ -981,7 +981,7 @@ export async function syncDatabaseToSupabase(
           first_seen_at: e.firstSeenAt || new Date().toISOString(),
           last_seen_at: e.lastSeenAt || new Date().toISOString()
         })),
-      'id'
+      'workspace_id,month_key,identity_key'
     );
 
     count += await syncCollectionIfDirty(
@@ -995,7 +995,7 @@ export async function syncDatabaseToSupabase(
           threshold_pct: Number(w.thresholdPct || 80),
           sent_at: w.sentAt || new Date().toISOString()
         })),
-      'id'
+      'workspace_id,month_key,threshold_pct'
     );
 
     count += await syncCollectionIfDirty('notifications', 'notifications', () =>
@@ -2090,11 +2090,40 @@ export async function hydrateDatabaseFromSupabase(
       createdAt: n.created_at
     }));
 
+    const dedupComposite = <T extends Record<string, any>>(
+      items: T[],
+      keyFn: (item: T) => string,
+      tsKey: string
+    ): T[] => {
+      const map = new Map<string, T>();
+      for (const item of items) {
+        if (!item) continue;
+        const k = keyFn(item);
+        const prev = map.get(k);
+        if (!prev) {
+          map.set(k, item);
+          continue;
+        }
+        const prevTs = Date.parse(String(prev[tsKey] || '')) || 0;
+        const nextTs = Date.parse(String(item[tsKey] || '')) || 0;
+        if (nextTs >= prevTs) map.set(k, item);
+      }
+      return Array.from(map.values());
+    };
+
     const snapObj = fullSnapshotKv && typeof fullSnapshotKv === 'object' ? (fullSnapshotKv as Record<string, any>) : null;
     const mergedSubscriptions = mergePreferNewer(snapObj?.subscriptions, mappedSubscriptions, 'updatedAt');
     const mergedBillingWorkspaces = mergePreferNewer(snapObj?.billingWorkspaces, mappedBillingWorkspaces, 'updatedAt');
-    const mergedMamLedger = mergePreferNewer(snapObj?.monthlyActiveMembersLedger, mappedMamLedger, 'lastSeenAt');
-    const mergedMamWarnings = mergePreferNewer(snapObj?.monthlyActiveWarnings, mappedMamWarnings, 'sentAt');
+    const mergedMamLedger = dedupComposite(
+      mergePreferNewer(snapObj?.monthlyActiveMembersLedger, mappedMamLedger, 'lastSeenAt'),
+      (e) => `${e.workspaceId}:${e.monthKey}:${e.identityKey}`,
+      'lastSeenAt'
+    );
+    const mergedMamWarnings = dedupComposite(
+      mergePreferNewer(snapObj?.monthlyActiveWarnings, mappedMamWarnings, 'sentAt'),
+      (w) => `${w.workspaceId}:${w.monthKey}:${w.thresholdPct}`,
+      'sentAt'
+    );
     const mergedNotifications = mergePreferNewer(snapObj?.notifications, mappedNotifications, 'createdAt');
 
     const baseCoreState = {

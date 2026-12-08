@@ -10,10 +10,10 @@ import {
   signCookiePayload,
   TELEGRAM_LOGIN_NONCE_COOKIE_NAME
 } from '@/lib/services/securityConfig';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const verifiedAppUrl = getVerifiedAppUrl(env);
   const oidcBase = getTelegramOidcBaseUrl(env);
   const botUsername = (env.TELEGRAM_BOT_USERNAME || env.TELEGRAM_BOT_NAME || 'CommunityOutcomeBot').replace(/^@/, '');

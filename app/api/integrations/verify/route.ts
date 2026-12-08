@@ -4,7 +4,7 @@ import { BotReadinessChecklist, IntegrationCheckResult } from '@/lib/types';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { computeBotReadinessChecklist } from '@/lib/services/botDomainService';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
 const DISCORD_REQUIRED_PERMS: Array<{ flag: bigint; label: string }> = [
@@ -16,7 +16,7 @@ const DISCORD_REQUIRED_PERMS: Array<{ flag: bigint; label: string }> = [
 ];
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const parsedBody = await safeParseJsonBody<{
       platform?: string;

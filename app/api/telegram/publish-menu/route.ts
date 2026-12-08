@@ -3,12 +3,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
-import { getRuntimeEnv, CloudflareEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { buildMainMenuKeyboard } from '@/lib/services/telegramBotProcessor';
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     const parsedBody = await safeParseJsonBody<{ communityId?: string; groupId?: string; pinMessage?: boolean }>(req);
     if (!parsedBody.ok) {

@@ -9,7 +9,7 @@ import {
 } from '@/lib/services/securityConfig';
 import { completeVerifiedTelegramAuth } from '@/lib/services/telegramAuthSession';
 import { exchangeTelegramOidcCode, verifyTelegramOidcIdToken } from '@/lib/services/telegramOidc';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 interface StoredTelegramOidcState {
   state?: string;
@@ -23,7 +23,7 @@ interface StoredTelegramOidcState {
 }
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const appUrl = getVerifiedAppUrl(env);
   const url = new URL(req.url);
 

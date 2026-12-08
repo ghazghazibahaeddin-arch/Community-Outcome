@@ -16,7 +16,7 @@ import {
   verifyCommunityEntitlement
 } from '@/lib/services/subscriptionService';
 import { User } from '@/lib/types';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { getClientIp } from '@/lib/services/rateLimit';
 import { inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
 
@@ -28,7 +28,7 @@ interface DiscordUserGuild {
 }
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const url = new URL(req.url);
   const code = url.searchParams.get('code');
   const guildId = url.searchParams.get('guild_id');

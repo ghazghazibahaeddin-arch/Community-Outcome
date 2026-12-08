@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { clearSessionCookie, destroySessionAsync, SESSION_COOKIE_NAME } from '@/lib/services/auth';
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     await ensureDatabaseHydrated(env, { scope: 'auth' });
     const cookieToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;

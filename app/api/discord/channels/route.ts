@@ -2,10 +2,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, getDatabase } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
-import { getRuntimeEnv } from '@/lib/env';
+import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
     await ensureDatabaseHydrated(env, { scope: 'auth' });
     const authUser = await getAuthenticatedUserFromRequest(req, env);

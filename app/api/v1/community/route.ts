@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
-import { getRuntimeEnv } from '@/lib/env';
+import { CloudflareEnv, resolveRuntimeEnvAsync } from '@/lib/env';
 
-async function authenticateApiKey(req: NextRequest, env: ReturnType<typeof getRuntimeEnv>) {
+async function authenticateApiKey(req: NextRequest, env: CloudflareEnv) {
   const authHeader = req.headers.get('authorization') || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!bearer || !bearer.startsWith('cos_live_')) {
@@ -31,7 +31,7 @@ async function authenticateApiKey(req: NextRequest, env: ReturnType<typeof getRu
 }
 
 export async function GET(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const auth = await authenticateApiKey(req, env);
   if ('error' in auth && auth.error) return auth.error;
   const { apiKey } = auth;
@@ -78,7 +78,7 @@ export async function GET(req: NextRequest, _context?: any) {
 }
 
 export async function POST(req: NextRequest, _context?: any) {
-  const env = getRuntimeEnv(_context?.env || _context);
+  const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   const auth = await authenticateApiKey(req, env);
   if ('error' in auth && auth.error) return auth.error;
   const { apiKey } = auth;

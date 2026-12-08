@@ -930,7 +930,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             onClick={() => handleSendTestMessage(platform)}
             disabled={isSendingTestMessage === platform}
             className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50 ${
-              platform === 'discord' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-emerald-600 hover:bg-emerald-500'
+              platform === 'discord' ? 'bg-[#5865F2] hover:bg-[#4956e0]' : 'bg-sky-600 hover:bg-sky-500'
             }`}
           >
             <MessageSquare className="h-3.5 w-3.5" />

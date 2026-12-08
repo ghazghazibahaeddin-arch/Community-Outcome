@@ -443,7 +443,7 @@ export default function HomePage() {
           if (entryTicketParam && authRequiredParam === 'telegram') {
             setStatusBanner({
               type: 'info',
-              text: 'Sign in or link your Telegram account via the Telegram Login Widget below to verify your group membership and enter the community.'
+              text: 'Sign in or link your Telegram account via Telegram OpenID Connect below to verify your group membership and enter the community.'
             });
           } else if (entryStatusParam && entryStatusParam !== 'verified') {
             setDiscoveryNotice({
@@ -1144,6 +1144,7 @@ export default function HomePage() {
                 onSwitchToMemberSpace={() => setWorkspaceMode('member')}
                 onOpenPrivacy={() => setWorkspaceMode('privacy')}
                 onOpenCreateCommunity={() => setIsCreateCommunityOpen(true)}
+                previewOutcomeId={outcomes.find((o) => o.shareable && o.confirmationStatus === 'verified')?.id}
                 initialSection={ownerSection}
               />
             )}
@@ -1624,6 +1625,8 @@ export default function HomePage() {
                   onRefresh={() => fetchData(currentCommunityId)}
                   onOpenCreateCommunity={() => setIsCreateCommunityOpen(true)}
                   onOpenPrivacy={() => setWorkspaceMode('privacy')}
+                  previewPassportUserId={currentUser.id}
+                  previewOutcomeId={outcomes.find((o) => o.shareable && o.confirmationStatus === 'verified')?.id}
                 />
               </div>
             )}

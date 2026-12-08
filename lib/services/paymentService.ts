@@ -269,6 +269,7 @@ export function verifyWhopWebhook(
   const payloadPlanId: string | undefined =
     payload.data?.plan_id ||
     payload.data?.plan?.id ||
+    payload.data?.variant_id ||
     payload.plan_id ||
     payload.plan?.id ||
     undefined;
@@ -282,7 +283,14 @@ export function verifyWhopWebhook(
     };
   }
 
-  const customMetadata = payload.data?.custom_metadata || payload.custom_fields || payload.metadata || {};
+  const customMetadata: Record<string, any> = {
+    ...(payload.metadata || {}),
+    ...(payload.custom_fields || {}),
+    ...(payload.data?.custom_fields || {}),
+    ...(payload.data?.checkout_configuration?.metadata || {}),
+    ...(payload.data?.metadata || {}),
+    ...(payload.data?.custom_metadata || {})
+  };
   const explicitCommunityId: string | undefined =
     customMetadata.community_id ||
     customMetadata.communityId ||
@@ -296,7 +304,10 @@ export function verifyWhopWebhook(
   const explicitCheckoutId: string | undefined =
     customMetadata.checkout_id || customMetadata.checkoutId || undefined;
   const whopCheckoutConfigId: string | undefined =
-    payload.data?.checkout_configuration_id || payload.data?.checkout_id || undefined;
+    payload.data?.checkout_configuration_id ||
+    payload.data?.checkout_configuration?.id ||
+    payload.data?.checkout_id ||
+    undefined;
 
   const providerSubscriptionId = payload.data?.membership_id || payload.data?.id || payload.id;
   const providerCustomerId = payload.data?.user_id || payload.data?.user?.id || payload.user_id;
