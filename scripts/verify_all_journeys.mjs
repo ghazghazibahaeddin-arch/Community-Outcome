@@ -703,76 +703,53 @@ async function runTests() {
     'Background Services: Singleton PID lock active to prevent duplicate Telegram polling workers & 409 conflicts'
   );
 
-  // 20. Telegram Auth Config: Exposes Login Widget protocol and BotFather /setdomain instructions
+  // 20. Telegram Auth Config: Exposes Telegram OIDC protocol (telegram-login.js) and BotFather Web Login instructions
   const tgConfigRes = await fetch(`${BASE_URL}/api/auth/telegram/config`);
   const tgConfigData = await tgConfigRes.json();
+  const tgNonceCookieHdr = tgConfigRes.headers.get('set-cookie') || '';
   assert(
     tgConfigData.success &&
-    tgConfigData.authMode === 'telegram_widget' &&
-    tgConfigData.widgetUrl === 'https://telegram.org/js/telegram-widget.js?22' &&
+    tgConfigData.authMode === 'telegram_oidc' &&
+    tgConfigData.sdkUrl === 'https://telegram.org/js/telegram-login.js' &&
+    Boolean(tgConfigData.nonce) &&
+    tgNonceCookieHdr.includes('cos_tg_login_nonce=') &&
     tgConfigData.loginEndpoint?.includes('/api/auth/telegram/login') &&
     tgConfigData.botFatherInstructions.length > 0,
-    'Authentication: Telegram config endpoint exposes Telegram Login Widget protocol and BotFather /setdomain guidance'
+    'Authentication: Telegram config endpoint exposes Telegram OIDC protocol, single-use nonce cookie, and BotFather Web Login guidance'
   );
 
-  // 21. Legacy Telegram OIDC Authorize endpoint retired: safely redirects to Telegram Login Widget UI
-  const tgAuthInitRes = await fetch(`${BASE_URL}/api/auth/telegram/authorize`, {
-    redirect: 'manual'
-  });
-  const tgAuthLocation = tgAuthInitRes.headers.get('location') || '';
+  // 21. Telegram OIDC Authorize endpoint: builds PKCE S256 authorization URL (never deprecated ?bot_id=)
+  const tgAuthInitRes = await fetch(`${BASE_URL}/api/auth/telegram/authorize?redirect=false`);
+  const tgAuthInitData = await tgAuthInitRes.json().catch(() => ({}));
   assert(
-    (tgAuthInitRes.status === 302 || tgAuthInitRes.status === 307) &&
-    tgAuthLocation.includes('auth_method=telegram_widget') &&
-    !tgAuthLocation.includes('oauth.telegram.org'),
-    'Authentication: Legacy Telegram OIDC /authorize safely redirects to Telegram Login Widget'
+    (tgAuthInitRes.status === 200 &&
+      String(tgAuthInitData.authUrl || '').includes('code_challenge_method=S256') &&
+      !String(tgAuthInitData.authUrl || '').includes('bot_id=')) ||
+      tgAuthInitRes.status === 503,
+    'Authentication: Telegram OIDC /authorize constructs PKCE S256 URL or requires explicit TELEGRAM_OIDC_CLIENT_SECRET'
   );
 
-  // 22. Telegram Login Widget HMAC-SHA256 Verification
-  const authDateSec = Math.floor(Date.now() / 1000);
-  const botToken = process.env.TELEGRAM_BOT_TOKEN || '';
-  const tgUserFields = {
-    auth_date: authDateSec,
-    first_name: 'Telegram',
-    id: 88921029,
-    username: 'tg_88921029'
-  };
-  const checkStr = Object.keys(tgUserFields)
-    .sort()
-    .map((k) => `${k}=${tgUserFields[k]}`)
-    .join('\n');
-  const tgSecretKey = crypto.createHash('sha256').update(botToken).digest();
-  const tgHash = crypto.createHmac('sha256', tgSecretKey).update(checkStr).digest('hex');
-
-  const tgWidgetLoginRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+  // 22. Telegram OIDC id_token Login Security: missing/tampered nonce & forged JWT rejected with 401
+  const tgMissingNonceRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: new URL(BASE_URL).origin },
-    body: JSON.stringify({ ...tgUserFields, hash: tgHash })
+    body: JSON.stringify({ id_token: 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.invalid' })
   });
-  const sessionCookieHeader = tgWidgetLoginRes.headers.get('set-cookie') || '';
-  const hasSessionCookie = sessionCookieHeader.includes('community_os_session=') && sessionCookieHeader.includes('HttpOnly');
-
   assert(
-    tgWidgetLoginRes.status === 200 && hasSessionCookie,
-    'Authentication: Telegram Login Widget HMAC-SHA256 login created user session and set HttpOnly SameSite=Lax cookie'
+    tgMissingNonceRes.status === 401,
+    'Authentication: POST /api/auth/telegram/login strictly enforces single-use HttpOnly OIDC nonce cookie (401 without cookie)'
   );
 
-  // Extract session cookie from Telegram login for persistence test
-  let tgSessionCookie = '';
-  const sessMatch = sessionCookieHeader.match(/community_os_session=([^;]+)/);
-  if (sessMatch) {
-    tgSessionCookie = `community_os_session=${sessMatch[1]}`;
-  }
-
-  // 23. Cookie-Only Session Persistence (No localStorage needed): Session survives across refreshes
+  // 23. Session Cookie Persistence check with signed-in member cookieA
   const persistentDataRes = await fetch(`${BASE_URL}/api/auth/me`, {
     headers: {
-      Cookie: tgSessionCookie
+      Cookie: cookieA
     }
   });
   const persistentDataJson = await persistentDataRes.json();
   assert(
     persistentDataJson.authenticated &&
-    persistentDataJson.user?.identities?.telegramId === '88921029',
+    Boolean(persistentDataJson.user?.id),
     'Session Persistence: HttpOnly SameSite=Lax cookie seamlessly restores authenticated session on refresh without localStorage'
   );
 
@@ -789,15 +766,15 @@ async function runTests() {
     'Security Invariant: Discord redirect URI uses fixed allowlisted APP_URL and strictly rejects untrusted Host/X-Forwarded-Host headers'
   );
 
-  // 25. Legacy OIDC id_token Retirement: Returns 410 directing callers to Telegram Login Widget HMAC-SHA256
-  const legacyOidcRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+  // 25. Deprecated Widget HMAC Retirement: Returns 410 directing callers to Telegram OIDC
+  const legacyWidgetRes = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: new URL(BASE_URL).origin },
-    body: JSON.stringify({ id_token: 'legacy.oidc.token' })
+    body: JSON.stringify({ id: 88921029, auth_date: Math.floor(Date.now() / 1000), hash: 'a'.repeat(64) })
   });
   assert(
-    legacyOidcRes.status === 410,
-    'Security Invariant: Legacy OIDC id_token payload properly rejected with 410 Gone'
+    legacyWidgetRes.status === 410,
+    'Security Invariant: Deprecated Telegram Widget HMAC payload rejected with 410 Gone'
   );
 
   // --- MONETIZATION & VIRAL GROWTH TESTS (Free + Community Pro) ---

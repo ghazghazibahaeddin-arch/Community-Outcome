@@ -104,7 +104,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       if (data.success) {
         setTelegramConfig(data);
       } else {
-        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram Login Widget configuration.'));
+        setErrorMessage(data.error || (isRtl ? 'تعذر تحميل إعدادات تيليغرام' : 'Could not load Telegram OIDC configuration.'));
       }
     } catch (err) {
       console.warn('[AuthPortal] Failed to fetch Telegram config:', err);
@@ -621,11 +621,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     <p className="text-xs text-slate-300 leading-relaxed">
                       {entryTicket
                         ? isRtl
-                          ? 'سجّل الدخول عبر زر تيليغرام أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
-                          : 'Sign in with Telegram below to verify your group membership and enter the exact community.'
+                          ? 'سجّل الدخول عبر تيليغرام (OpenID Connect) أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
+                          : 'Sign in with Telegram OpenID Connect below to verify your group membership and enter the exact community.'
                         : isRtl
-                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر Telegram Login Widget.'
-                          : 'Sign in or create your account and verify your Telegram identity via the official Telegram Login Widget (HMAC-SHA256).'}
+                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر Telegram OpenID Connect (OIDC).'
+                          : 'Sign in or create your account and verify your Telegram identity via official Telegram OpenID Connect (OIDC).'}
                     </p>
                   </div>
                   <button
@@ -1070,10 +1070,10 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-sky-950/50 space-y-5">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2 text-sky-400">
+                <div className="flex items-center gap-2 text-sky-400">
                 <Send className="h-5 w-5" />
                 <h3 className="text-sm font-bold text-white">
-                  {isRtl ? 'إعدادات تسجيل دخول تيليغرام (Web Login)' : 'Telegram Web Login Setup'}
+                  {isRtl ? 'إعدادات تسجيل دخول تيليغرام (OpenID Connect)' : 'Telegram Web Login (OIDC) Setup'}
                 </h3>
               </div>
               <button
@@ -1094,8 +1094,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                   <div className="text-[11px] text-sky-300/80">
                     {telegramConfig?.isConfigured
-                      ? 'Official Telegram Login Widget (telegram-widget.js?22) & HMAC-SHA256 verification active.'
-                      : 'Bot token and @BotFather /setdomain must be configured for Telegram Login Widget.'}
+                      ? 'Official Telegram OpenID Connect (telegram-login.js + JWKS & PKCE verification) active.'
+                      : 'Configure TELEGRAM_OIDC_CLIENT_ID (or TELEGRAM_BOT_TOKEN) and @BotFather Web Login URLs.'}
                   </div>
                 </div>
               </div>
@@ -1103,25 +1103,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-300">
-                    {isRtl ? 'نطاق الموقع المصرح به (/setdomain):' : 'Allowed Domain (@BotFather /setdomain):'}
+                    {isRtl ? 'نطاق الموقع ورابط التحويل المصرح بهما (Web Login OIDC):' : 'Allowed Origin & Redirect URI (@BotFather Web Login):'}
                   </span>
                   <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                    HMAC-SHA256
+                    OIDC / JWKS
                   </span>
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] font-mono text-sky-300 break-all select-all">
-                  {telegramConfig?.domain ||
-                    (typeof window !== 'undefined'
-                      ? window.location.host
-                      : 'community-outcome.ghazghazibahaeddin.workers.dev')}
+                  {telegramConfig?.redirectUri ||
+                    `${
+                      telegramConfig?.appUrl ||
+                      (typeof window !== 'undefined'
+                        ? window.location.origin
+                        : 'https://community-outcome.ghazghazibahaeddin.workers.dev')
+                    }/api/auth/telegram/callback`}
                 </div>
                 <div className="text-[11px] text-slate-400 space-y-1 font-mono">
-                  <div>1. Open <span className="text-sky-300">@BotFather</span> on Telegram</div>
-                  <div>
-                    2. Run <span className="text-amber-300">/setdomain</span> for{' '}
-                    <span className="text-sky-300">@{telegramConfig?.botUsername || 'CommunityOutcomeBot'}</span>
-                  </div>
-                  <div>3. Paste the exact website domain above</div>
+                  <div>1. Open <span className="text-sky-300">@BotFather</span> -&gt; <span className="text-amber-300">/mybots</span> -&gt; <span className="text-sky-300">@{telegramConfig?.botUsername || 'CommunityOutcomeBot'}</span></div>
+                  <div>2. Open <span className="text-amber-300">Bot Settings -&gt; Web Login</span></div>
+                  <div>3. Add the exact Web Origin &amp; Redirect URI above</div>
                 </div>
               </div>
 

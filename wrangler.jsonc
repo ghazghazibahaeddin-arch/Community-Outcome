@@ -14,6 +14,8 @@
   "observability": {
     "enabled": true
   },
+  // Preserve variables added in Cloudflare Dashboard across wrangler deployments.
+  "keep_vars": true,
   // Public application environment variables (non-secret).
   // Cloudflare Workers merges these with Dashboard Variables & Secrets at runtime.
   "vars": {

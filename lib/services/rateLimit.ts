@@ -71,6 +71,8 @@ export async function checkRateLimitAsync(
   explicitEnv?: any
 ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
   try {
+    const { resolveRuntimeEnvAsync } = await import('@/lib/env');
+    await resolveRuntimeEnvAsync(explicitEnv);
     const { getSupabaseClient, isSupabaseConfigured } = await import('@/lib/db/supabase');
     if (isSupabaseConfigured(explicitEnv)) {
       const client = getSupabaseClient(explicitEnv);

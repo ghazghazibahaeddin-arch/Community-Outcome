@@ -222,7 +222,7 @@ function startMockProviders() {
     res.end(JSON.stringify({ error: 'Not found' }));
   });
 
-  // Mock Telegram Bot API + Telegram OIDC Provider (JWKS RS256 + PKCE S256 token endpoint)
+  // Mock Telegram Bot API + Telegram OIDC Provider (JWKS RS256/ES256/EdDSA + PKCE S256 token endpoint)
   const oidcKeyPair = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -236,18 +236,54 @@ function startMockProviders() {
     ...crypto.createPublicKey(oidcKeyPair.publicKey).export({ format: 'jwk' })
   };
 
+  const oidcEcPair = crypto.generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+  });
+  const oidcEcJwk = {
+    kty: 'EC',
+    use: 'sig',
+    alg: 'ES256',
+    kid: 'mock-tg-es256-1',
+    ...crypto.createPublicKey(oidcEcPair.publicKey).export({ format: 'jwk' })
+  };
+
+  const oidcEdPair = crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+  });
+  const oidcEdJwk = {
+    kty: 'OKP',
+    use: 'sig',
+    alg: 'EdDSA',
+    kid: 'mock-tg-eddsa-1',
+    ...crypto.createPublicKey(oidcEdPair.publicKey).export({ format: 'jwk' })
+  };
+
   const tgState = {
     chatMembers: new Map(), // `${chatId}:${userId}` -> { status } | { errorCode, description }
     sentMessages: [], // captured outbound /bot.../sendMessage & editMessageText payloads
     oidcCodes: new Map() // code -> { challenge, nonce, sub, aud, username, name, tamperJwt, expired }
   };
 
-  const signOidcJwt = (payload, tamperSig = false) => {
-    const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: oidcJwk.kid })).toString('base64url');
+  const signOidcJwt = (payload, tamperSig = false, alg = 'RS256') => {
+    const kid = alg === 'ES256' ? oidcEcJwk.kid : alg === 'EdDSA' ? oidcEdJwk.kid : oidcJwk.kid;
+    const headerB64 = Buffer.from(JSON.stringify({ alg, typ: 'JWT', kid })).toString('base64url');
     const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const signer = crypto.createSign('SHA256');
-    signer.update(`${headerB64}.${payloadB64}`);
-    let sigB64 = signer.sign(oidcKeyPair.privateKey, 'base64url');
+    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+    let sigB64;
+    if (alg === 'ES256') {
+      sigB64 = crypto
+        .sign('sha256', signingInput, { key: oidcEcPair.privateKey, dsaEncoding: 'ieee-p1363' })
+        .toString('base64url');
+    } else if (alg === 'EdDSA') {
+      sigB64 = crypto.sign(null, signingInput, oidcEdPair.privateKey).toString('base64url');
+    } else {
+      const signer = crypto.createSign('SHA256');
+      signer.update(signingInput);
+      sigB64 = signer.sign(oidcKeyPair.privateKey, 'base64url');
+    }
     if (tamperSig) {
       sigB64 = sigB64.slice(0, -4) + 'AAAA';
     }
@@ -261,7 +297,7 @@ function startMockProviders() {
 
     if (req.method === 'GET' && url.pathname === '/.well-known/jwks.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ keys: [oidcJwk] }));
+      res.end(JSON.stringify({ keys: [oidcJwk, oidcEcJwk, oidcEdJwk] }));
       return;
     }
 
@@ -483,16 +519,17 @@ async function runTelegramLoginSdk(baseUrl, mock, opts) {
     {
       iss: `http://127.0.0.1:${MOCK_TELEGRAM_PORT}`,
       sub: String(opts.sub || `oidc_sub_${opts.id || '9910666'}`),
-      ...(opts.id !== undefined ? { id: Number(opts.id) } : {}),
+      ...(opts.id !== undefined ? { id: /^\d+$/.test(String(opts.id)) ? Number(opts.id) : opts.id } : {}),
       aud: opts.wrongAudience ? '0000000000' : clientId,
       iat: nowSec,
       exp: opts.expired ? nowSec - 60 : nowSec + 3600,
       nonce: opts.wrongNonce ? 'WRONG_NONCE_VALUE' : nonce,
-      name: opts.name || 'TG SDK User',
+      name: opts.name || opts.firstName || 'TG SDK User',
       preferred_username: opts.username || 'tg_sdk_user',
       username: opts.username || 'tg_sdk_user'
     },
-    Boolean(opts.tamperJwt)
+    Boolean(opts.tamperJwt),
+    opts.alg || 'RS256'
   );
 
   const loginRes = await httpJson(
@@ -543,6 +580,9 @@ async function main() {
         DISCORD_API_BASE_URL: `http://127.0.0.1:${MOCK_DISCORD_PORT}`,
         DISCORD_OAUTH_BASE_URL: `http://127.0.0.1:${MOCK_DISCORD_PORT}`,
         TELEGRAM_API_BASE_URL: `http://127.0.0.1:${MOCK_TELEGRAM_PORT}`,
+        TELEGRAM_OIDC_BASE_URL: `http://127.0.0.1:${MOCK_TELEGRAM_PORT}`,
+        TELEGRAM_OIDC_CLIENT_ID: '9018720052',
+        TELEGRAM_OIDC_CLIENT_SECRET: 'mock_tg_oidc_secret',
         DISCORD_CLIENT_ID: '1565501338597462099',
         DISCORD_CLIENT_SECRET: 'mock_discord_client_secret',
         DISCORD_BOT_TOKEN: 'mock_discord_bot_token',
@@ -597,7 +637,7 @@ async function main() {
     const sarahCookie = sarahLogin.cookie;
     check(sarahLogin.res.status === 200 && Boolean(sarahCookie), 'Setup: Sarah signed in');
 
-    // Verify Telegram Login Widget config & retired legacy OIDC authorize endpoint
+    // Verify Telegram OIDC config & PKCE authorize endpoint
     const tgConfigRes = await httpJson(baseUrl, '/api/auth/telegram/config', 'GET');
     const tgConfigCookies = getSetCookies(tgConfigRes.res);
     const tgNonceCookie = tgConfigCookies.find((h) => h.startsWith('cos_tg_login_nonce=')) || '';
@@ -606,19 +646,22 @@ async function main() {
     check(
       tgConfigRes.res.status === 200 &&
         tgConfigRes.data?.isConfigured === true &&
-        tgConfigRes.data?.authMode === 'telegram_widget' &&
-        tgConfigRes.data?.widgetUrl === 'https://telegram.org/js/telegram-widget.js?22' &&
+        tgConfigRes.data?.authMode === 'telegram_oidc' &&
+        tgConfigRes.data?.sdkUrl === 'https://telegram.org/js/telegram-login.js' &&
         tgConfigRes.data?.botUsername === 'CommunityOutcomeBot' &&
-        !tgNonceCookie &&
+        Boolean(tgConfigRes.data?.nonce) &&
+        Boolean(tgNonceCookie) &&
         String(tgConfigRes.data?.loginEndpoint || '').endsWith('/api/auth/telegram/login'),
-      'Auth Config: /api/auth/telegram/config exposes Telegram Login Widget config without OIDC nonce cookies'
+      'Auth Config: /api/auth/telegram/config exposes Telegram OIDC config and signed HttpOnly nonce cookie'
     );
     check(
-      tgAuthorizePostRes.res.status === 410 &&
+      tgAuthorizePostRes.res.status === 200 &&
+        String(tgAuthorizePostRes.data?.authUrl || '').includes('code_challenge_method=S256') &&
         isRedirect(tgAuthorizeGetRes.res.status) &&
-        tgAuthorizeGetRes.location.includes('auth_method=telegram_widget') &&
-        !tgAuthorizeGetRes.location.includes('oauth.telegram.org'),
-      'Auth Retire: Legacy OIDC /authorize redirect flow is retired (410 POST & widget redirect GET)'
+        tgAuthorizeGetRes.location.includes('client_id=9018720052') &&
+        tgAuthorizeGetRes.location.includes('code_challenge_method=S256') &&
+        !tgAuthorizeGetRes.location.includes('bot_id='),
+      'Auth OIDC: /api/auth/telegram/authorize constructs PKCE S256 OIDC authorization URL without deprecated bot_id'
     );
 
     // Free plan caps Sarah at 1 community until upgraded to Pro
@@ -834,11 +877,12 @@ async function main() {
     check(dataCivicBlockedB.res.status === 403, 'Test B: Blocked from 3rd unjoined community comm_civic (403)');
 
     // Also link Telegram to this SAME Discord user account (Test D2: Same user on both platforms without duplicate accounts)
-    const linkTgToDiscordUser = await runTelegramWidgetLogin(baseUrl, {
+    const linkTgToDiscordUser = await runTelegramLoginSdk(baseUrl, mock, {
       initialCookie: testB.cookie,
       id: '9910555',
       username: 'multi_dev_tg',
-      firstName: 'Multi Dev'
+      firstName: 'Multi Dev',
+      alg: 'ES256'
     });
     const dualDisc = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, linkTgToDiscordUser.cookie);
     check(
@@ -846,7 +890,7 @@ async function main() {
         dualDisc.data?.discovery?.userId === discB.data?.discovery?.userId &&
         dualDisc.data?.discovery?.identities?.discordId === 'dc_multi_2002' &&
         dualDisc.data?.discovery?.identities?.telegramId === '9910555',
-      'Test D2: Linking Telegram Widget to authenticated Discord user preserves ONE Community OS userId with both external identities'
+      'Test D2: Linking Telegram OIDC (ES256) to authenticated Discord user preserves ONE Community OS userId with both external identities'
     );
 
     // -----------------------------------------------------------------------
@@ -916,21 +960,21 @@ async function main() {
       `status=${entryPreAuth.res.status} location=${entryPreAuth.location}`
     );
 
-    // Complete Telegram Login Widget with matching TG user, live mock getChatMember returns 'member'
+    // Complete Telegram OIDC with matching TG user, live mock getChatMember returns 'member'
     mock.tgState.chatMembers.set(`${SECOND_TG_CHAT_ID}:${TG_USER_C_ID}`, { status: 'member' });
-    const widgetResC = await runTelegramWidgetLogin(baseUrl, {
+    const widgetResC = await runTelegramLoginSdk(baseUrl, mock, {
       initialCookie: entryPreAuth.cookie,
       id: TG_USER_C_ID,
       username: 'tg_member_c',
       firstName: 'TG Member C'
     });
     check(
-      widgetResC.res.status === 200 && widgetResC.location.includes('/api/auth/telegram/entry'),
-      'Test C: Telegram Login Widget resumes pending Telegram group entry route',
-      `status=${widgetResC.res.status} nextUrl=${widgetResC.location}`
+      widgetResC.res.status === 200 && widgetResC.data?.nextUrl?.includes('/api/auth/telegram/entry'),
+      'Test C: Telegram OIDC resumes pending Telegram group entry route',
+      `status=${widgetResC.res.status} nextUrl=${widgetResC.data?.nextUrl}`
     );
 
-    const entryFinalC = await httpManual(baseUrl, widgetResC.location, widgetResC.cookie);
+    const entryFinalC = await httpManual(baseUrl, widgetResC.data.nextUrl, widgetResC.cookie);
     check(
       isRedirect(entryFinalC.res.status) &&
         entryFinalC.location.includes(`communityId=${secondCommId}`) &&
@@ -963,7 +1007,7 @@ async function main() {
     }, '', tgHeaders);
     const sentLeft = mock.tgState.sentMessages.slice(prevSentIdxLeft).at(-1);
     const ticketLeft = ((hubLeft.data?.replyText || sentLeft?.text || '') + ' ' + JSON.stringify(hubLeft.data?.reply_markup || sentLeft?.reply_markup || {})).match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
-    const widgetLeft = await runTelegramWidgetLogin(baseUrl, {
+    const widgetLeft = await runTelegramLoginSdk(baseUrl, mock, {
       id: TG_USER_LEFT_ID,
       username: 'tg_left_user',
       firstName: 'TG Left User'
@@ -992,7 +1036,7 @@ async function main() {
     }, '', tgHeaders);
     const sentPend = mock.tgState.sentMessages.slice(prevSentIdxPend).at(-1);
     const ticketPend = ((hubPend.data?.replyText || sentPend?.text || '') + ' ' + JSON.stringify(hubPend.data?.reply_markup || sentPend?.reply_markup || {})).match(/ticket=([A-Za-z0-9_-]+)/)?.[1] || '';
-    const widgetPend = await runTelegramWidgetLogin(baseUrl, {
+    const widgetPend = await runTelegramLoginSdk(baseUrl, mock, {
       id: TG_USER_PEND_ID,
       username: 'tg_pending_user',
       firstName: 'TG Pending User'
@@ -1015,20 +1059,21 @@ async function main() {
     );
 
     // -----------------------------------------------------------------------
-    // TEST D: Direct Website Telegram Login (0 Verified Communities -> No Guessing) + GET fallback + Hashed Sessions + Logout
+    // TEST D: Direct Website Telegram OIDC Login (0 Verified Communities -> No Guessing) + Hashed Sessions + Logout
     // -----------------------------------------------------------------------
-    console.log('\n--- Test D: Direct Website Telegram Login, Hashed Persistent Sessions & Logout ---');
-    const testD = await runTelegramWidgetLogin(baseUrl, {
+    console.log('\n--- Test D: Direct Website Telegram OIDC Login, Hashed Persistent Sessions & Logout ---');
+    const testD = await runTelegramLoginSdk(baseUrl, mock, {
       id: '9910099',
       username: 'tg_direct_no_group',
-      firstName: 'TG Direct User'
+      firstName: 'TG Direct User',
+      alg: 'EdDSA'
     });
     check(
       testD.res.status === 200 &&
-        testD.location.includes('discovery=none') &&
-        !testD.location.includes('comm_devforge'),
-      'Test D: Direct TG Widget login with 0 communities routes to discovery=none without guessing comm_devforge',
-      `status=${testD.res.status} nextUrl=${testD.location}`
+        String(testD.data?.nextUrl || '').includes('discovery=none') &&
+        !String(testD.data?.nextUrl || '').includes('comm_devforge'),
+      'Test D: Direct TG OIDC (EdDSA) login with 0 communities routes to discovery=none without guessing comm_devforge',
+      `status=${testD.res.status} nextUrl=${testD.data?.nextUrl}`
     );
     const discD = await httpJson(baseUrl, '/api/member/discovery', 'GET', null, testD.cookie);
     const dataD = await httpJson(baseUrl, '/api/data?communityId=', 'GET', null, testD.cookie);
@@ -1087,58 +1132,70 @@ async function main() {
       'Session Logout: /api/auth/logout clears cookie (Max-Age=0), /api/auth/me returns authenticated:false, and /api/member/discovery rejects old token (401)'
     );
 
-    // Re-login via GET /api/auth/telegram/login query parameter fallback
-    const testDReloginGet = await runTelegramWidgetLogin(baseUrl, {
-      method: 'GET',
-      id: '9910099',
+    // Re-login via PKCE S256 OIDC /authorize -> /callback redirect flow
+    const pkceInit = await httpManual(baseUrl, '/api/auth/telegram/authorize?returnTo=/l/devforge-hub');
+    const pkceAuthUrl = new URL(pkceInit.location);
+    const pkceCode = `tg_pkce_${crypto.randomBytes(6).toString('hex')}`;
+    mock.tgState.oidcCodes.set(pkceCode, {
+      challenge: pkceAuthUrl.searchParams.get('code_challenge'),
+      nonce: pkceAuthUrl.searchParams.get('nonce'),
+      sub: '9910099',
+      aud: pkceAuthUrl.searchParams.get('client_id'),
       username: 'tg_direct_no_group',
-      firstName: 'TG Direct User'
+      name: 'TG Direct User'
     });
-    const meAfterRelogin = await httpJson(baseUrl, '/api/auth/me', 'GET', null, testDReloginGet.cookie);
+    const pkceCbRes = await httpManual(
+      baseUrl,
+      `/api/auth/telegram/callback?code=${encodeURIComponent(pkceCode)}&state=${encodeURIComponent(pkceAuthUrl.searchParams.get('state') || '')}`,
+      pkceInit.cookie
+    );
+    const meAfterRelogin = await httpJson(baseUrl, '/api/auth/me', 'GET', null, pkceCbRes.cookie);
     check(
-      isRedirect(testDReloginGet.res.status) &&
+      isRedirect(pkceCbRes.res.status) &&
+        pkceCbRes.location.includes('/l/devforge-hub') &&
+        !pkceCbRes.location.includes('token=') &&
         meAfterRelogin.res.status === 200 &&
         meAfterRelogin.data?.user?.identities?.telegramId === '9910099',
-      'Telegram Widget GET Fallback & Re-Login: GET /api/auth/telegram/login issues fresh session after logout'
+      'Telegram OIDC PKCE Flow: /authorize -> /callback verifies S256 PKCE, JWKS id_token + nonce, and issues HttpOnly session without leaking tokens in URL'
     );
     // Keep fresh cookie on testD for downstream tests (e.g. Security 5)
-    testD.cookie = testDReloginGet.cookie;
+    testD.cookie = pkceCbRes.cookie;
 
     // -----------------------------------------------------------------------
-    // TEST D-WIDGET: Telegram Login Widget HMAC-SHA256 & 410 on Retired id_token
+    // TEST D-OIDC: Telegram OIDC id_token (RS256) & 410 on Deprecated Widget Payload
     // -----------------------------------------------------------------------
-    console.log('\n--- Test D-WIDGET: Telegram Login Widget HMAC-SHA256 & Retired OIDC/id_token Rejection ---');
-    const widgetSuccess = await runTelegramWidgetLogin(baseUrl, {
+    console.log('\n--- Test D-OIDC: Telegram OIDC SDK id_token & Deprecated Widget Rejection ---');
+    const oidcSuccess = await runTelegramLoginSdk(baseUrl, mock, {
       id: 9910666,
-      username: 'tg_widget_builder',
-      firstName: 'Tariq',
-      lastName: 'Widget'
+      username: 'tg_oidc_builder',
+      name: 'Tariq OIDC'
     });
-    const meWidget = await httpJson(baseUrl, '/api/auth/me', 'GET', null, widgetSuccess.cookie);
+    const meOidc = await httpJson(baseUrl, '/api/auth/me', 'GET', null, oidcSuccess.cookie);
     check(
-      widgetSuccess.res.status === 200 &&
-        widgetSuccess.data?.authMethod === 'telegram_widget_hmac' &&
-        String(widgetSuccess.data?.nextUrl || '').includes('discovery=none') &&
-        meWidget.data?.authenticated === true &&
-        meWidget.data?.user?.identities?.telegramId === '9910666',
-      'Telegram Login Widget: POST /api/auth/telegram/login verifies HMAC-SHA256 widget payload and persists session',
-      `status=${widgetSuccess.res.status} data=${JSON.stringify(widgetSuccess.data)} me=${JSON.stringify(meWidget.data)}`
+      oidcSuccess.res.status === 200 &&
+        oidcSuccess.data?.authMethod === 'telegram_oidc_id_token' &&
+        String(oidcSuccess.data?.nextUrl || '').includes('discovery=none') &&
+        meOidc.data?.authenticated === true &&
+        meOidc.data?.user?.identities?.telegramId === '9910666',
+      'Telegram OIDC SDK: POST /api/auth/telegram/login verifies RS256 JWKS id_token + nonce and persists session',
+      `status=${oidcSuccess.res.status} data=${JSON.stringify(oidcSuccess.data)} me=${JSON.stringify(meOidc.data)}`
     );
 
-    const retiredIdTokenRes = await httpJson(baseUrl, '/api/auth/telegram/login', 'POST', {
-      id_token: 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.fake'
-    });
+    const retiredWidgetRes = await httpJson(
+      baseUrl,
+      '/api/auth/telegram/login',
+      'POST',
+      signTelegramWidgetPayload({ id: 9910666, username: 'tg_widget_builder', firstName: 'Tariq' })
+    );
     check(
-      retiredIdTokenRes.res.status === 410,
-      'Auth Retire: Legacy id_token payload to /api/auth/telegram/login rejected with 410 Gone'
+      retiredWidgetRes.res.status === 410,
+      'Auth Retire: Deprecated Login Widget HMAC payload to /api/auth/telegram/login rejected with 410 Gone'
     );
 
-    const retiredCbCodeRes = await httpManual(baseUrl, '/api/auth/telegram/callback?code=legacy_oidc_code&state=legacy');
+    const badCbStateRes = await httpManual(baseUrl, '/api/auth/telegram/callback?code=legacy_oidc_code&state=forged_state');
     check(
-      isRedirect(retiredCbCodeRes.res.status) &&
-        retiredCbCodeRes.location.includes('auth_method=telegram_widget') &&
-        !retiredCbCodeRes.location.includes('oauth.telegram.org'),
-      'Auth Retire: Legacy GET /api/auth/telegram/callback?code=... redirects cleanly to Login Widget prompt'
+      isRedirect(badCbStateRes.res.status) && badCbStateRes.location.includes('auth_error='),
+      'Auth OIDC Callback: Forged or missing state on /api/auth/telegram/callback redirects cleanly with auth_error'
     );
 
     // -----------------------------------------------------------------------
@@ -1181,9 +1238,9 @@ async function main() {
       'Test D3: Group-verified invite code rejects user when live Telegram getChatMember returns left (403)'
     );
 
-    // User 9910099 joins the Telegram group -> redeeming invite succeeds!
+    // User 9910088 joins the Telegram group -> redeeming invite succeeds!
     const TG_INVITE_USER_ID = '9910088';
-    const inviteUserLogin = await runTelegramWidgetLogin(baseUrl, {
+    const inviteUserLogin = await runTelegramLoginSdk(baseUrl, mock, {
       id: TG_INVITE_USER_ID,
       username: 'tg_invite_member',
       firstName: 'TG Invite Member'
@@ -1362,36 +1419,37 @@ async function main() {
     });
     check(sec2Dc.cbRes.location.includes('discord_error'), 'Security 2a: Discord PKCE verification failure rejected');
 
-    const sec2TgHash = await runTelegramWidgetLogin(baseUrl, {
-      tamperHash: true,
+    const sec2TgSig = await runTelegramLoginSdk(baseUrl, mock, {
+      tamperJwt: true,
       id: '9910888',
       username: 'sec2_tg',
       firstName: 'Sec2 TG'
     });
-    check(sec2TgHash.res.status === 401, 'Security 2b: Tampered Telegram Login Widget HMAC hash rejected (401)');
+    check(sec2TgSig.res.status === 401, 'Security 2b: Tampered Telegram OIDC JWT signature rejected (401)');
 
-    const sec2TgStale = await runTelegramWidgetLogin(baseUrl, {
+    const sec2TgExpired = await runTelegramLoginSdk(baseUrl, mock, {
       id: '9910889',
       username: 'sec2_stale',
-      firstName: 'Stale TG',
-      authDate: Math.floor(Date.now() / 1000) - 90000 // > 24h stale
+      firstName: 'Expired TG',
+      expired: true
     });
-    check(sec2TgStale.res.status === 401, 'Security 2c: Stale Telegram auth_date (>24h) rejected (401)');
+    check(sec2TgExpired.res.status === 401, 'Security 2c: Expired Telegram OIDC id_token rejected (401)');
 
-    const sec2TgFuture = await runTelegramWidgetLogin(baseUrl, {
+    const sec2TgWrongNonce = await runTelegramLoginSdk(baseUrl, mock, {
       id: '9910890',
-      username: 'sec2_future',
-      firstName: 'Future TG',
-      authDate: Math.floor(Date.now() / 1000) + 600 // > 5m future
+      username: 'sec2_nonce',
+      firstName: 'WrongNonce TG',
+      wrongNonce: true
     });
-    check(sec2TgFuture.res.status === 401, 'Security 2d: Future Telegram auth_date (>5m) rejected (401)');
+    check(sec2TgWrongNonce.res.status === 401, 'Security 2d: Mismatched OIDC nonce rejected (401)');
 
-    const sec2TgInvalidId = await runTelegramWidgetLogin(baseUrl, {
+    const sec2TgInvalidId = await runTelegramLoginSdk(baseUrl, mock, {
+      sub: 'not_numeric_sub',
       id: 'not_numeric_id',
       username: 'sec2_badid',
       firstName: 'BadId TG'
     });
-    check(sec2TgInvalidId.res.status === 400, 'Security 2e: Non-numeric Telegram widget id rejected (400)');
+    check(sec2TgInvalidId.res.status === 400, 'Security 2e: Non-numeric Telegram OIDC id/sub rejected (400)');
 
     // Security 3: Replay used Telegram /hub ticket (rawTicketC already consumed in Test C)
     const sec3 = await httpManual(baseUrl, `/api/auth/telegram/entry?ticket=${encodeURIComponent(rawTicketC)}`, entryFinalC.cookie);

@@ -66,33 +66,43 @@ async function testProductionSecurity() {
   }
   console.log('[PASS] 2. Session restored cleanly on simulated refresh via HttpOnly cookie');
 
-  // Test 3: Telegram Login Widget config exposes telegram-widget.js?22 and /authorize OIDC flow is retired
+  // Test 3: Telegram OIDC config exposes telegram-login.js SDK + nonce and /authorize uses PKCE S256
   const tgConfigRes = await fetch(`${BASE_URL}/api/auth/telegram/config`);
   const tgConfigData = await tgConfigRes.json();
+  const tgConfigCookie = tgConfigRes.headers.get('set-cookie') || '';
   if (
-    tgConfigData.authMode !== 'telegram_widget' ||
-    tgConfigData.widgetUrl !== 'https://telegram.org/js/telegram-widget.js?22' ||
+    tgConfigData.authMode !== 'telegram_oidc' ||
+    tgConfigData.sdkUrl !== 'https://telegram.org/js/telegram-login.js' ||
+    !tgConfigData.nonce ||
+    !tgConfigCookie.includes('cos_tg_login_nonce=') ||
     !String(tgConfigData.loginEndpoint || '').endsWith('/api/auth/telegram/login')
   ) {
-    throw new Error(`FAILED: Telegram config did not return Login Widget settings! Got: ${JSON.stringify(tgConfigData)}`);
+    throw new Error(`FAILED: Telegram config did not return OIDC settings! Got: ${JSON.stringify(tgConfigData)}`);
   }
   const tgAuthRes = await fetch(`${BASE_URL}/api/auth/telegram/authorize`, { redirect: 'manual' });
   const tgLocation = tgAuthRes.headers.get('location') || '';
-  if (tgLocation.includes('oauth.telegram.org')) {
-    throw new Error(`FAILED: Legacy OIDC authorize still points to oauth.telegram.org: ${tgLocation}`);
+  if (tgLocation.includes('bot_id=')) {
+    throw new Error(`FAILED: Telegram authorize uses deprecated widget bot_id param: ${tgLocation}`);
   }
-  console.log('[PASS] 3. Telegram config exposes Login Widget (telegram-widget.js?22) and legacy OIDC is retired');
+  console.log('[PASS] 3. Telegram config exposes OIDC (telegram-login.js + HttpOnly nonce)');
 
-  // Test 4: Legacy id_token returns 410 and valid Telegram Login Widget HMAC payload issues HttpOnly cookie
-  const idTokenRejected = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+  // Test 4: Missing/invalid OIDC nonce rejected with 401 and deprecated widget payload rejected with 410
+  const unauthOidcRejected = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: BASE_ORIGIN },
-    body: JSON.stringify({ id_token: 'legacy.oidc.token' })
+    body: JSON.stringify({ id_token: 'unverified.oidc.token' })
   });
-  if (idTokenRejected.status !== 410) {
-    throw new Error(`FAILED: Expected 410 for legacy id_token login, got ${idTokenRejected.status}`);
+  const legacyWidgetRejected = await fetch(`${BASE_URL}/api/auth/telegram/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: BASE_ORIGIN },
+    body: JSON.stringify({ id: 123456, auth_date: Math.floor(Date.now() / 1000), hash: 'a'.repeat(64) })
+  });
+  if (unauthOidcRejected.status !== 401 || legacyWidgetRejected.status !== 410) {
+    throw new Error(
+      `FAILED: Expected 401 for missing OIDC nonce and 410 for legacy widget, got ${unauthOidcRejected.status}/${legacyWidgetRejected.status}`
+    );
   }
-  console.log('[PASS] 4. Legacy id_token login rejected with 410; widget auth enforces HMAC-SHA256 + HttpOnly cookies');
+  console.log('[PASS] 4. OIDC login enforces HttpOnly nonce (401) and deprecated widget payload returns 410');
 
   // Test 5: Discord Redirect URI strictly verified against server environment allowlist
   const discordConnectRes = await fetch(`${BASE_URL}/api/discord/connect?mode=user`, {

@@ -2878,8 +2878,8 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 <div className="space-y-3">
                   <p className="text-xs text-slate-400 leading-relaxed">
                     {isRtl
-                      ? 'اربط حسابك في تيليغرام عبر أداة الدخول الرسمية لاستعلام مهامك والتحقق من مجموعاتك واستلام التنبيهات.'
-                      : 'Link your Telegram account via the official Telegram Login Widget to verify group memberships, query tasks, and receive alerts.'}
+                      ? 'اربط حسابك في تيليغرام عبر بوابة Telegram OpenID Connect الرسمية لاستعلام مهامك والتحقق من مجموعاتك واستلام التنبيهات.'
+                      : 'Link your Telegram account via official Telegram OpenID Connect (OIDC) to verify group memberships, query tasks, and receive alerts.'}
                   </p>
                   <div className="space-y-2">
                     <TelegramLoginButton

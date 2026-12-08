@@ -58,11 +58,13 @@ export function validateOutboundWebhookUrl(
 
 function getSecretEncryptionKey(explicitEnv?: CloudflareEnv): Buffer {
   const env = getRuntimeEnv(explicitEnv);
+  const pickString = (v: unknown): string => (typeof v === 'string' && v.trim() ? v.trim() : '');
   const material =
-    env.WEBHOOK_ENCRYPTION_KEY ||
-    env.SUPABASE_SECRET_KEY ||
-    env.WHOP_WEBHOOK_SECRET ||
-    env.DISCORD_CLIENT_SECRET ||
+    pickString(env.WEBHOOK_ENCRYPTION_KEY) ||
+    pickString(env.SUPABASE_SECRET_KEY) ||
+    pickString(env.SUPABASE_SERVICE_ROLE_KEY) ||
+    pickString(env.WHOP_WEBHOOK_SECRET) ||
+    pickString(env.DISCORD_CLIENT_SECRET) ||
     'community-os-dev-webhook-key';
   return crypto.createHash('sha256').update(material).digest();
 }

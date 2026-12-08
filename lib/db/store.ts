@@ -15,7 +15,7 @@ import {
   releaseBotWebhookDedupeInSupabase,
   deleteBotConversationStateFromSupabase
 } from './supabase';
-import { getCloudflareExecutionContext, getRuntimeEnv, CloudflareEnv } from '../env';
+import { getCloudflareExecutionContext, getRuntimeEnv, resolveRuntimeEnvAsync, CloudflareEnv } from '../env';
 import { isValidHttpUrl, sanitizeSlug, sanitizeUrlList, validateEvidenceUrl } from '../services/validation';
 import {
   encryptWebhookSecret,
@@ -1709,6 +1709,7 @@ export async function ensureDatabaseHydrated(
   explicitEnv?: CloudflareEnv,
   forceOrOpts: boolean | { force?: boolean; scope?: HydrationScope } = false
 ): Promise<DatabaseSchema> {
+  await resolveRuntimeEnvAsync(explicitEnv);
   const db = getDatabase();
   if (!isSupabaseConfigured(explicitEnv)) {
     return db;
@@ -2054,6 +2055,7 @@ export async function persistDatabaseNow(
   options?: { scope?: HydrationScope }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!cachedDb) return { ok: true };
+  await resolveRuntimeEnvAsync(explicitEnv);
   if (isSupabaseConfigured(explicitEnv)) {
     try {
       const res = await syncDatabaseToSupabase(cachedDb, explicitEnv, options);

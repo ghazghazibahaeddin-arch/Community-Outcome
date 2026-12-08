@@ -56,7 +56,7 @@ export async function GET(req: NextRequest, _context?: any) {
   const ticket = inspect.ticket;
   const authUser = await getAuthenticatedUserFromRequest(req, env);
 
-  // Require authenticated Community OS session with linked Telegram identity first (via Telegram Login Widget)
+  // Require authenticated Community OS session with linked Telegram identity first (via Telegram OIDC)
   if (!authUser || !authUser.identities?.telegramId) {
     const pendingCookie = signCookiePayload(
       {

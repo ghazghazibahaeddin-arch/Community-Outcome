@@ -1,51 +1,36 @@
 // Community OS — Authoritative Supabase PostgreSQL Client & Multi-Tenant Adapter
 // Server-side only: never expose service role key to browser
 
+import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { getRuntimeEnv, CloudflareEnv } from '../env';
+import {
+  CloudflareEnv,
+  resolveRuntimeEnvAsync,
+  resolveSupabaseCredentials
+} from '../env';
 
 let supabaseInstance: SupabaseClient | null = null;
 let supabaseCacheKey: string | null = null;
 
 export function isSupabaseConfigured(explicitEnv?: CloudflareEnv): boolean {
-  const env = getRuntimeEnv(explicitEnv);
-  const url = env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL;
-  const isProd = env.NODE_ENV === 'production';
-  const key = isProd
-    ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
-    : env.SUPABASE_SECRET_KEY ||
-      env.SUPABASE_SERVICE_ROLE_KEY ||
-      env.SUPABASE_SERVICE_KEY ||
-      env.SUPABASE_PUBLISHABLE_KEY ||
-      env.SUPABASE_ANON_KEY;
-  return Boolean(url && url.trim().length > 0 && key && key.trim().length > 0 && !url.includes('your-project'));
+  const creds = resolveSupabaseCredentials(explicitEnv);
+  return Boolean(creds.url && creds.key);
 }
 
 export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient | null {
-  const env = getRuntimeEnv(explicitEnv);
-  const url = (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL)?.trim();
-  const isProd = env.NODE_ENV === 'production';
-  const key = (
-    isProd
-      ? env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
-      : env.SUPABASE_SECRET_KEY ||
-        env.SUPABASE_SERVICE_ROLE_KEY ||
-        env.SUPABASE_SERVICE_KEY ||
-        env.SUPABASE_PUBLISHABLE_KEY ||
-        env.SUPABASE_ANON_KEY
-  )?.trim();
-
-  if (!url || !key || url.includes('your-project')) {
+  const creds = resolveSupabaseCredentials(explicitEnv);
+  if (!creds.url || !creds.key) {
     return null;
   }
 
-  const nextCacheKey = `${url}:${key.slice(0, 12)}`;
+  const keyDigest = crypto.createHash('sha256').update(creds.key).digest('hex').slice(0, 16);
+  const nextCacheKey = `${creds.url}:${keyDigest}`;
   if (supabaseInstance && supabaseCacheKey === nextCacheKey) {
     return supabaseInstance;
   }
 
   try {
-    supabaseInstance = createClient(url, key, {
+    supabaseInstance = createClient(creds.url, creds.key, {
       auth: {
         persistSession: false,
         autoRefreshToken: false
@@ -61,6 +46,8 @@ export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient |
 
 export interface SupabaseHealthProbe {
   configured: boolean;
+  urlConfigured: boolean;
+  secretKeyConfigured: boolean;
   connected: boolean;
   schema20261201Applied: boolean;
   latencyMs?: number;
@@ -68,13 +55,20 @@ export interface SupabaseHealthProbe {
 }
 
 export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<SupabaseHealthProbe> {
-  const configured = isSupabaseConfigured(explicitEnv);
+  await resolveRuntimeEnvAsync(explicitEnv);
+  const creds = resolveSupabaseCredentials(explicitEnv);
+  const configured = Boolean(creds.url && creds.key);
   if (!configured) {
+    const missingParts: string[] = [];
+    if (!creds.hasUrl) missingParts.push(creds.urlError || 'SUPABASE_URL');
+    if (!creds.hasSecretKey) missingParts.push('SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY');
     return {
       configured: false,
+      urlConfigured: creds.hasUrl,
+      secretKeyConfigured: creds.hasSecretKey,
       connected: false,
       schema20261201Applied: false,
-      error: 'Missing SUPABASE_URL or SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY'
+      error: `Missing or invalid Cloudflare runtime env: ${missingParts.join(' and ')}`
     };
   }
 
@@ -82,6 +76,8 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
   if (!client) {
     return {
       configured: true,
+      urlConfigured: creds.hasUrl,
+      secretKeyConfigured: creds.hasSecretKey,
       connected: false,
       schema20261201Applied: false,
       error: 'Failed to initialize Supabase client'
@@ -94,6 +90,8 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
     if (pingRes.error) {
       return {
         configured: true,
+        urlConfigured: creds.hasUrl,
+        secretKeyConfigured: creds.hasSecretKey,
         connected: false,
         schema20261201Applied: false,
         latencyMs: Date.now() - startedAt,
@@ -110,6 +108,8 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
     const schemaError = sessCheck.error?.message || memCheck.error?.message || invCheck.error?.message;
     return {
       configured: true,
+      urlConfigured: creds.hasUrl,
+      secretKeyConfigured: creds.hasSecretKey,
       connected: true,
       schema20261201Applied: !sessCheck.error && !memCheck.error && !invCheck.error,
       latencyMs: Date.now() - startedAt,
@@ -118,6 +118,8 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
   } catch (err: any) {
     return {
       configured: true,
+      urlConfigured: creds.hasUrl,
+      secretKeyConfigured: creds.hasSecretKey,
       connected: false,
       schema20261201Applied: false,
       latencyMs: Date.now() - startedAt,
@@ -125,8 +127,6 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
     };
   }
 }
-
-import crypto from 'crypto';
 
 function hashSessionTokenForDb(rawOrHash: string): string {
   const clean = String(rawOrHash || '').trim();
@@ -518,8 +518,7 @@ const tableSyncSignatures = new Map<string, string>();
 const hydratedFullSnapshotUrls = new Set<string>();
 
 function getSupabaseUrlCachePrefix(explicitEnv?: CloudflareEnv): string {
-  const env = getRuntimeEnv(explicitEnv);
-  return String(env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || 'default').trim();
+  return resolveSupabaseCredentials(explicitEnv).url || 'default';
 }
 
 function computeCollectionDigest(value: unknown): string {

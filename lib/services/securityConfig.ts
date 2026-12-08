@@ -18,9 +18,12 @@ export const ALLOWED_APP_ORIGINS: readonly string[] = Object.freeze([
  * Primary canonical application URL.
  */
 export const DEFAULT_PRODUCTION_APP_URL = 'https://community-outcome.ghazghazibahaeddin.workers.dev';
+export const DEFAULT_TELEGRAM_OIDC_BASE_URL = 'https://oauth.telegram.org';
 export const DISCORD_OAUTH_COOKIE_NAME = 'community_os_dc_oauth_state';
 export const DISCORD_DISCOVERY_COOKIE_NAME = 'cos_dc_discovery';
 export const TELEGRAM_PENDING_TICKET_COOKIE_NAME = 'cos_tg_pending_ticket';
+export const TELEGRAM_OIDC_STATE_COOKIE_NAME = 'community_os_tg_oidc_state';
+export const TELEGRAM_LOGIN_NONCE_COOKIE_NAME = 'cos_tg_login_nonce';
 
 export interface PkcePair {
   codeVerifier: string;
@@ -51,6 +54,7 @@ function getCookieSigningKey(explicitEnv?: CloudflareEnv): string {
   const raw =
     env.SESSION_SIGNING_SECRET ||
     env.DISCORD_CLIENT_SECRET ||
+    env.TELEGRAM_OIDC_CLIENT_SECRET ||
     env.TELEGRAM_WEBHOOK_SECRET ||
     env.TELEGRAM_BOT_TOKEN ||
     'cos_ephemeral_fallback_cookie_hmac_key';
@@ -152,6 +156,74 @@ export function getDiscordRedirectUri(explicitEnv?: CloudflareEnv): string {
     return customUri;
   }
   return `${verifiedAppUrl}/api/discord/callback`;
+}
+
+/**
+ * Resolve Telegram OIDC Client ID. Prefers explicit TELEGRAM_OIDC_CLIENT_ID,
+ * falling back to the numeric bot ID prefix of TELEGRAM_BOT_TOKEN.
+ */
+export function getTelegramOidcClientId(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  const explicitClientId = (env.TELEGRAM_OIDC_CLIENT_ID || '').trim();
+  if (explicitClientId) return explicitClientId;
+
+  const botToken = (env.TELEGRAM_BOT_TOKEN || '').trim();
+  const botIdPrefix = botToken.includes(':') ? botToken.split(':')[0].trim() : '';
+  return /^\d+$/.test(botIdPrefix) ? botIdPrefix : '';
+}
+
+/**
+ * Resolve Telegram OIDC Client Secret for Authorization Code /token exchange.
+ */
+export function getTelegramOidcClientSecret(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  return (env.TELEGRAM_OIDC_CLIENT_SECRET || '').trim();
+}
+
+/**
+ * Retrieve and validate the Telegram OIDC issuer base URL against trusted origins.
+ */
+export function getTelegramOidcBaseUrl(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  const raw = (env.TELEGRAM_OIDC_BASE_URL || '').trim().replace(/\/$/, '');
+  if (!raw) return DEFAULT_TELEGRAM_OIDC_BASE_URL;
+
+  try {
+    const parsed = new URL(raw);
+    const origin = parsed.origin.toLowerCase();
+    if (origin === 'https://oauth.telegram.org' || origin === 'https://oauth.tg.dev') {
+      return origin;
+    }
+    if (
+      env.NODE_ENV !== 'production' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    ) {
+      return origin;
+    }
+  } catch {
+    // Fall back to canonical issuer
+  }
+  return DEFAULT_TELEGRAM_OIDC_BASE_URL;
+}
+
+/**
+ * Retrieve and validate the Telegram OIDC redirect URI (/api/auth/telegram/callback).
+ */
+export function getTelegramRedirectUri(explicitEnv?: CloudflareEnv): string {
+  const env = getRuntimeEnv(explicitEnv);
+  const verifiedAppUrl = getVerifiedAppUrl(env);
+  const customUri = env.TELEGRAM_OIDC_REDIRECT_URI ? env.TELEGRAM_OIDC_REDIRECT_URI.trim() : '';
+  const defaultProdCallback = `${DEFAULT_PRODUCTION_APP_URL}/api/auth/telegram/callback`;
+
+  if (
+    customUri &&
+    isAllowedOrigin(customUri, env) &&
+    (customUri !== defaultProdCallback || verifiedAppUrl === DEFAULT_PRODUCTION_APP_URL)
+  ) {
+    return customUri;
+  }
+  return `${verifiedAppUrl}/api/auth/telegram/callback`;
 }
 
 /**
