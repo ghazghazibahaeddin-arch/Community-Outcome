@@ -9,9 +9,7 @@ const DB_PATH = path.join(process.cwd(), 'data', 'community_os_db.json');
 const SUPABASE_URL = process.env.SUPABASE_URL?.trim();
 const SUPABASE_KEY = (
   process.env.SUPABASE_SECRET_KEY ||
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_PUBLISHABLE_KEY ||
-  process.env.SUPABASE_ANON_KEY
+  process.env.SUPABASE_PUBLISHABLE_KEY
 )?.trim();
 
 console.log('=====================================================');
@@ -22,7 +20,7 @@ if (!SUPABASE_URL || !SUPABASE_KEY || SUPABASE_URL.includes('your-project')) {
   console.log('[Notice] Supabase PostgreSQL credentials are not yet configured in environment.');
   console.log('To migrate to live Supabase, configure:');
   console.log('  1. SUPABASE_URL (e.g. https://xyzcompany.supabase.co)');
-  console.log('  2. SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_ANON_KEY)');
+  console.log('  2. SUPABASE_SECRET_KEY (or SUPABASE_PUBLISHABLE_KEY)');
   console.log('  3. DATABASE_URL (for running DDL migrations)\n');
   console.log('Local persistent database will continue to guarantee zero data loss.\n');
   process.exit(0);

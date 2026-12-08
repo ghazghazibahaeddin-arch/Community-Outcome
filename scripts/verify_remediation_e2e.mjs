@@ -446,7 +446,7 @@ async function main() {
         WHOP_WEBHOOK_SECRET: WHOP_SECRET,
         CRON_SECRET,
         SUPABASE_URL: '',
-        SUPABASE_SERVICE_ROLE_KEY: '',
+        SUPABASE_PUBLISHABLE_KEY: '',
         SUPABASE_SECRET_KEY: ''
       };
       if (!SKIP_BUILD) {

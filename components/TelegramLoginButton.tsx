@@ -67,6 +67,7 @@ interface TelegramLoginButtonProps {
   isRtl?: boolean;
   onSuccess?: (res: TelegramLoginSuccessResponse) => void;
   onError?: (error: string) => void;
+  onAttemptStart?: () => void;
   className?: string;
 }
 
@@ -123,6 +124,7 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
   isRtl = false,
   onSuccess,
   onError,
+  onAttemptStart,
   className = ''
 }) => {
   const [config, setConfig] = useState<TelegramConfigState | null>(null);
@@ -140,7 +142,8 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
     inviteCode,
     isRtl,
     onSuccess,
-    onError
+    onError,
+    onAttemptStart
   });
 
   useEffect(() => {
@@ -151,9 +154,10 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
       inviteCode,
       isRtl,
       onSuccess,
-      onError
+      onError,
+      onAttemptStart
     };
-  }, [intent, returnTo, entryTicket, inviteCode, isRtl, onSuccess, onError]);
+  }, [intent, returnTo, entryTicket, inviteCode, isRtl, onSuccess, onError, onAttemptStart]);
 
   const requestOidcConfig = useCallback(async (): Promise<TelegramConfigState | null> => {
     try {
@@ -356,6 +360,7 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
 
   const handleOidcLoginClick = () => {
     setInlineError(null);
+    latestContextRef.current.onAttemptStart?.();
     if (!config?.isConfigured || !config.clientId || !config.nonce) {
       const msg = isRtl
         ? `إعدادات Telegram OIDC غير مكتملة للبوت @${config?.botUsername || 'CommunityOutcomeBot'}.`
@@ -484,6 +489,7 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
               onClick={() => {
                 setInlineError(null);
                 setSdkLoadError(null);
+                latestContextRef.current.onAttemptStart?.();
                 void refreshOidcConfig().then((cfg) => {
                   if (cfg) {
                     void ensureTelegramOidcSdkLoaded(cfg.sdkUrl || TELEGRAM_LOGIN_SDK_URL).then(() =>

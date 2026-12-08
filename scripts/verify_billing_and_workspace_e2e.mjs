@@ -268,7 +268,7 @@ async function main() {
         WHOP_WEBHOOK_SECRET: whopSecret,
         WHOP_PRO_PLAN_ID: 'plan_EnLTk9EEABS5m',
         SUPABASE_URL: '',
-        SUPABASE_SERVICE_ROLE_KEY: '',
+        SUPABASE_PUBLISHABLE_KEY: '',
         SUPABASE_SECRET_KEY: ''
       };
 

@@ -62,7 +62,6 @@ function getSecretEncryptionKey(explicitEnv?: CloudflareEnv): Buffer {
   const material =
     pickString(env.WEBHOOK_ENCRYPTION_KEY) ||
     pickString(env.SUPABASE_SECRET_KEY) ||
-    pickString(env.SUPABASE_SERVICE_ROLE_KEY) ||
     pickString(env.WHOP_WEBHOOK_SECRET) ||
     pickString(env.DISCORD_CLIENT_SECRET) ||
     'community-os-dev-webhook-key';

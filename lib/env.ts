@@ -27,15 +27,8 @@ export interface CloudflareEnv {
 
   // Supabase
   SUPABASE_URL?: string;
-  NEXT_PUBLIC_SUPABASE_URL?: string;
-  SUPABASE_PROJECT_URL?: string;
-  SUPABASE_API_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SECRET_KEY?: string;
-  SUPABASE_SERVICE_ROLE_KEY?: string;
-  SUPABASE_SERVICE_KEY?: string;
-  SUPABASE_SECRET?: string;
-  SUPABASE_ANON_KEY?: string;
 
   // Whop
   WHOP_COMPANY_API_KEY?: string;
@@ -69,13 +62,8 @@ const resolvedSecretBindingsCache = new Map<string, string>();
 
 const SECRET_BINDING_KEYS = [
   'SUPABASE_URL',
-  'NEXT_PUBLIC_SUPABASE_URL',
-  'SUPABASE_SECRET_KEY',
-  'SUPABASE_SERVICE_ROLE_KEY',
-  'SUPABASE_SERVICE_KEY',
-  'SUPABASE_SECRET',
   'SUPABASE_PUBLISHABLE_KEY',
-  'SUPABASE_ANON_KEY',
+  'SUPABASE_SECRET_KEY',
   'TELEGRAM_BOT_TOKEN',
   'TELEGRAM_WEBHOOK_SECRET',
   'TELEGRAM_OIDC_CLIENT_ID',
@@ -168,13 +156,6 @@ export function getRuntimeEnv(explicitEnv?: CloudflareEnv): CloudflareEnv {
   const merged: CloudflareEnv = { ...DEFAULT_VARS };
   const procEnv = typeof process !== 'undefined' && process.env ? (process.env as Record<string, any>) : null;
   const cfContextEnv = getOpenNextCloudflareEnv();
-
-  // Pick up build-inlined NEXT_PUBLIC_SUPABASE_URL if only configured at build time
-  const buildPublicSupabaseUrl =
-    typeof process !== 'undefined' ? sanitizeEnvString(process.env.NEXT_PUBLIC_SUPABASE_URL) : '';
-  if (buildPublicSupabaseUrl) {
-    merged.NEXT_PUBLIC_SUPABASE_URL = buildPublicSupabaseUrl;
-  }
 
   // Merge layers: defaults -> process.env -> Cloudflare Workers runtime env -> active -> explicit
   mergeNonEmpty(merged, procEnv);
@@ -270,13 +251,7 @@ export function resolveSupabaseCredentials(explicitEnv?: CloudflareEnv): {
   keyError?: string;
 } {
   const env = getRuntimeEnv(explicitEnv);
-  const rawUrl = sanitizeEnvString(
-    env.SUPABASE_URL ||
-      env.NEXT_PUBLIC_SUPABASE_URL ||
-      env.VITE_SUPABASE_URL ||
-      env.SUPABASE_PROJECT_URL ||
-      env.SUPABASE_API_URL
-  );
+  const rawUrl = sanitizeEnvString(env.SUPABASE_URL);
   const isPlaceholderUrl = !rawUrl || rawUrl.includes('your-project');
   let validUrl = '';
   let urlError: string | undefined;
@@ -294,40 +269,23 @@ export function resolveSupabaseCredentials(explicitEnv?: CloudflareEnv): {
     }
   }
 
-  const secretCandidates = [
-    env.SUPABASE_SECRET_KEY,
-    env.SUPABASE_SERVICE_ROLE_KEY,
-    env.SUPABASE_SERVICE_KEY,
-    env.SUPABASE_SECRET,
-    env.SUPABASE_SERVICE_ROLE,
-    env.SUPABASE_ADMIN_KEY,
-    env.NEXT_PUBLIC_SUPABASE_SECRET_KEY
-  ]
-    .map((v) => sanitizeEnvString(v))
-    .filter(Boolean);
-
+  const rawSecretKey = sanitizeEnvString(env.SUPABASE_SECRET_KEY);
   let secretKey = '';
   let sawAnonAsSecret = false;
-  for (const candidate of secretCandidates) {
-    const role = inspectSupabaseKeyRole(candidate);
+  if (rawSecretKey) {
+    const role = inspectSupabaseKeyRole(rawSecretKey);
     if (role === 'anon_or_publishable') {
       sawAnonAsSecret = true;
-      continue;
+    } else {
+      secretKey = rawSecretKey;
     }
-    secretKey = candidate;
-    break;
   }
 
-  const publicKey = sanitizeEnvString(
-    env.SUPABASE_PUBLISHABLE_KEY ||
-      env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-      env.SUPABASE_ANON_KEY ||
-      env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  );
+  const publicKey = sanitizeEnvString(env.SUPABASE_PUBLISHABLE_KEY);
 
   const keyError =
     !secretKey && sawAnonAsSecret
-      ? 'SUPABASE_SECRET_KEY contains a public/anon key (sb_publishable_ or role=anon). Replace it in Cloudflare Workers Secrets with your Supabase Secret key (sb_secret_... or service_role JWT).'
+      ? 'SUPABASE_SECRET_KEY contains a publishable/public key. Set SUPABASE_SECRET_KEY to your Supabase secret key (sb_secret_... or service_role JWT), and keep the publishable key in SUPABASE_PUBLISHABLE_KEY.'
       : undefined;
 
   const isProd = env.NODE_ENV === 'production';

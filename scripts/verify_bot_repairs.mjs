@@ -148,7 +148,7 @@ async function runSuite() {
       TELEGRAM_BOT_TOKEN: '',
       DISCORD_BOT_TOKEN: '',
       SUPABASE_URL: '',
-      SUPABASE_SERVICE_ROLE_KEY: '',
+      SUPABASE_PUBLISHABLE_KEY: '',
       SUPABASE_SECRET_KEY: '',
       APP_URL: baseUrl
     };

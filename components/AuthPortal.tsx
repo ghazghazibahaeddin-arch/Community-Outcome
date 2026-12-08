@@ -142,6 +142,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    onDismissExternalError?.();
     setSuccessMessage(null);
     if (!email.trim() || !password.trim()) {
       setErrorMessage(isRtl ? 'يرجى إدخال البريد الإلكتروني وكلمة المرور' : 'Please provide both email and password.');
@@ -178,6 +179,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    onDismissExternalError?.();
     setSuccessMessage(null);
 
     if (!name.trim() || !email.trim() || !password.trim()) {
@@ -517,6 +519,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   onClick={() => {
                     setEntryMethod('telegram');
                     setErrorMessage(null);
+                    onDismissExternalError?.();
                   }}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
                     entryMethod === 'telegram'
@@ -534,6 +537,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   onClick={() => {
                     setEntryMethod('discord');
                     setErrorMessage(null);
+                    onDismissExternalError?.();
                   }}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
                     entryMethod === 'discord'
@@ -551,6 +555,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   onClick={() => {
                     setEntryMethod('email');
                     setErrorMessage(null);
+                    onDismissExternalError?.();
                   }}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
                     entryMethod === 'email'
@@ -663,7 +668,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       window.location.assign(res.nextUrl || '/?tab=member');
                     }
                   }}
-                  onError={() => setErrorMessage(null)}
+                  onAttemptStart={() => {
+                    setErrorMessage(null);
+                    onDismissExternalError?.();
+                  }}
+                  onError={() => {
+                    setErrorMessage(null);
+                    onDismissExternalError?.();
+                  }}
                 />
 
                 <div className="flex items-center gap-2 text-[11px] text-slate-400 border-t border-[#229ED9]/20 pt-3">

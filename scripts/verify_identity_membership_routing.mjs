@@ -592,7 +592,7 @@ async function main() {
         TELEGRAM_WEBHOOK_SECRET: tgSecret,
         WHOP_WEBHOOK_SECRET: whopSecret,
         SUPABASE_URL: '',
-        SUPABASE_SERVICE_ROLE_KEY: '',
+        SUPABASE_PUBLISHABLE_KEY: '',
         SUPABASE_SECRET_KEY: ''
       };
 

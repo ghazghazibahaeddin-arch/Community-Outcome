@@ -30,11 +30,29 @@ export function getSupabaseClient(explicitEnv?: CloudflareEnv): SupabaseClient |
   }
 
   try {
+    const isNewOpaqueKey =
+      creds.key.startsWith('sb_secret_') || creds.key.startsWith('sb_publishable_');
+    const customFetch: typeof fetch | undefined = isNewOpaqueKey
+      ? (input, init) => {
+          const baseHeaders = init?.headers || (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined);
+          const headers = new Headers(baseHeaders);
+          if (!headers.has('apikey')) {
+            headers.set('apikey', creds.key);
+          }
+          const authHeader = headers.get('Authorization');
+          if (authHeader === `Bearer ${creds.key}`) {
+            headers.delete('Authorization');
+          }
+          return globalThis.fetch(input, { ...(init || {}), headers });
+        }
+      : undefined;
+
     supabaseInstance = createClient(creds.url, creds.key, {
       auth: {
         persistSession: false,
         autoRefreshToken: false
-      }
+      },
+      ...(customFetch ? { global: { fetch: customFetch } } : {})
     });
     supabaseCacheKey = nextCacheKey;
     return supabaseInstance;
@@ -61,7 +79,7 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
   if (!configured) {
     const missingParts: string[] = [];
     if (!creds.hasUrl) missingParts.push(creds.urlError || 'SUPABASE_URL');
-    if (!creds.hasSecretKey) missingParts.push(creds.keyError || 'SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY');
+    if (!creds.hasSecretKey) missingParts.push(creds.keyError || 'SUPABASE_SECRET_KEY');
     return {
       configured: false,
       urlConfigured: creds.hasUrl,
@@ -86,11 +104,15 @@ export async function probeSupabaseHealth(explicitEnv?: CloudflareEnv): Promise<
 
   const startedAt = Date.now();
   try {
-    const pingRes = await client.from('users').select('id', { count: 'exact', head: true });
+    // Use GET .limit(1) rather than HEAD { head: true } so HTTP 401/403 JSON error payloads are preserved
+    const pingRes = await client.from('users').select('id').limit(1);
     if (pingRes.error) {
-      const msg = pingRes.error.message;
+      const msg =
+        [pingRes.error.message, pingRes.error.code, pingRes.error.details, pingRes.error.hint]
+          .filter(Boolean)
+          .join(' — ') || 'Supabase query rejected';
       const permissionHint = /permission denied/i.test(msg)
-        ? ' — Run migration 20261208_fix_service_role_table_grants.sql in Supabase SQL Editor and confirm SUPABASE_SECRET_KEY is your service_role / sb_secret_ key.'
+        ? ' — Run migration 20261208_fix_service_role_table_grants.sql in Supabase SQL Editor and confirm SUPABASE_SECRET_KEY holds your Supabase secret key.'
         : '';
       return {
         configured: true,
@@ -1676,7 +1698,7 @@ export async function syncDatabaseToSupabase(
     if (criticalErrors.length > 0) {
       const joined = criticalErrors.join('; ');
       const permissionHint = /permission denied/i.test(joined)
-        ? ' (Run migration 20261208_fix_service_role_table_grants.sql in Supabase SQL Editor and verify SUPABASE_SECRET_KEY in Cloudflare Workers is your service_role / sb_secret_ key, not the anon/publishable key.)'
+        ? ' (Run migration 20261208_fix_service_role_table_grants.sql in Supabase SQL Editor and verify SUPABASE_SECRET_KEY in Cloudflare Workers holds your Supabase secret key, not SUPABASE_PUBLISHABLE_KEY.)'
         : '';
       return { success: false, syncedCount: count, error: `${joined}${permissionHint}` };
     }
