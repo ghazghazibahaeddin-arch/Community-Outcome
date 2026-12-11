@@ -23,7 +23,7 @@ function constantTimeEqualHex(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function verifyTelegramMiniAppInitData(
+async function verifyTelegramMiniAppInitData(
   initData: string,
   botToken: string,
   maxAgeSeconds = 86400

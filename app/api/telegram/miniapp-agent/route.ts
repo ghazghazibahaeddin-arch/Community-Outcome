@@ -12,7 +12,7 @@ import {
 } from '@/lib/services/telegramBotProcessor';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
-export interface MiniAppAgentButton {
+interface MiniAppAgentButton {
   text: string;
   callbackData?: string;
   url?: string;
