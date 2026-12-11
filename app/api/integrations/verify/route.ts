@@ -5,6 +5,7 @@ import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow }
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
 import { computeBotReadinessChecklist } from '@/lib/services/botDomainService';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
+import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { safeParseJsonBody } from '@/lib/services/validation';
 
 const DISCORD_REQUIRED_PERMS: Array<{ flag: bigint; label: string }> = [
@@ -31,20 +32,32 @@ export async function POST(req: NextRequest, _context?: any) {
     }
     const { platform, customToken, customAppId, communityId, serverId, groupId } = parsedBody.data;
 
+    const csrf = verifyCsrfProtection(req, env);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, error: csrf.reason || 'CSRF validation failed' }, { status: 403 });
+    }
+
     await ensureDatabaseHydrated(env);
+    const authUser = await getAuthenticatedUserFromRequest(req, env);
+    if (!authUser) {
+      return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+    }
     const db = getDatabase();
 
-    let targetCommunity = communityId ? db.communities.find((c) => c.id === communityId) : undefined;
+    const targetCommunity = communityId ? db.communities.find((c) => c.id === communityId) : undefined;
     if (communityId) {
-      const authUser = await getAuthenticatedUserFromRequest(req, env);
-      if (!authUser) {
-        return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
-      }
       if (!targetCommunity) {
         return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
       }
       const role = getUserRoleInCommunity(authUser.id, communityId);
       if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
+        return NextResponse.json({ success: false, error: 'Owner or admin role required' }, { status: 403 });
+      }
+    } else {
+      const hasAnyAdminAccess =
+        ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) ||
+        db.communities.some((c) => ['platform_admin', 'community_owner', 'admin'].includes(getUserRoleInCommunity(authUser.id, c.id)));
+      if (!hasAnyAdminAccess) {
         return NextResponse.json({ success: false, error: 'Owner or admin role required' }, { status: 403 });
       }
     }
@@ -226,7 +239,10 @@ export async function POST(req: NextRequest, _context?: any) {
               )
             }
           });
-          await persistDatabaseNow(env);
+          const persistRes = await persistDatabaseNow(env);
+          if (!persistRes.ok) {
+            return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+          }
           const refreshed = getDatabase().communities.find((c) => c.id === targetCommunity!.id);
           if (refreshed) {
             readiness = computeBotReadinessChecklist(refreshed, 'discord', env);
@@ -441,7 +457,10 @@ export async function POST(req: NextRequest, _context?: any) {
               mappingValid: Boolean(targetGroupId || targetCommunity.telegramConfig.groupId)
             }
           });
-          await persistDatabaseNow(env);
+          const persistRes = await persistDatabaseNow(env);
+          if (!persistRes.ok) {
+            return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+          }
           const refreshed = getDatabase().communities.find((c) => c.id === targetCommunity!.id);
           if (refreshed) {
             readiness = computeBotReadinessChecklist(refreshed, 'telegram', env);

@@ -29,7 +29,10 @@ export async function POST(req: NextRequest, _context?: any) {
     if (!processResult.success) {
       return NextResponse.json({ success: false, error: processResult.message }, { status: 400 });
     }
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+    }
 
     return NextResponse.json({ success: true, message: processResult.message });
   } catch (err: unknown) {

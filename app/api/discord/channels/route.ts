@@ -68,7 +68,7 @@ export async function GET(req: NextRequest, _context?: any) {
 
     const allChannels = (await res.json()) as any[];
     const textChannels = (Array.isArray(allChannels) ? allChannels : [])
-      .filter((ch) => ch && (ch.type === 0 || ch.type === 5))
+      .filter((ch) => ch && (ch.type === 0 || ch.type === 5 || ch.type === 15))
       .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))
       .map((ch) => ({
         id: String(ch.id),

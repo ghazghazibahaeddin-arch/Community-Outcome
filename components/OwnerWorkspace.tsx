@@ -878,18 +878,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     }
   };
 
-  // CSV Export Utility (with spreadsheet formula injection protection)
-  const downloadCsv = (filename: string, headers: string[], rows: (string | number)[][]) => {
-    const escapeCell = (val: string | number) => {
-      let s = String(val ?? '');
-      if (/^[=+\-@\t\r]/.test(s)) {
-        s = `'${s}`;
-      }
-      return s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')
-        ? `"${s.replace(/"/g, '""')}"`
-        : s;
-    };
-    const csvContent = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
+  const downloadServerCsv = (csvContent: string, filename: string) => {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -901,38 +890,38 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleExportMembersCsv = () => {
-    const headers = ['User ID', 'Name', 'Email', 'Community Role', 'Moderation Status', 'Discord Linked', 'Telegram Linked', 'Verified Contributions'];
-    const rows = users.map((u) => {
-      const mem = getMembershipForUser(u.id);
-      const role = getEffectiveRoleForUser(u);
-      const contribCount = contributions.filter((c) => c.memberId === u.id && c.reviewStatus === 'verified').length;
-      return [
-        u.id,
-        u.name,
-        u.email,
-        role,
-        mem?.moderationStatus || 'active',
-        u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : 'No'),
-        u.identities?.telegramUsername || (u.identities?.telegramId ? 'Linked' : 'No'),
-        contribCount
-      ];
-    });
-    downloadCsv(`${community.slug || community.id}-members.csv`, headers, rows);
+  const handleExportMembersCsv = async () => {
+    setActionFeedback(null);
+    try {
+      const data = await callApiAction('export_members_csv', { communityId: community.id });
+      const res = data.result;
+      if (typeof res?.csv === 'string') {
+        downloadServerCsv(res.csv, res.filename || `${community.slug || community.id}-members.csv`);
+      }
+      setActionFeedback({
+        type: 'success',
+        text: lang === 'ar' ? 'تم تصدير سجل الأعضاء CSV بنجاح.' : 'Members CSV report exported cleanly.'
+      });
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to export members CSV.' });
+    }
   };
 
-  const handleExportOutcomesCsv = () => {
-    const headers = ['Contribution ID', 'Title', 'Contributor ID', 'Status', 'Evidence URL', 'Reviewer', 'Submitted Date'];
-    const rows = contributions.map((c) => [
-      c.id,
-      c.title,
-      c.memberId,
-      c.reviewStatus,
-      c.evidence?.[0]?.url || '',
-      c.reviewerId || '',
-      c.submissionDate
-    ]);
-    downloadCsv(`${community.slug || community.id}-outcomes.csv`, headers, rows);
+  const handleExportOutcomesCsv = async () => {
+    setActionFeedback(null);
+    try {
+      const data = await callApiAction('export_outcomes_csv', { communityId: community.id });
+      const res = data.result;
+      if (typeof res?.csv === 'string') {
+        downloadServerCsv(res.csv, res.filename || `${community.slug || community.id}-outcomes.csv`);
+      }
+      setActionFeedback({
+        type: 'success',
+        text: lang === 'ar' ? 'تم تصدير سجل المخرجات CSV بنجاح.' : 'Outcomes CSV report exported cleanly.'
+      });
+    } catch (err: any) {
+      setActionFeedback({ type: 'error', text: err?.message || 'Failed to export outcomes CSV.' });
+    }
   };
 
   const handleExportAuditLogs = async (format: 'json' | 'csv') => {
@@ -1772,6 +1761,20 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       {/* SECTION 4: COMMUNITY SHIELD DISPUTES (INTERACTIVE RESOLUTION) */}
       {activeSection === 'disputes' && (
         <div className="space-y-4">
+          {entitlements && !entitlements.communityShieldAdvanced && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
+              <span>
+                Essential safety moderation (warnings, suspensions, removals, dispute filing) remains active on Free. Formal Shield Tribunal adjudication and appeals require Community Pro.
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveSection('pricing')}
+                className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+              >
+                View Pro Plan
+              </button>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-400">
               Adjudicate contested deliverables with immutable audit trails and formal resolution notes.
@@ -2583,6 +2586,20 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       {/* SECTION: AUDIT LOGS & CSV COMPLIANCE EXPORTS */}
       {activeSection === 'audit' && (
         <div className="space-y-5">
+          {(workspaceSummary?.effectiveTier || subscription?.tier) !== 'pro' && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
+              <span>
+                Compliance exports (Members CSV, Outcomes CSV, and Audit Trail CSV/JSON) require Community Pro and are enforced server-side.
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveSection('pricing')}
+                className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+              >
+                Upgrade to Pro
+              </button>
+            </div>
+          )}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">

@@ -2776,11 +2776,26 @@ export const dbOperations = {
     if (!communityId || communityId === 'all') return db.polls;
     return db.polls.filter(p => p.communityId === communityId);
   },
-  createPoll: (poll: Omit<Poll, 'id' | 'createdAt' | 'status'>) => {
+  createPoll: (poll: {
+    communityId: string;
+    creatorId: string;
+    question: string;
+    questionAr?: string;
+    alternatives: Array<{ id?: string; text: string; votes?: string[] }>;
+  }) => {
     const db = getDatabase();
+    const now = Date.now();
     const newPoll: Poll = {
-      ...poll,
-      id: `pol_${Date.now()}`,
+      id: `pol_${now}`,
+      communityId: poll.communityId,
+      creatorId: poll.creatorId,
+      question: poll.question,
+      ...(poll.questionAr ? { questionAr: poll.questionAr } : {}),
+      alternatives: (poll.alternatives || []).map((a, idx) => ({
+        id: a.id || `alt_${now}_${idx}`,
+        text: String(a.text || `Option ${idx + 1}`).trim(),
+        votes: Array.isArray(a.votes) ? a.votes : []
+      })),
       status: 'open',
       createdAt: new Date().toISOString()
     };
@@ -2793,15 +2808,45 @@ export const dbOperations = {
     const poll = db.polls.find(p => p.id === pollId);
     if (!poll || poll.status === 'closed') return null;
 
-    // Remove prior votes from this user on this poll
-    poll.alternatives.forEach(alt => {
-      alt.votes = alt.votes.filter(v => v !== userId);
-    });
-    // Add vote to chosen
     const target = poll.alternatives.find(a => a.id === alternativeId);
-    if (target) {
-      target.votes.push(userId);
+    if (!target) return null;
+
+    // Remove prior votes from this user on this poll only after confirming target alternative exists
+    poll.alternatives.forEach(alt => {
+      alt.votes = (alt.votes || []).filter(v => v !== userId);
+    });
+    target.votes = Array.isArray(target.votes) ? target.votes : [];
+    target.votes.push(userId);
+    saveDatabase(db);
+    return poll;
+  },
+  closePoll: (pollId: string, actorId: string) => {
+    const db = getDatabase();
+    const poll = db.polls.find(p => p.id === pollId);
+    if (!poll) return null;
+    if (poll.status === 'closed') return poll;
+
+    let maxVotes = -1;
+    let winningAlt = poll.alternatives[0]?.id;
+    poll.alternatives.forEach(alt => {
+      if (alt.votes.length > maxVotes) {
+        maxVotes = alt.votes.length;
+        winningAlt = alt.id;
+      }
+    });
+
+    poll.status = 'closed';
+    if (winningAlt) {
+      poll.winningAlternativeId = winningAlt;
     }
+    db.auditLogs.unshift({
+      id: `aud_poll_close_${Date.now()}`,
+      communityId: poll.communityId,
+      actorId,
+      action: 'poll_closed',
+      details: `Closed poll "${poll.question}" (${poll.id}); winning option: ${winningAlt || 'none'}`,
+      timestamp: new Date().toISOString()
+    });
     saveDatabase(db);
     return poll;
   },
@@ -2858,10 +2903,11 @@ export const dbOperations = {
       evidenceIds: [],
       createdAt: new Date().toISOString()
     };
+    newPlan.tasks = [task1];
     db.tasks.unshift(task1);
 
     saveDatabase(db);
-    return { poll, plan: newPlan };
+    return { poll, plan: newPlan, tasks: [task1] };
   },
 
   // QuestLoop & Tasks
@@ -4017,6 +4063,17 @@ export const dbOperations = {
       tasksChannelName?: string;
       announcementsChannelId?: string;
       announcementsChannelName?: string;
+      forumRequestsChannelId?: string;
+      forumTasksChannelId?: string;
+      autoThreadsForRequests?: boolean;
+      autoThreadsForTasks?: boolean;
+      autoRoleSync?: boolean;
+      roleMappings?: Partial<Record<UserRole, string>>;
+      skillRoleMappings?: Record<string, string>;
+      requestsTopicId?: number | null;
+      tasksTopicId?: number | null;
+      announcementsTopicId?: number | null;
+      pollsTopicId?: number | null;
       serviceSettings?: BotServiceSettings;
       readiness?: Partial<BotReadinessChecklist>;
       lastE2eTestedAt?: string;
@@ -4034,6 +4091,13 @@ export const dbOperations = {
       if (patch.tasksChannelName !== undefined) comm.discordConfig.tasksChannelName = patch.tasksChannelName || undefined;
       if (patch.announcementsChannelId !== undefined) comm.discordConfig.announcementsChannelId = patch.announcementsChannelId || undefined;
       if (patch.announcementsChannelName !== undefined) comm.discordConfig.announcementsChannelName = patch.announcementsChannelName || undefined;
+      if (patch.forumRequestsChannelId !== undefined) comm.discordConfig.forumRequestsChannelId = patch.forumRequestsChannelId || undefined;
+      if (patch.forumTasksChannelId !== undefined) comm.discordConfig.forumTasksChannelId = patch.forumTasksChannelId || undefined;
+      if (patch.autoThreadsForRequests !== undefined) comm.discordConfig.autoThreadsForRequests = Boolean(patch.autoThreadsForRequests);
+      if (patch.autoThreadsForTasks !== undefined) comm.discordConfig.autoThreadsForTasks = Boolean(patch.autoThreadsForTasks);
+      if (patch.autoRoleSync !== undefined) comm.discordConfig.autoRoleSync = Boolean(patch.autoRoleSync);
+      if (patch.roleMappings !== undefined) comm.discordConfig.roleMappings = patch.roleMappings;
+      if (patch.skillRoleMappings !== undefined) comm.discordConfig.skillRoleMappings = patch.skillRoleMappings;
       if (patch.serviceSettings) {
         comm.discordConfig.serviceSettings = {
           ...(comm.discordConfig.serviceSettings || {}),
@@ -4062,6 +4126,19 @@ export const dbOperations = {
         }
       }
     } else {
+      if (patch.channelId !== undefined) comm.telegramConfig.channelId = patch.channelId || undefined;
+      if (patch.requestsTopicId !== undefined) {
+        comm.telegramConfig.requestsTopicId = patch.requestsTopicId && Number(patch.requestsTopicId) > 0 ? Number(patch.requestsTopicId) : undefined;
+      }
+      if (patch.tasksTopicId !== undefined) {
+        comm.telegramConfig.tasksTopicId = patch.tasksTopicId && Number(patch.tasksTopicId) > 0 ? Number(patch.tasksTopicId) : undefined;
+      }
+      if (patch.announcementsTopicId !== undefined) {
+        comm.telegramConfig.announcementsTopicId = patch.announcementsTopicId && Number(patch.announcementsTopicId) > 0 ? Number(patch.announcementsTopicId) : undefined;
+      }
+      if (patch.pollsTopicId !== undefined) {
+        comm.telegramConfig.pollsTopicId = patch.pollsTopicId && Number(patch.pollsTopicId) > 0 ? Number(patch.pollsTopicId) : undefined;
+      }
       if (patch.serviceSettings) {
         comm.telegramConfig.serviceSettings = {
           ...(comm.telegramConfig.serviceSettings || {}),
@@ -4111,23 +4188,42 @@ export const dbOperations = {
   // Discord & Telegram Testing Suite
   getDiscordTests: () => getDatabase().discordTests,
   getMiniAppTests: () => getDatabase().miniAppTests,
-  runDiscordCommandSimulation: (commandName: string, role: UserRole, inputParams: string) => {
+  runDiscordCommandSimulation: (
+    commandName: string,
+    role: UserRole,
+    inputParams: string,
+    communityId?: string,
+    actorUserId?: string
+  ) => {
     const db = getDatabase();
-    let resultMessage = '';
-    let passed = true;
+    const targetComm = communityId ? db.communities.find(c => c.id === communityId) : db.communities[0];
+    const cid = targetComm?.id || 'all';
+    const actor = actorUserId ? db.users.find(u => u.id === actorUserId) : undefined;
+    const appUrl = (getRuntimeEnv().APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
 
-    if (commandName === '/help-request') {
-      const appUrl = (getRuntimeEnv().APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
-      resultMessage = `[Discord Bot] Created NeedSignal ticket for parameters: ${inputParams}. Link generated: ${appUrl}/l/devforge-request-help`;
+    let resultMessage = '';
+    const passed = Boolean(targetComm);
+
+    if (!targetComm) {
+      resultMessage = `[Discord Diagnostic] Target community (${communityId || 'none'}) was not found.`;
+    } else if (commandName === '/help-request') {
+      const openReqs = db.requests.filter(r => r.communityId === cid && r.status !== 'closed' && r.status !== 'completed').length;
+      const hubSlug = getCommunityHubSlug(targetComm, db.links);
+      resultMessage = `[Discord Bot] Community "${targetComm.name}" currently tracks ${openReqs} active NeedSignal request(s). Target channel: ${targetComm.discordConfig.requestsChannelId || targetComm.discordConfig.channelId || 'unconfigured'}. Hub Link: ${appUrl}/l/${hubSlug}`;
     } else if (commandName === '/my-tasks') {
-      const activeTasks = db.tasks.filter(t => t.status !== 'completed').length;
-      resultMessage = `[Discord Bot] Retrieved ${activeTasks} active tasks in QuestLoop for member.`;
+      const activeTasks = db.tasks.filter(t => t.communityId === cid && t.status !== 'completed').length;
+      const userTasks = actor ? db.tasks.filter(t => t.communityId === cid && t.assigneeId === actor.id && t.status !== 'completed').length : 0;
+      resultMessage = `[Discord Bot] "${targetComm.name}" QuestLoop has ${activeTasks} active task(s) (${userTasks} assigned to ${actor?.name || 'current operator'}).`;
     } else if (commandName === '/passport') {
-      resultMessage = `[Discord Bot] Emitted Portable Passport Card with 3 verified skills.`;
+      const skillCount = actor?.passport?.skills?.length ?? 0;
+      const verifiedCount = actor ? db.contributions.filter(c => c.communityId === cid && c.memberId === actor.id && c.reviewStatus === 'verified').length : 0;
+      resultMessage = `[Discord Bot] Passport preview for ${actor?.name || 'member'}: ${skillCount} declared skill(s), ${verifiedCount} verified outcome(s) in ${targetComm.name}. Card: ${appUrl}/p/${actor?.id || 'guest'}`;
     } else if (commandName === '/status') {
-      resultMessage = `[Discord Bot] Gateway online. 3 communities connected. Latency 22ms.`;
+      const connectedGuilds = db.communities.filter(c => c.discordConfig?.connected).length;
+      const guildName = targetComm.discordConfig.serverName || targetComm.discordConfig.serverId || 'Not Linked';
+      resultMessage = `[Discord Bot] Guild="${guildName}" | BotStatus="${targetComm.discordConfig.status}" | Total Linked Discord Communities=${connectedGuilds} | Polls=${db.polls.filter(p => p.communityId === cid && p.status === 'open').length} open.`;
     } else {
-      resultMessage = `[Discord Bot] Command ${commandName} processed successfully.`;
+      resultMessage = `[Discord Bot] Diagnostic check for ${commandName} on "${targetComm.name}" (${inputParams || 'no params'}) completed against live database.`;
     }
 
     const testItem: DiscordCommandTest = {
@@ -4135,7 +4231,7 @@ export const dbOperations = {
       commandName,
       testedRole: role,
       simulationInput: inputParams,
-      expectedResult: 'Command resolves and updates shared state without timeouts.',
+      expectedResult: 'Diagnostic inspects live community configuration and persisted entities.',
       actualResult: resultMessage,
       passed,
       executedAt: new Date().toISOString()
@@ -4510,7 +4606,71 @@ export const dbOperations = {
     const db = getDatabase();
     const comm = db.communities.find(c => c.id === communityId);
     if (!comm) return null;
-    Object.assign(comm, updates);
+    const isSafeHttpUrl = (val: string) => {
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    };
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      comm.name = updates.name.trim().slice(0, 100);
+    }
+    if (typeof updates.description === 'string') {
+      comm.description = updates.description.trim().slice(0, 1000);
+    }
+    if (typeof updates.category === 'string' && updates.category.trim()) {
+      comm.category = updates.category.trim().slice(0, 80);
+    }
+    if (typeof updates.welcomeMessage === 'string') {
+      comm.welcomeMessage = updates.welcomeMessage.trim().slice(0, 1000);
+    }
+    if (typeof updates.slug === 'string' && /^[a-z0-9-]{2,64}$/.test(updates.slug.trim().toLowerCase())) {
+      const nextSlug = updates.slug.trim().toLowerCase();
+      if (!db.communities.some(c => c.id !== communityId && c.slug === nextSlug)) {
+        comm.slug = nextSlug;
+      }
+    }
+    if (typeof updates.avatar === 'string' && updates.avatar.trim() && isSafeHttpUrl(updates.avatar.trim())) {
+      comm.avatar = updates.avatar.trim();
+    }
+    if (typeof updates.coverImage === 'string' && updates.coverImage.trim() && isSafeHttpUrl(updates.coverImage.trim())) {
+      comm.coverImage = updates.coverImage.trim();
+    }
+    if (Array.isArray(updates.rules)) {
+      comm.rules = updates.rules.map(r => String(r || '').trim()).filter(Boolean).slice(0, 20);
+    }
+    if (updates.settings && typeof updates.settings === 'object' && !Array.isArray(updates.settings)) {
+      comm.settings = {
+        ...comm.settings,
+        ...(typeof updates.settings.autoAnnounceVerifiedOutcomes === 'boolean'
+          ? { autoAnnounceVerifiedOutcomes: updates.settings.autoAnnounceVerifiedOutcomes }
+          : {}),
+        ...(typeof updates.settings.requireInviteCode === 'boolean'
+          ? { requireInviteCode: updates.settings.requireInviteCode }
+          : {}),
+        ...(typeof updates.settings.minPeerReviews === 'number' && Number.isFinite(updates.settings.minPeerReviews)
+          ? { minPeerReviews: Math.max(1, Math.min(5, Math.floor(updates.settings.minPeerReviews))) }
+          : {})
+      };
+    }
+    if (Array.isArray(updates.contributionCategories) && updates.contributionCategories.length > 0) {
+      comm.contributionCategories = updates.contributionCategories
+        .filter(cat => cat && typeof cat.name === 'string' && cat.name.trim())
+        .slice(0, 15);
+    }
+    if (updates.branding && typeof updates.branding === 'object' && !Array.isArray(updates.branding)) {
+      comm.branding = {
+        ...comm.branding,
+        ...(typeof updates.branding.accentColor === 'string' ? { accentColor: updates.branding.accentColor.trim().slice(0, 32) } : {}),
+        ...(typeof updates.branding.customHeaderText === 'string' ? { customHeaderText: updates.branding.customHeaderText.trim().slice(0, 160) } : {}),
+        ...(typeof updates.branding.logoUrl === 'string' && (!updates.branding.logoUrl.trim() || isSafeHttpUrl(updates.branding.logoUrl.trim()))
+          ? { logoUrl: updates.branding.logoUrl.trim() }
+          : {}),
+        ...(typeof updates.branding.hidePoweredByBadge === 'boolean' ? { hidePoweredByBadge: updates.branding.hidePoweredByBadge } : {})
+      };
+    }
     saveDatabase(db);
     return comm;
   },
@@ -5472,15 +5632,16 @@ export const dbOperations = {
     return evt;
   },
 
-  rsvpEvent: (eventId: string, userId: string) => {
+  rsvpEvent: (eventId: string, userId: string, desiredStatus?: 'going' | 'not_going') => {
     const db = getDatabase();
     const evt = db.events.find(e => e.id === eventId);
     if (!evt) return null;
     const exists = evt.rsvps.some(r => r.userId === userId);
-    if (exists) {
-      evt.rsvps = evt.rsvps.filter(r => r.userId !== userId);
-    } else {
+    const shouldAttend = desiredStatus === 'going' ? true : desiredStatus === 'not_going' ? false : !exists;
+    if (shouldAttend && !exists) {
       evt.rsvps.push({ userId, timestamp: new Date().toISOString() });
+    } else if (!shouldAttend && exists) {
+      evt.rsvps = evt.rsvps.filter(r => r.userId !== userId);
     }
     saveDatabase(db);
     return evt;

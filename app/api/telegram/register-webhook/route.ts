@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
-import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
-import { getVerifiedAppUrl, isAllowedOrigin } from '@/lib/services/securityConfig';
+import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
+import { getVerifiedAppUrl, isAllowedOrigin, verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { syncTelegramBotCommands } from '@/lib/services/telegramBotProcessor';
 
@@ -33,6 +33,11 @@ export async function GET(req: NextRequest, _context?: any) {
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
+    const csrf = verifyCsrfProtection(req, env);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, error: csrf.reason || 'CSRF validation failed' }, { status: 403 });
+    }
+
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
@@ -42,7 +47,11 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
     const db = getDatabase();
-    const ownsCommunity = db.communities.some((c) => c.ownerId === authUser.id);
+    const isAdminForCommunity = (communityId: string) =>
+      ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) ||
+      ['platform_admin', 'community_owner', 'admin'].includes(getUserRoleInCommunity(authUser.id, communityId));
+
+    const ownsCommunity = db.communities.some((c) => isAdminForCommunity(c.id));
     const isAuthorized =
       ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) || ownsCommunity;
     if (!isAuthorized) {
@@ -65,6 +74,15 @@ export async function POST(req: NextRequest, _context?: any) {
       dropPending?: boolean;
       communityId?: string;
     };
+    if (body.communityId) {
+      const targetComm = db.communities.find((c) => c.id === body.communityId);
+      if (!targetComm) {
+        return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+      }
+      if (!isAdminForCommunity(targetComm.id)) {
+        return NextResponse.json({ success: false, error: 'Owner or admin role required for this community' }, { status: 403 });
+      }
+    }
     const candidateUrl = body.appUrl ? body.appUrl.trim().replace(/\/$/, '') : '';
     const rawAppUrl = candidateUrl && isAllowedOrigin(candidateUrl) ? candidateUrl : getVerifiedAppUrl(env);
     const appUrl = rawAppUrl.trim().replace(/\/$/, '');
@@ -114,9 +132,10 @@ export async function POST(req: NextRequest, _context?: any) {
     const isWebhookActive = Boolean(infoData?.result?.url);
 
     // Update persisted webhook readiness state on relevant communities
-    const targetComms = body.communityId
+    const targetComms = (body.communityId
       ? db.communities.filter((c) => c.id === body.communityId)
-      : db.communities.filter((c) => c.telegramConfig?.connected);
+      : db.communities.filter((c) => c.telegramConfig?.connected)
+    ).filter((c) => isAdminForCommunity(c.id));
     for (const comm of targetComms) {
       comm.telegramConfig.webhookActive = isWebhookActive;
       comm.telegramConfig.commandsRegistered = commandsSync.count || 0;
@@ -127,7 +146,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
     }
     saveDatabase(db);
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+    }
 
     return NextResponse.json({
       success: true,

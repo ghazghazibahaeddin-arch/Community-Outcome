@@ -24,6 +24,7 @@ import {
   submitBotHelpRequest,
   submitBotOfferForRequest,
   submitBotTaskEvidence,
+  syncDiscordMemberRoles,
   toggleBotEventRsvp,
   volunteerBotTask
 } from '@/lib/services/botDomainService';
@@ -148,25 +149,30 @@ async function verifyDiscordSignature(
   }
 }
 
-function buildUnlinkedProfileResponse(appUrl: string, featureLabel?: string) {
+function buildUnlinkedProfileResponse(appUrl: string, featureLabel?: string, isAr = false) {
   const oauthConnectUrl = `${appUrl}/api/discord/connect?mode=user&redirect=true`;
   return {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
       embeds: [
         {
-          title: `🔒 Link Your Community OS Profile${featureLabel ? ` (${featureLabel})` : ''}`,
-          description:
-            `Your Discord ID is not linked to a verified Community OS account yet.\n\n` +
-            `**Option 1:** Tap **Sign In & Link Discord** below.\n` +
-            `**Option 2:** Generate an \`OS-XXXX\` code in Member Space and run \`/connect code:OS-XXXX\`.`,
+          title: isAr
+            ? `🔒 اربط حسابك في Community OS${featureLabel ? ` (${featureLabel})` : ''}`
+            : `🔒 Link Your Community OS Profile${featureLabel ? ` (${featureLabel})` : ''}`,
+          description: isAr
+            ? `معرّف ديسكورد الخاص بك غير مربوط بحساب موثق بعد.\n\n` +
+              `**الخيار 1:** اضغط **تسجيل الدخول وربط Discord** أدناه.\n` +
+              `**الخيار 2:** أنشئ كود \`OS-XXXX\` من مساحة العضو ثم نفّذ \`/connect code:OS-XXXX\`.`
+            : `Your Discord ID is not linked to a verified Community OS account yet.\n\n` +
+              `**Option 1:** Tap **Sign In & Link Discord** below.\n` +
+              `**Option 2:** Generate an \`OS-XXXX\` code in Member Space and run \`/connect code:OS-XXXX\`.`,
           color: 0xf59e0b
         }
       ],
       components: [
         {
           type: 1,
-          components: [buildSafeUrlButton('⚡ Sign In & Link Discord', oauthConnectUrl)]
+          components: [buildSafeUrlButton(isAr ? '⚡ تسجيل الدخول وربط Discord' : '⚡ Sign In & Link Discord', oauthConnectUrl)]
         }
       ],
       flags: 64
@@ -174,14 +180,14 @@ function buildUnlinkedProfileResponse(appUrl: string, featureLabel?: string) {
   };
 }
 
-function buildHubPayload(community: Community, linkedUser: User | null, appUrl: string) {
+function buildHubPayload(community: Community, linkedUser: User | null, appUrl: string, isAr = false) {
   return {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-    data: buildDiscordHubMessage(community, linkedUser, appUrl)
+    data: buildDiscordHubMessage(community, linkedUser, appUrl, isAr)
   };
 }
 
-function buildRequestsPayload(community: Community, appUrl: string) {
+function buildRequestsPayload(community: Community, appUrl: string, isAr = false) {
   const db = getDatabase();
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
   const openRequests = db.requests
@@ -190,7 +196,9 @@ function buildRequestsPayload(community: Community, appUrl: string) {
 
   const fields = openRequests.map((r) => ({
     name: `🆘 ${r.title} (${r.priority.toUpperCase()})`,
-    value: `Status: \`${r.status}\` • Offers: ${db.offers.filter((o) => o.requestId === r.id).length}`,
+    value: isAr
+      ? `الحالة: \`${r.status}\` • العروض: ${db.offers.filter((o) => o.requestId === r.id).length}`
+      : `Status: \`${r.status}\` • Offers: ${db.offers.filter((o) => o.requestId === r.id).length}`,
     inline: false
   }));
 
@@ -202,11 +210,13 @@ function buildRequestsPayload(community: Community, appUrl: string) {
         {
           type: 3,
           custom_id: 'select_request_help',
-          placeholder: 'Select a request to offer help...',
+          placeholder: isAr ? 'اختر طلباً لتقديم عرض مساعدة...' : 'Select a request to offer help...',
           options: openRequests.map((r) => ({
             label: shortLabel(r.title, 80),
             value: r.id,
-            description: `Priority: ${r.priority.toUpperCase()} • ${r.status}`
+            description: isAr
+              ? `الأولوية: ${r.priority.toUpperCase()} • ${r.status}`
+              : `Priority: ${r.priority.toUpperCase()} • ${r.status}`
           }))
         }
       ]
@@ -215,9 +225,9 @@ function buildRequestsPayload(community: Community, appUrl: string) {
   components.push({
     type: 1,
     components: [
-      { type: 2, style: 1, label: '➕ New Help Request', custom_id: 'menu_open_help_modal' },
-      { type: 2, style: 2, label: '📜 My Status', custom_id: 'menu_mycontributions' },
-      buildSafeUrlButton('🌐 Web Requests', hubLink)
+      { type: 2, style: 1, label: isAr ? '➕ طلب مساعدة جديد' : '➕ New Help Request', custom_id: 'menu_open_help_modal' },
+      { type: 2, style: 2, label: isAr ? '📜 حالتي' : '📜 My Status', custom_id: 'menu_mycontributions' },
+      buildSafeUrlButton(isAr ? '🌐 الطلبات على الويب' : '🌐 Web Requests', hubLink)
     ]
   });
 
@@ -226,10 +236,14 @@ function buildRequestsPayload(community: Community, appUrl: string) {
     data: {
       embeds: [
         {
-          title: `🆘 ${community.name} — NeedSignal Requests`,
+          title: isAr ? `🆘 ${community.name} — طلبات NeedSignal` : `🆘 ${community.name} — NeedSignal Requests`,
           description:
             openRequests.length > 0
-              ? 'Select any request below to submit a helper proposal, or create a new request:'
+              ? isAr
+                ? 'اختر أي طلب أدناه لتقديم عرض مساعدة، أو أنشئ طلباً جديداً:'
+                : 'Select any request below to submit a helper proposal, or create a new request:'
+              : isAr
+              ? 'لا توجد طلبات مساعدة مفتوحة حالياً. اضغط **طلب مساعدة جديد** لإنشاء واحد.'
               : 'No active open help requests right now. Click **New Help Request** to create one.',
           color: 0x3b82f6,
           fields
@@ -240,7 +254,7 @@ function buildRequestsPayload(community: Community, appUrl: string) {
   };
 }
 
-function buildOfferHelpPickerPayload(community: Community, appUrl: string) {
+function buildOfferHelpPickerPayload(community: Community, appUrl: string, isAr = false) {
   const db = getDatabase();
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
   const openRequests = db.requests
@@ -251,13 +265,15 @@ function buildOfferHelpPickerPayload(community: Community, appUrl: string) {
     return {
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
       data: {
-        content: 'ℹ️ No open help requests need assistance in this community right now.',
+        content: isAr
+          ? 'ℹ️ لا توجد طلبات مفتوحة بحاجة لمساعدة في هذا المجتمع حالياً.'
+          : 'ℹ️ No open help requests need assistance in this community right now.',
         components: [
           {
             type: 1,
             components: [
-              { type: 2, style: 1, label: '➕ Create Help Request', custom_id: 'menu_open_help_modal' },
-              buildSafeUrlButton('🌐 Open Web Hub', hubLink)
+              { type: 2, style: 1, label: isAr ? '➕ إنشاء طلب مساعدة' : '➕ Create Help Request', custom_id: 'menu_open_help_modal' },
+              buildSafeUrlButton(isAr ? '🌐 فتح مركز الويب' : '🌐 Open Web Hub', hubLink)
             ]
           }
         ],
@@ -271,12 +287,16 @@ function buildOfferHelpPickerPayload(community: Community, appUrl: string) {
     data: {
       embeds: [
         {
-          title: `🤝 Offer Help in ${community.name}`,
-          description: 'Choose an active request from the selector below to send your helper proposal via modal:',
+          title: isAr ? `🤝 تقديم مساعدة في ${community.name}` : `🤝 Offer Help in ${community.name}`,
+          description: isAr
+            ? 'اختر طلباً نشطاً من القائمة أدناه لإرسال عرض المساعدة عبر النافذة:'
+            : 'Choose an active request from the selector below to send your helper proposal via modal:',
           color: 0x10b981,
           fields: openRequests.map((r) => ({
             name: shortLabel(r.title, 80),
-            value: `Priority: \`${r.priority.toUpperCase()}\` • Current offers: ${db.offers.filter((o) => o.requestId === r.id).length}`,
+            value: isAr
+              ? `الأولوية: \`${r.priority.toUpperCase()}\` • العروض الحالية: ${db.offers.filter((o) => o.requestId === r.id).length}`
+              : `Priority: \`${r.priority.toUpperCase()}\` • Current offers: ${db.offers.filter((o) => o.requestId === r.id).length}`,
             inline: false
           }))
         }
@@ -288,11 +308,13 @@ function buildOfferHelpPickerPayload(community: Community, appUrl: string) {
             {
               type: 3,
               custom_id: 'select_request_help',
-              placeholder: 'Pick a request to submit your offer...',
+              placeholder: isAr ? 'اختر طلباً لإرسال عرضك...' : 'Pick a request to submit your offer...',
               options: openRequests.map((r) => ({
                 label: shortLabel(r.title, 80),
                 value: r.id,
-                description: `Priority: ${r.priority.toUpperCase()} • ${r.status}`
+                description: isAr
+                  ? `الأولوية: ${r.priority.toUpperCase()} • ${r.status}`
+                  : `Priority: ${r.priority.toUpperCase()} • ${r.status}`
               }))
             }
           ]
@@ -303,7 +325,7 @@ function buildOfferHelpPickerPayload(community: Community, appUrl: string) {
   };
 }
 
-function buildMyTasksPayload(community: Community, linkedUser: User) {
+function buildMyTasksPayload(community: Community, linkedUser: User, isAr = false) {
   const db = getDatabase();
   const myTasks = db.tasks.filter(
     (t) => t.assigneeId === linkedUser.id && t.communityId === community.id && t.status !== 'completed'
@@ -313,10 +335,12 @@ function buildMyTasksPayload(community: Community, linkedUser: User) {
     data: {
       embeds: [
         {
-          title: `🎯 My Active Tasks — ${community.name}`,
+          title: isAr ? `🎯 مهامي النشطة — ${community.name}` : `🎯 My Active Tasks — ${community.name}`,
           description:
             myTasks.length > 0
               ? myTasks.slice(0, 6).map((t, i) => `${i + 1}. **${t.title}** (\`${t.status}\`)`).join('\n')
+              : isAr
+              ? 'ليس لديك مهام مسندة نشطة في هذا المجتمع حالياً. تصفح `/tasks` للتطوع أو استلام مهمة.'
               : 'You have no active assigned tasks in this community. Browse `/tasks` to volunteer or claim one.',
           color: 0x10b981
         }
@@ -329,7 +353,7 @@ function buildMyTasksPayload(community: Community, linkedUser: User) {
                 components: myTasks.slice(0, 3).map((t) => ({
                   type: 2,
                   style: 3,
-                  label: shortLabel(`Evidence: ${t.title}`, 34),
+                  label: shortLabel(isAr ? `إثبات: ${t.title}` : `Evidence: ${t.title}`, 34),
                   custom_id: `open_evidence_modal:${t.id}`
                 }))
               }
@@ -338,8 +362,8 @@ function buildMyTasksPayload(community: Community, linkedUser: User) {
         {
           type: 1,
           components: [
-            { type: 2, style: 2, label: '📜 My Contributions & Offers', custom_id: 'menu_mycontributions' },
-            { type: 2, style: 1, label: '📋 Browse Open Tasks', custom_id: 'menu_tasks' }
+            { type: 2, style: 2, label: isAr ? '📜 مساهماتي وعروضي' : '📜 My Contributions & Offers', custom_id: 'menu_mycontributions' },
+            { type: 2, style: 1, label: isAr ? '📋 تصفح المهام' : '📋 Browse Open Tasks', custom_id: 'menu_tasks' }
           ]
         }
       ],
@@ -348,7 +372,7 @@ function buildMyTasksPayload(community: Community, linkedUser: User) {
   };
 }
 
-function buildPassportPayload(community: Community, linkedUser: User, appUrl: string) {
+function buildPassportPayload(community: Community, linkedUser: User, appUrl: string, isAr = false) {
   const db = getDatabase();
   const verifiedCount = db.contributions.filter(
     (c) => c.memberId === linkedUser.id && c.reviewStatus === 'verified'
@@ -365,13 +389,13 @@ function buildPassportPayload(community: Community, linkedUser: User, appUrl: st
     data: {
       embeds: [
         {
-          title: `🎖️ Member Passport — ${linkedUser.name}`,
-          description: linkedUser.passport?.biography || linkedUser.bio || 'Verified Community OS Member',
+          title: isAr ? `🎖️ جواز العضو — ${linkedUser.name}` : `🎖️ Member Passport — ${linkedUser.name}`,
+          description: linkedUser.passport?.biography || linkedUser.bio || (isAr ? 'عضو موثق في Community OS' : 'Verified Community OS Member'),
           color: 0x6366f1,
           fields: [
-            { name: 'Total Verified Outcomes', value: String(verifiedCount), inline: true },
-            { name: `In ${community.name}`, value: String(communityVerified), inline: true },
-            { name: 'Skills', value: skillsList || 'None listed', inline: false }
+            { name: isAr ? 'إجمالي المخرجات الموثقة' : 'Total Verified Outcomes', value: String(verifiedCount), inline: true },
+            { name: isAr ? `في ${community.name}` : `In ${community.name}`, value: String(communityVerified), inline: true },
+            { name: isAr ? 'المهارات' : 'Skills', value: skillsList || (isAr ? 'لا توجد مهارات مسجلة' : 'None listed'), inline: false }
           ]
         }
       ],
@@ -379,8 +403,8 @@ function buildPassportPayload(community: Community, linkedUser: User, appUrl: st
         {
           type: 1,
           components: [
-            { type: 2, style: 2, label: '📜 Track My Activity', custom_id: 'menu_mycontributions' },
-            buildSafeUrlButton('🌐 Open Full Passport', `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`)
+            { type: 2, style: 2, label: isAr ? '📜 تتبع نشاطي' : '📜 Track My Activity', custom_id: 'menu_mycontributions' },
+            buildSafeUrlButton(isAr ? '🌐 فتح الجواز الكامل' : '🌐 Open Full Passport', `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`)
           ]
         }
       ],
@@ -389,7 +413,7 @@ function buildPassportPayload(community: Community, linkedUser: User, appUrl: st
   };
 }
 
-function buildMyContributionsPayload(community: Community, linkedUser: User) {
+function buildMyContributionsPayload(community: Community, linkedUser: User, isAr = false) {
   const db = getDatabase();
   const myRequests = db.requests
     .filter((r) => r.communityId === community.id && r.creatorId === linkedUser.id)
@@ -404,16 +428,18 @@ function buildMyContributionsPayload(community: Community, linkedUser: User) {
   const reqLines =
     myRequests.length > 0
       ? myRequests.map((r) => `• **${r.title}** — \`${r.status}\``).join('\n')
-      : '_No requests submitted yet._';
+      : isAr ? '_لا توجد طلبات مقدمة بعد._' : '_No requests submitted yet._';
   const offerLines =
     myOffers.length > 0
       ? myOffers
           .map((o) => {
             const reqTitle = db.requests.find((r) => r.id === o.requestId)?.title || o.requestId;
-            return `• Offer for **${shortLabel(reqTitle, 38)}** — \`${o.status}\``;
+            return isAr
+              ? `• عرض لـ **${shortLabel(reqTitle, 38)}** — \`${o.status}\``
+              : `• Offer for **${shortLabel(reqTitle, 38)}** — \`${o.status}\``;
           })
           .join('\n')
-      : '_No helper offers submitted yet._';
+      : isAr ? '_لا توجد عروض مساعدة بعد._' : '_No helper offers submitted yet._';
   const contribLines =
     myContribs.length > 0
       ? myContribs
@@ -422,20 +448,22 @@ function buildMyContributionsPayload(community: Community, linkedUser: User) {
               `• **${c.title}** — \`${c.reviewStatus}\`${c.decisionReason ? ` ("${shortLabel(c.decisionReason, 60)}")` : ''}`
           )
           .join('\n')
-      : '_No contributions logged yet._';
+      : isAr ? '_لا توجد مساهمات مسجلة بعد._' : '_No contributions logged yet._';
 
   return {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
       embeds: [
         {
-          title: `📜 My Activity & Status — ${community.name}`,
-          description: `Live private status tracker for **${linkedUser.name}**`,
+          title: isAr ? `📜 نشاطي وحالتي — ${community.name}` : `📜 My Activity & Status — ${community.name}`,
+          description: isAr
+            ? `متابعة خاصة ومباشرة لحساب **${linkedUser.name}**`
+            : `Live private status tracker for **${linkedUser.name}**`,
           color: 0x3b82f6,
           fields: [
-            { name: '🆘 My Requests', value: reqLines, inline: false },
-            { name: '🤝 My Offers', value: offerLines, inline: false },
-            { name: '📦 My Contributions', value: contribLines, inline: false }
+            { name: isAr ? '🆘 طلباتي' : '🆘 My Requests', value: reqLines, inline: false },
+            { name: isAr ? '🤝 عروضي' : '🤝 My Offers', value: offerLines, inline: false },
+            { name: isAr ? '📦 مساهماتي' : '📦 My Contributions', value: contribLines, inline: false }
           ]
         }
       ],
@@ -443,8 +471,8 @@ function buildMyContributionsPayload(community: Community, linkedUser: User) {
         {
           type: 1,
           components: [
-            { type: 2, style: 3, label: '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
-            { type: 2, style: 1, label: '🎯 My Tasks', custom_id: 'menu_mytasks' }
+            { type: 2, style: 3, label: isAr ? '📤 تسجيل مساهمة' : '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
+            { type: 2, style: 1, label: isAr ? '🎯 مهامي' : '🎯 My Tasks', custom_id: 'menu_mytasks' }
           ]
         }
       ],
@@ -453,10 +481,63 @@ function buildMyContributionsPayload(community: Community, linkedUser: User) {
   };
 }
 
-function buildPollsPayload(community: Community, linkedUser: User | null, appUrl: string) {
+function buildNotificationsPayload(community: Community, linkedUser: User, isAr = false) {
+  const db = getDatabase();
+  const list = db.notifications.filter((n) => n.userId === linkedUser.id).slice(0, 7);
+  const unreadCount = db.notifications.filter((n) => n.userId === linkedUser.id && !n.read).length;
+
+  return {
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      embeds: [
+        {
+          title: isAr
+            ? `🔔 إشعاراتك الخاصة (${unreadCount} غير مقروء)`
+            : `🔔 Private Inbox — ${community.name} (${unreadCount} unread)`,
+          description:
+            list.length > 0
+              ? list
+                  .map((n, i) => `${i + 1}. ${n.read ? '▫️' : '🔵'} **${n.title}**\n   ${shortLabel(n.message, 100)}`)
+                  .join('\n\n')
+              : isAr
+              ? 'لا توجد إشعارات جديدة في حسابك.'
+              : 'You have no notifications yet.',
+          color: 0x3b82f6
+        }
+      ],
+      components:
+        list.length > 0
+          ? [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 2,
+                    style: 3,
+                    label: isAr ? '✅ تعليم الكل كمقروء' : '✅ Mark All Read',
+                    custom_id: 'notif_read_all'
+                  },
+                  {
+                    type: 2,
+                    style: 2,
+                    label: isAr ? '🔄 مزامنة الأدوار' : '🔄 Sync Roles',
+                    custom_id: 'btn_sync_roles'
+                  }
+                ]
+              }
+            ]
+          : [],
+      flags: 64
+    }
+  };
+}
+
+function buildPollsPayload(community: Community, linkedUser: User | null, appUrl: string, isAr = false) {
   const db = getDatabase();
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
-  const activePolls = db.polls.filter((p) => p.communityId === community.id && p.status === 'open').slice(0, 2);
+  const activePolls = db.polls.filter((p) => p.communityId === community.id).slice(0, 2);
+  const access = linkedUser ? resolveCommunityAccessForBot(db, linkedUser, community) : null;
+  const isStaff = Boolean(access?.ok && access.isStaff);
 
   if (activePolls.length === 0) {
     return {
@@ -464,8 +545,10 @@ function buildPollsPayload(community: Community, linkedUser: User | null, appUrl
       data: {
         embeds: [
           {
-            title: `🗳️ ${community.name} — Polls & Decisions`,
-            description: 'There are no open polls right now. Check upcoming events or open the Web Hub.',
+            title: isAr ? `🗳️ ${community.name} — التصويتات والقرارات` : `🗳️ ${community.name} — Polls & Decisions`,
+            description: isAr
+              ? 'لا توجد استطلاعات قرار حالياً. يمكنك إنشاء تصويت عبر `/poll`.'
+              : 'There are no polls right now. Create one with `/poll` or open the Web Hub.',
             color: 0x8b5cf6
           }
         ],
@@ -473,8 +556,9 @@ function buildPollsPayload(community: Community, linkedUser: User | null, appUrl
           {
             type: 1,
             components: [
-              { type: 2, style: 2, label: '📅 Back to Events', custom_id: 'menu_events' },
-              buildSafeUrlButton('🌐 Open Web Polls', hubLink)
+              { type: 2, style: 1, label: isAr ? '➕ تصويت جديد' : '➕ Create Poll', custom_id: 'menu_open_poll_modal' },
+              { type: 2, style: 2, label: isAr ? '📅 الفعاليات' : '📅 Events', custom_id: 'menu_events' },
+              buildSafeUrlButton(isAr ? '🌐 التصويتات على الويب' : '🌐 Open Web Polls', hubLink)
             ]
           }
         ],
@@ -484,46 +568,77 @@ function buildPollsPayload(community: Community, linkedUser: User | null, appUrl
   }
 
   const fields = activePolls.map((p) => {
-    const summary = p.alternatives
+    const summary = (p.alternatives || [])
       .map((a) => {
-        const voted = linkedUser ? a.votes.includes(linkedUser.id) : false;
-        return `${voted ? '✅' : '▫️'} **${a.text}** (${a.votes.length} votes)`;
+        const votes = a.votes || [];
+        const voted = linkedUser ? votes.includes(linkedUser.id) : false;
+        const win = p.winningAlternativeId === a.id ? ' 🏆' : '';
+        return `${voted ? '✅' : '▫️'} **${a.text}** (${votes.length} ${isAr ? 'صوت' : 'votes'})${win}`;
       })
       .join('\n');
-    return { name: `📊 ${p.question}`, value: summary, inline: false };
+    return { name: `📊 ${isAr && p.questionAr ? p.questionAr : p.question} [${p.status}]`, value: summary || '-', inline: false };
   });
 
-  const voteRows = activePolls.map((p) => ({
-    type: 1,
-    components: p.alternatives.slice(0, 4).map((a) => {
-      const voted = linkedUser ? a.votes.includes(linkedUser.id) : false;
-      return {
-        type: 2,
-        style: voted ? 3 : 1,
-        label: shortLabel(`${voted ? '✓ ' : ''}${a.text} (${a.votes.length})`, 40),
-        custom_id: `vote_poll:${p.id}:${a.id}`
-      };
-    })
-  }));
+  const voteRows: any[] = [];
+  activePolls.forEach((p) => {
+    if (p.status === 'open') {
+      voteRows.push({
+        type: 1,
+        components: (p.alternatives || []).slice(0, 4).map((a) => {
+          const votes = a.votes || [];
+          const voted = linkedUser ? votes.includes(linkedUser.id) : false;
+          return {
+            type: 2,
+            style: voted ? 3 : 1,
+            label: shortLabel(`${voted ? '✓ ' : ''}${a.text} (${votes.length})`, 40),
+            custom_id: `vote_poll:${p.id}:${a.id}`
+          };
+        })
+      });
+    }
+    if (isStaff || (linkedUser && p.creatorId === linkedUser.id)) {
+      const staffBtns: any[] = [];
+      if (p.status === 'open') {
+        staffBtns.push({
+          type: 2,
+          style: 4,
+          label: isAr ? `🔒 إغلاق: ${shortLabel(p.question, 16)}` : `🔒 Close: ${shortLabel(p.question, 16)}`,
+          custom_id: `poll_close:${p.id}`
+        });
+      }
+      if (!p.executionPlanId && isStaff) {
+        staffBtns.push({
+          type: 2,
+          style: 3,
+          label: isAr ? '📋 تحويل لخطة' : '📋 Poll2Plan',
+          custom_id: `poll_plan:${p.id}`
+        });
+      }
+      if (staffBtns.length > 0 && voteRows.length < 4) {
+        voteRows.push({ type: 1, components: staffBtns });
+      }
+    }
+  });
 
   return {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
       embeds: [
         {
-          title: `🗳️ ${community.name} — Active Polls & Decisions`,
-          description: 'Tap an option button below to cast or switch your vote:',
+          title: isAr ? `🗳️ ${community.name} — تصويتات Poll2Plan` : `🗳️ ${community.name} — Poll2Plan Decisions`,
+          description: isAr ? 'اضغط على أي خيار لتسجيل صوتك أو تغييره:' : 'Tap an option button below to cast or switch your vote:',
           color: 0x8b5cf6,
           fields
         }
       ],
       components: [
-        ...voteRows,
+        ...voteRows.slice(0, 4),
         {
           type: 1,
           components: [
-            { type: 2, style: 2, label: '📅 Events', custom_id: 'menu_events' },
-            buildSafeUrlButton('🌐 Open Web Polls', hubLink)
+            { type: 2, style: 1, label: isAr ? '➕ تصويت جديد' : '➕ New Poll', custom_id: 'menu_open_poll_modal' },
+            { type: 2, style: 2, label: isAr ? '📅 الفعاليات' : '📅 Events', custom_id: 'menu_events' },
+            buildSafeUrlButton(isAr ? '🌐 فتح الويب' : '🌐 Open Web Polls', hubLink)
           ]
         }
       ]
@@ -531,16 +646,18 @@ function buildPollsPayload(community: Community, linkedUser: User | null, appUrl
   };
 }
 
-function buildTasksPayload(community: Community, appUrl: string) {
+function buildTasksPayload(community: Community, appUrl: string, isAr = false) {
   const db = getDatabase();
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
   const tasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').slice(0, 6);
 
   const fields = tasks.map((t) => {
-    const assignee = t.assigneeId ? db.users.find((u) => u.id === t.assigneeId)?.name || 'Assigned' : 'Unclaimed';
+    const assignee = t.assigneeId
+      ? db.users.find((u) => u.id === t.assigneeId)?.name || (isAr ? 'مسندة' : 'Assigned')
+      : isAr ? 'متاحة' : 'Unclaimed';
     return {
       name: `📌 ${t.title}`,
-      value: `Status: \`${t.status}\` • Owner: ${assignee}`,
+      value: isAr ? `الحالة: \`${t.status}\` • المسؤول: ${assignee}` : `Status: \`${t.status}\` • Owner: ${assignee}`,
       inline: false
     };
   });
@@ -553,11 +670,11 @@ function buildTasksPayload(community: Community, appUrl: string) {
         {
           type: 3,
           custom_id: 'select_task_detail',
-          placeholder: 'Inspect a task (Volunteer, Submit Evidence, View Status)...',
+          placeholder: isAr ? 'اختر مهمة (تطوع، إثبات، عرض الحالة)...' : 'Inspect a task (Volunteer, Submit Evidence, View Status)...',
           options: tasks.map((t) => ({
             label: shortLabel(t.title, 80),
             value: t.id,
-            description: `Status: ${t.status}`
+            description: isAr ? `الحالة: ${t.status}` : `Status: ${t.status}`
           }))
         }
       ]
@@ -566,8 +683,8 @@ function buildTasksPayload(community: Community, appUrl: string) {
   components.push({
     type: 1,
     components: [
-      { type: 2, style: 3, label: '📤 Log Standalone Contribution', custom_id: 'menu_open_contrib_modal' },
-      buildSafeUrlButton('🌐 Web Tasks', hubLink)
+      { type: 2, style: 3, label: isAr ? '📤 تسجيل مساهمة مستقلة' : '📤 Log Standalone Contribution', custom_id: 'menu_open_contrib_modal' },
+      buildSafeUrlButton(isAr ? '🌐 المهام على الويب' : '🌐 Web Tasks', hubLink)
     ]
   });
 
@@ -576,10 +693,14 @@ function buildTasksPayload(community: Community, appUrl: string) {
     data: {
       embeds: [
         {
-          title: `📋 ${community.name} — QuestLoop Tasks`,
+          title: isAr ? `📋 ${community.name} — مهام QuestLoop` : `📋 ${community.name} — QuestLoop Tasks`,
           description:
             tasks.length > 0
-              ? 'Choose a task from the dropdown to view full details, volunteer, submit evidence, or inspect status:'
+              ? isAr
+                ? 'اختر مهمة من القائمة لعرض التفاصيل، التطوع، إرسال الإثبات، أو فحص الحالة:'
+                : 'Choose a task from the dropdown to view full details, volunteer, submit evidence, or inspect status:'
+              : isAr
+              ? 'لا توجد مهام نشطة في هذا المجتمع حالياً.'
               : 'No active tasks in this community right now.',
           color: 0x10b981,
           fields
@@ -590,17 +711,19 @@ function buildTasksPayload(community: Community, appUrl: string) {
   };
 }
 
-function buildTaskDetailPayload(community: Community, taskId: string, appUrl: string) {
+function buildTaskDetailPayload(community: Community, taskId: string, appUrl: string, isAr = false) {
   const db = getDatabase();
   const task = db.tasks.find((t) => t.id === taskId && t.communityId === community.id);
   if (!task) {
     return {
       type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-      data: { content: '❌ Task not found in this community.', flags: 64 }
+      data: { content: isAr ? '❌ المهمة غير موجودة في هذا المجتمع.' : '❌ Task not found in this community.', flags: 64 }
     };
   }
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
-  const assignee = task.assigneeId ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId : 'Unassigned';
+  const assignee = task.assigneeId
+    ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId
+    : isAr ? 'غير مسندة' : 'Unassigned';
   const contribCount = db.contributions.filter((c) => c.relatedTaskId === task.id).length;
 
   return {
@@ -609,13 +732,13 @@ function buildTaskDetailPayload(community: Community, taskId: string, appUrl: st
       embeds: [
         {
           title: `📌 ${task.title}`,
-          description: task.description || 'No additional description.',
+          description: task.description || (isAr ? 'لا يوجد وصف إضافي.' : 'No additional description.'),
           color: 0x10b981,
           fields: [
-            { name: 'Status', value: `\`${task.status}\``, inline: true },
-            { name: 'Assignee', value: assignee, inline: true },
-            { name: 'Submissions', value: String(contribCount), inline: true },
-            { name: 'Expected Output', value: task.expectedOutput || 'Verifiable deliverable link', inline: false }
+            { name: isAr ? 'الحالة' : 'Status', value: `\`${task.status}\``, inline: true },
+            { name: isAr ? 'المسؤول' : 'Assignee', value: assignee, inline: true },
+            { name: isAr ? 'الإثباتات' : 'Submissions', value: String(contribCount), inline: true },
+            { name: isAr ? 'المخرج المتوقع' : 'Expected Output', value: task.expectedOutput || (isAr ? 'رابط إثبات موثق' : 'Verifiable deliverable link'), inline: false }
           ]
         }
       ],
@@ -623,10 +746,10 @@ function buildTaskDetailPayload(community: Community, taskId: string, appUrl: st
         {
           type: 1,
           components: [
-            { type: 2, style: 1, label: '🙋 Volunteer / Claim', custom_id: `task_volunteer:${task.id}` },
-            { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${task.id}` },
-            { type: 2, style: 2, label: '📊 View Status', custom_id: `task_status:${task.id}` },
-            buildSafeUrlButton('🌐 Web Hub', hubLink)
+            { type: 2, style: 1, label: isAr ? '🙋 تطوع / استلام' : '🙋 Volunteer / Claim', custom_id: `task_volunteer:${task.id}` },
+            { type: 2, style: 3, label: isAr ? '📤 إرسال إثبات' : '📤 Submit Evidence', custom_id: `open_evidence_modal:${task.id}` },
+            { type: 2, style: 2, label: isAr ? '📊 عرض الحالة' : '📊 View Status', custom_id: `task_status:${task.id}` },
+            buildSafeUrlButton(isAr ? '🌐 مركز الويب' : '🌐 Web Hub', hubLink)
           ]
         }
       ]
@@ -634,7 +757,7 @@ function buildTaskDetailPayload(community: Community, taskId: string, appUrl: st
   };
 }
 
-function buildEventsPayload(community: Community, linkedUser: User | null, appUrl: string) {
+function buildEventsPayload(community: Community, linkedUser: User | null, appUrl: string, isAr = false) {
   const db = getDatabase();
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
   const events = db.events.filter((e) => e.communityId === community.id).slice(0, 4);
@@ -643,7 +766,9 @@ function buildEventsPayload(community: Community, linkedUser: User | null, appUr
     const attending = linkedUser ? e.rsvps.some((r) => r.userId === linkedUser.id) : false;
     return {
       name: `📅 ${e.title}`,
-      value: `${e.date.slice(0, 16).replace('T', ' ')} • ${e.location}\nRSVPs: **${e.rsvps.length}** ${attending ? '• ✅ Going' : ''}`,
+      value: isAr
+        ? `${e.date.slice(0, 16).replace('T', ' ')} • ${e.location}\nالمسجلون: **${e.rsvps.length}** ${attending ? '• ✅ مسجل' : ''}`
+        : `${e.date.slice(0, 16).replace('T', ' ')} • ${e.location}\nRSVPs: **${e.rsvps.length}** ${attending ? '• ✅ Going' : ''}`,
       inline: false
     };
   });
@@ -653,7 +778,7 @@ function buildEventsPayload(community: Community, linkedUser: User | null, appUr
     return {
       type: 2,
       style: attending ? 4 : 3,
-      label: shortLabel(`${attending ? 'Cancel RSVP' : 'RSVP'}: ${e.title}`, 38),
+      label: shortLabel(`${attending ? (isAr ? 'إلغاء التسجيل' : 'Cancel RSVP') : (isAr ? 'تسجيل حضور' : 'RSVP')}: ${e.title}`, 38),
       custom_id: `rsvp_event:${e.id}`
     };
   });
@@ -665,10 +790,16 @@ function buildEventsPayload(community: Community, linkedUser: User | null, appUr
     data: {
       embeds: [
         {
-          title: `📅 ${community.name} — Community Events & Polls`,
+          title: isAr ? `📅 ${community.name} — الفعاليات والتصويتات` : `📅 ${community.name} — Community Events & Polls`,
           description:
-            (events.length > 0 ? 'Click below to RSVP or withdraw:' : 'No scheduled events right now.') +
-            (openPollsCount > 0 ? `\n\n🗳️ **${openPollsCount} open poll(s)** ready for your vote.` : ''),
+            (events.length > 0
+              ? isAr ? 'اضغط أدناه لتأكيد الحضور أو إلغائه:' : 'Click below to RSVP or withdraw:'
+              : isAr ? 'لا توجد فعاليات مجدولة حالياً.' : 'No scheduled events right now.') +
+            (openPollsCount > 0
+              ? isAr
+                ? `\n\n🗳️ يوجد **${openPollsCount} تصويت(ات) مفتوحة** بانتظار صوتك.`
+                : `\n\n🗳️ **${openPollsCount} open poll(s)** ready for your vote.`
+              : ''),
           color: 0x8b5cf6,
           fields
         }
@@ -678,8 +809,8 @@ function buildEventsPayload(community: Community, linkedUser: User | null, appUr
         {
           type: 1,
           components: [
-            { type: 2, style: 1, label: `🗳️ Polls & Decisions (${openPollsCount})`, custom_id: 'menu_polls' },
-            buildSafeUrlButton('🌐 Open Web Events', hubLink)
+            { type: 2, style: 1, label: isAr ? `🗳️ التصويتات (${openPollsCount})` : `🗳️ Polls & Decisions (${openPollsCount})`, custom_id: 'menu_polls' },
+            buildSafeUrlButton(isAr ? '🌐 الفعاليات على الويب' : '🌐 Open Web Events', hubLink)
           ]
         }
       ]
@@ -687,7 +818,7 @@ function buildEventsPayload(community: Community, linkedUser: User | null, appUr
   };
 }
 
-function buildCommunityInfoPayload(community: Community, appUrl: string) {
+function buildCommunityInfoPayload(community: Community, appUrl: string, isAr = false) {
   const db = getDatabase();
   const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
   const membersCount = db.memberships.filter((m) => m.communityId === community.id).length;
@@ -702,17 +833,17 @@ function buildCommunityInfoPayload(community: Community, appUrl: string) {
       embeds: [
         {
           title: `ℹ️ ${community.name}`,
-          description: community.description || 'Community OS Workspace',
+          description: community.description || (isAr ? 'مساحة عمل Community OS' : 'Community OS Workspace'),
           color: 0x3b82f6,
           fields: [
-            { name: 'Category', value: community.category, inline: true },
-            { name: 'Members', value: String(membersCount), inline: true },
-            { name: 'Verified Outcomes', value: String(verifiedOutcomes), inline: true },
-            ...(rules ? [{ name: 'Community Rules', value: rules, inline: false }] : [])
+            { name: isAr ? 'التصنيف' : 'Category', value: community.category, inline: true },
+            { name: isAr ? 'الأعضاء' : 'Members', value: String(membersCount), inline: true },
+            { name: isAr ? 'المخرجات الموثقة' : 'Verified Outcomes', value: String(verifiedOutcomes), inline: true },
+            ...(rules ? [{ name: isAr ? 'قوانين المجتمع' : 'Community Rules', value: rules, inline: false }] : [])
           ]
         }
       ],
-      components: [{ type: 1, components: [buildSafeUrlButton('🌐 Open Web Hub', hubLink)] }]
+      components: [{ type: 1, components: [buildSafeUrlButton(isAr ? '🌐 فتح مركز الويب' : '🌐 Open Web Hub', hubLink)] }]
     }
   };
 }
@@ -837,6 +968,8 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
+    const guildLocale = String(interaction.locale || interaction.guild_locale || '');
+    const isAr = /^ar\b/i.test(guildLocale);
     const linkedUser = resolveLinkedBotUser(db, 'discord', discordUserId);
     const community: Community | null = matchedByGuild
       ? matchedByGuild
@@ -858,7 +991,9 @@ export async function POST(req: NextRequest, _context?: any) {
         {
           type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
           data: {
-            content: '⏸️ This Discord server connection is currently paused by the workspace active connection settings.',
+            content: isAr
+              ? '⏸️ تم إيقاف ربط خادم Discord هذا مؤقتاً وفق حدود الخطة الحالية للمساحة.'
+              : '⏸️ This Discord server connection is currently paused by the workspace active connection settings.',
             flags: 64
           }
         },
@@ -891,19 +1026,40 @@ export async function POST(req: NextRequest, _context?: any) {
             data: {
               embeds: [
                 {
-                  title: `🤖 Community OS Bot Commands${community ? ` (${community.name})` : ''}`,
-                  description:
-                    '• `/hub` — Community dashboard summary & buttons\n' +
-                    '• `/requests` — Browse open requests & offer help\n' +
-                    '• `/help-request` — Create a help request (modal or inline)\n' +
-                    '• `/tasks` — Inspect open tasks, volunteer & submit evidence\n' +
-                    '• `/mytasks` — Private ephemeral list of your tasks\n' +
-                    '• `/passport` — Private ephemeral Member Passport card\n' +
-                    '• `/contribution` — Submit deliverable evidence\n' +
-                    '• `/events` — View upcoming events & RSVP\n' +
-                    '• `/info` — Community overview & rules\n' +
-                    '• `/connect` — Link your Discord profile to Community OS\n' +
-                    '• `/status` — Bot & sync diagnostics',
+                  title: isAr
+                    ? `🤖 أوامر بوت Community OS${community ? ` (${community.name})` : ''}`
+                    : `🤖 Community OS Bot Commands${community ? ` (${community.name})` : ''}`,
+                  description: isAr
+                    ? '• `/hub` — لوحة المجتمع التفاعلية والأزرار\n' +
+                      '• `/requests` — تصفح الطلبات وتقديم عروض المساعدة\n' +
+                      '• `/help-request` — إنشاء طلب مساعدة (نافذة أو أمر مباشر)\n' +
+                      '• `/tasks` — تصفح المهام والتطوع وتوثيق الإثبات\n' +
+                      '• `/mytasks` — عرض خاص لمهامك\n' +
+                      '• `/mycontributions` — عرض خاص لمساهماتك وعروضك\n' +
+                      '• `/passport` — بطاقة جواز العضو والمهارات\n' +
+                      '• `/contribution` — إرسال إثبات مساهمة\n' +
+                      '• `/polls` & `/poll` — التصويتات وإنشاء قرار جديد\n' +
+                      '• `/events` — الفعاليات والتسجيل (RSVP)\n' +
+                      '• `/notifications` — صندوق الإشعارات الخاص\n' +
+                      '• `/sync-roles` — مزامنة أدوار Discord من المجتمع والمهارات الموثقة\n' +
+                      '• `/info` — ملخص المجتمع وقوانينه\n' +
+                      '• `/connect` — ربط حساب Discord بملف Community OS\n' +
+                      '• `/status` — فحص حالة البوت والمزامنة'
+                    : '• `/hub` — Community dashboard summary & buttons\n' +
+                      '• `/requests` — Browse open requests & offer help\n' +
+                      '• `/help-request` — Create a help request (modal or inline)\n' +
+                      '• `/tasks` — Inspect open tasks, volunteer & submit evidence\n' +
+                      '• `/mytasks` — Private ephemeral list of your tasks\n' +
+                      '• `/mycontributions` — Private ephemeral requests, offers & contributions\n' +
+                      '• `/passport` — Private ephemeral Member Passport card\n' +
+                      '• `/contribution` — Submit deliverable evidence\n' +
+                      '• `/polls` & `/poll` — Vote & create Poll2Plan decisions\n' +
+                      '• `/events` — View upcoming events & RSVP\n' +
+                      '• `/notifications` — Private unread inbox notifications\n' +
+                      '• `/sync-roles` — Sync Discord server roles & verified skill roles\n' +
+                      '• `/info` — Community overview & rules\n' +
+                      '• `/connect` — Link your Discord profile to Community OS\n' +
+                      '• `/status` — Bot & sync diagnostics',
                   color: 0x3b82f6
                 }
               ],
@@ -922,7 +1078,7 @@ export async function POST(req: NextRequest, _context?: any) {
             return finalizeAndRespond(
               {
                 type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-                data: { content: `❌ **Verification Failed:** ${verifyRes.message}`, flags: 64 }
+                data: { content: isAr ? `❌ **فشل التحقق:** ${verifyRes.message}` : `❌ **Verification Failed:** ${verifyRes.message}`, flags: 64 }
               },
               {
                 communityId: community?.id,
@@ -934,11 +1090,16 @@ export async function POST(req: NextRequest, _context?: any) {
               }
             );
           }
+          if (community && community.discordConfig?.autoRoleSync !== false) {
+            await syncDiscordMemberRoles({ community, user: verifyRes.user, explicitEnv: env }).catch(() => {});
+          }
           return finalizeAndRespond(
             {
               type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
               data: {
-                content: `✅ **Discord Account Linked!** Profile **${verifyRes.user.name}** is now synced with Discord ID \`${discordUserId}\`.`,
+                content: isAr
+                  ? `✅ **تم ربط حساب Discord!** ملف **${verifyRes.user.name}** متزامن الآن مع المعرف \`${discordUserId}\`.`
+                  : `✅ **Discord Account Linked!** Profile **${verifyRes.user.name}** is now synced with Discord ID \`${discordUserId}\`.`,
                 flags: 64
               }
             },
@@ -951,14 +1112,16 @@ export async function POST(req: NextRequest, _context?: any) {
             {
               type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
               data: {
-                content: `✅ Your Discord (<@${discordUserId}>) is already linked to **${linkedUser.name}**.`,
+                content: isAr
+                  ? `✅ حساب Discord (<@${discordUserId}>) مربوط بالفعل بـ **${linkedUser.name}**.`
+                  : `✅ Your Discord (<@${discordUserId}>) is already linked to **${linkedUser.name}**.`,
                 flags: 64
               }
             },
             { communityId: community?.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/connect' }
           );
         }
-        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, 'Connect'), {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, 'Connect', isAr), {
           communityId: community?.id,
           discordUserId,
           type: 'command',
@@ -973,11 +1136,11 @@ export async function POST(req: NextRequest, _context?: any) {
             data: {
               embeds: [
                 {
-                  title: '🟢 Community OS Discord Gateway Status',
+                  title: isAr ? '🟢 حالة بوابة Community OS في Discord' : '🟢 Community OS Discord Gateway Status',
                   fields: [
-                    { name: 'Active Community', value: community ? `${community.name} (\`${community.id}\`)` : 'Not linked', inline: true },
-                    { name: 'Profile', value: linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)', inline: true },
-                    { name: 'Hub URL', value: community ? `${appUrl}/l/${getCommunityHubSlug(community, db.links)}` : appUrl, inline: false }
+                    { name: isAr ? 'المجتمع النشط' : 'Active Community', value: community ? `${community.name} (\`${community.id}\`)` : isAr ? 'غير مربوط' : 'Not linked', inline: true },
+                    { name: isAr ? 'حسابك' : 'Profile', value: linkedUser ? `✅ ${linkedUser.name}` : isAr ? '⚠️ غير مربوط (`/connect`)' : '⚠️ Not linked (`/connect`)', inline: true },
+                    { name: isAr ? 'رابط المركز' : 'Hub URL', value: community ? `${appUrl}/l/${getCommunityHubSlug(community, db.links)}` : appUrl, inline: false }
                   ],
                   color: 0x10b981
                 }
@@ -990,8 +1153,8 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       // Require community & linked profile checks cleanly
-      if (!linkedUser && !['hub', 'requests', 'tasks', 'events', 'info'].includes(cmdName)) {
-        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, `/${cmdName}`), {
+      if (!linkedUser && !['hub', 'requests', 'tasks', 'events', 'polls', 'info'].includes(cmdName)) {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, `/${cmdName}`, isAr), {
           communityId: community?.id,
           discordUserId,
           type: 'command',
@@ -1007,7 +1170,11 @@ export async function POST(req: NextRequest, _context?: any) {
             type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
             data: {
               content: linkedUser
-                ? `⚠️ You are not a member of any Community OS community yet. Open ${appUrl} to join or create one.`
+                ? isAr
+                  ? `⚠️ لست عضواً في أي مجتمع بعد. افتح ${appUrl} للانضمام أو إنشاء مجتمع.`
+                  : `⚠️ You are not a member of any Community OS community yet. Open ${appUrl} to join or create one.`
+                : isAr
+                ? `🔒 اربط حسابك أولاً عبر \`/connect\`.`
                 : `🔒 Link your Community OS profile first via \`/connect\`.`,
               flags: 64
             }
@@ -1016,7 +1183,7 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      if (['hub', 'help-request', 'contribution'].includes(cmdName)) {
+      if (['hub', 'help-request', 'contribution', 'poll'].includes(cmdName)) {
         const mamCmd = await trackMonthlyActiveMemberForCommunity({
           communityId: community.id,
           userId: linkedUser?.id,
@@ -1060,7 +1227,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (cmdName === 'hub') {
-        return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1071,9 +1238,9 @@ export async function POST(req: NextRequest, _context?: any) {
 
       if (cmdName === 'requests') {
         if (!isBotServiceEnabled(community, 'discord', 'helpRequests')) {
-          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Help Requests are disabled in Discord bot settings.', flags: 64 } });
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '⚠️ طلبات المساعدة معطلة في إعدادات البوت.' : '⚠️ Help Requests are disabled in Discord bot settings.', flags: 64 } });
         }
-        return finalizeAndRespond(buildRequestsPayload(community, appUrl), {
+        return finalizeAndRespond(buildRequestsPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1084,9 +1251,9 @@ export async function POST(req: NextRequest, _context?: any) {
 
       if (cmdName === 'tasks') {
         if (!isBotServiceEnabled(community, 'discord', 'tasks')) {
-          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Tasks are disabled in Discord bot settings.', flags: 64 } });
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '⚠️ المهام معطلة في إعدادات البوت.' : '⚠️ Tasks are disabled in Discord bot settings.', flags: 64 } });
         }
-        return finalizeAndRespond(buildTasksPayload(community, appUrl), {
+        return finalizeAndRespond(buildTasksPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1097,9 +1264,9 @@ export async function POST(req: NextRequest, _context?: any) {
 
       if (cmdName === 'events') {
         if (!isBotServiceEnabled(community, 'discord', 'events')) {
-          return finalizeAndRespond({ type: 4, data: { content: '⚠️ Events are disabled in Discord bot settings.', flags: 64 } });
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '⚠️ الفعاليات معطلة في إعدادات البوت.' : '⚠️ Events are disabled in Discord bot settings.', flags: 64 } });
         }
-        return finalizeAndRespond(buildEventsPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildEventsPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1108,8 +1275,87 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
+      if (cmdName === 'polls') {
+        return finalizeAndRespond(buildPollsPayload(community, linkedUser, appUrl, isAr), {
+          communityId: community.id,
+          userId: linkedUser?.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/polls'
+        });
+      }
+
+      if (cmdName === 'poll' && linkedUser) {
+        const q = String(options.question || '').trim();
+        const optsRaw = String(options.options || '').trim();
+        if (!q || !optsRaw) {
+          return finalizeAndRespond(
+            {
+              type: 9,
+              data: {
+                custom_id: 'modal_poll_create',
+                title: isAr ? 'إنشاء تصويت Poll2Plan جديد' : 'Create New Poll2Plan Decision',
+                components: [
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'question',
+                        label: isAr ? 'سؤال التصويت' : 'Poll Question',
+                        style: 1,
+                        min_length: 4,
+                        max_length: 140,
+                        required: true,
+                        placeholder: isAr ? 'ما أولويتنا للأسبوع القادم؟' : 'What should our next community sprint focus on?'
+                      }
+                    ]
+                  },
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 4,
+                        custom_id: 'options',
+                        label: isAr ? 'الخيارات (خيار في كل سطر أو مفصولة بفاصلة)' : 'Options (one per line or comma-separated)',
+                        style: 2,
+                        min_length: 3,
+                        max_length: 400,
+                        required: true,
+                        placeholder: 'Option A, Option B, Option C'
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'command', actionName: '/poll:modal' }
+          );
+        }
+        const parsedOpts = optsRaw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 4);
+        if (parsedOpts.length < 2) {
+          return finalizeAndRespond({
+            type: 4,
+            data: { content: isAr ? '⚠️ أدخل خيارين على الأقل مفصولين بفاصلة.' : '⚠️ Please provide at least 2 comma-separated options.', flags: 64 }
+          });
+        }
+        const createdPoll = dbOperations.createPoll({
+          communityId: community.id,
+          creatorId: linkedUser.id,
+          question: q,
+          alternatives: parsedOpts.map((t) => ({ text: t }))
+        });
+        return finalizeAndRespond(buildPollsPayload(community, linkedUser, appUrl, isAr), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: 'command',
+          actionName: `/poll:${createdPoll.id}`
+        });
+      }
+
       if (cmdName === 'info') {
-        return finalizeAndRespond(buildCommunityInfoPayload(community, appUrl), {
+        return finalizeAndRespond(buildCommunityInfoPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1119,7 +1365,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (cmdName === 'mytasks' && linkedUser) {
-        return finalizeAndRespond(buildMyTasksPayload(community, linkedUser), {
+        return finalizeAndRespond(buildMyTasksPayload(community, linkedUser, isAr), {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
@@ -1128,8 +1374,56 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
+      if (cmdName === 'mycontributions' && linkedUser) {
+        return finalizeAndRespond(buildMyContributionsPayload(community, linkedUser, isAr), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/mycontributions'
+        });
+      }
+
+      if (cmdName === 'notifications' && linkedUser) {
+        return finalizeAndRespond(buildNotificationsPayload(community, linkedUser, isAr), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: 'command',
+          actionName: '/notifications'
+        });
+      }
+
+      if (cmdName === 'sync-roles' && linkedUser) {
+        const syncRes = await syncDiscordMemberRoles({ community, user: linkedUser, explicitEnv: env });
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              content: syncRes.skippedReason
+                ? `ℹ️ ${syncRes.skippedReason}`
+                : syncRes.ok
+                ? isAr
+                  ? `✅ تمت مزامنة أدوار Discord لحسابك **${linkedUser.name}** (أُضيف: ${syncRes.added.length} | أُزيل: ${syncRes.removed.length}).`
+                  : `✅ Discord roles synced for **${linkedUser.name}** (Added: ${syncRes.added.length} | Removed: ${syncRes.removed.length}).`
+                : `⚠️ ${syncRes.errors.join('; ') || 'Role sync failed.'}`,
+              flags: 64
+            }
+          },
+          {
+            communityId: community.id,
+            userId: linkedUser.id,
+            discordUserId,
+            type: 'command',
+            actionName: '/sync-roles',
+            status: syncRes.ok ? 'ok' : 'error',
+            errorMessage: syncRes.errors.join('; ') || undefined
+          }
+        );
+      }
+
       if (cmdName === 'passport' && linkedUser) {
-        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
@@ -1363,7 +1657,9 @@ export async function POST(req: NextRequest, _context?: any) {
         {
           type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
           data: {
-            content: `❌ Unknown command \`/${cmdName}\`. Run \`/help\` to see supported Community OS commands.`,
+            content: isAr
+              ? `❌ الأمر \`/${cmdName}\` غير معروف. أرسل \`/help\` لعرض الأوامر المدعومة.`
+              : `❌ Unknown command \`/${cmdName}\`. Run \`/help\` to see supported Community OS commands.`,
             flags: 64
           }
         },
@@ -1388,13 +1684,13 @@ export async function POST(req: NextRequest, _context?: any) {
 
       if (!community) {
         return finalizeAndRespond(
-          linkedUser ? { type: 4, data: { content: `Join a community at ${appUrl} first.`, flags: 64 } } : buildUnlinkedProfileResponse(appUrl),
+          linkedUser ? { type: 4, data: { content: isAr ? `انضم إلى مجتمع عبر ${appUrl} أولاً.` : `Join a community at ${appUrl} first.`, flags: 64 } } : buildUnlinkedProfileResponse(appUrl, undefined, isAr),
           { userId: linkedUser?.id, discordUserId, type: interactionLogType, actionName: customId, status: 'rejected' }
         );
       }
 
       if (customId === 'menu_hub' || customId === 'btn_hub') {
-        return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildHubPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1403,7 +1699,7 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
       if (customId === 'menu_requests' || customId === 'btn_requests') {
-        return finalizeAndRespond(buildRequestsPayload(community, appUrl), {
+        return finalizeAndRespond(buildRequestsPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1412,7 +1708,7 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
       if (customId === 'menu_tasks' || customId === 'btn_tasks') {
-        return finalizeAndRespond(buildTasksPayload(community, appUrl), {
+        return finalizeAndRespond(buildTasksPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1421,7 +1717,7 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
       if (customId === 'menu_events') {
-        return finalizeAndRespond(buildEventsPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildEventsPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1430,7 +1726,7 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
       if (customId === 'menu_polls') {
-        return finalizeAndRespond(buildPollsPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildPollsPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1439,7 +1735,7 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
       if (customId === 'menu_info') {
-        return finalizeAndRespond(buildCommunityInfoPayload(community, appUrl), {
+        return finalizeAndRespond(buildCommunityInfoPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1450,7 +1746,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
       // Select Menu: Task Detail
       if (customId === 'select_task_detail' && selectedValue) {
-        return finalizeAndRespond(buildTaskDetailPayload(community, selectedValue, appUrl), {
+        return finalizeAndRespond(buildTaskDetailPayload(community, selectedValue, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1460,7 +1756,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
       if (customId.startsWith('task_detail:')) {
         const tid = customId.slice('task_detail:'.length);
-        return finalizeAndRespond(buildTaskDetailPayload(community, tid, appUrl), {
+        return finalizeAndRespond(buildTaskDetailPayload(community, tid, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -1473,19 +1769,25 @@ export async function POST(req: NextRequest, _context?: any) {
         const tid = customId.slice('task_status:'.length);
         const task = db.tasks.find((t) => t.id === tid && t.communityId === community.id);
         if (!task) {
-          return finalizeAndRespond({ type: 4, data: { content: '❌ Task not found in this community.', flags: 64 } });
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ المهمة غير موجودة في هذا المجتمع.' : '❌ Task not found in this community.', flags: 64 } });
         }
         const contrib = db.contributions.find((c) => c.relatedTaskId === task.id);
-        const assignee = task.assigneeId ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId : 'Unassigned';
+        const assignee = task.assigneeId
+          ? db.users.find((u) => u.id === task.assigneeId)?.name || task.assigneeId
+          : isAr ? 'غير مسندة' : 'Unassigned';
         return finalizeAndRespond(
           {
             type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
             data: {
-              content:
-                `📊 **Status — ${task.title}**\n` +
-                `• **Task Status**: \`${task.status}\`\n` +
-                `• **Assignee**: ${assignee}\n` +
-                `• **Deliverable**: ${contrib ? `\`${contrib.reviewStatus}\` (${contrib.evidence[0]?.url || ''})` : 'None submitted yet'}`,
+              content: isAr
+                ? `📊 **الحالة — ${task.title}**\n` +
+                  `• **حالة المهمة**: \`${task.status}\`\n` +
+                  `• **المسؤول**: ${assignee}\n` +
+                  `• **الإثبات**: ${contrib ? `\`${contrib.reviewStatus}\` (${contrib.evidence[0]?.url || ''})` : 'لم يُرسل إثبات بعد'}`
+                : `📊 **Status — ${task.title}**\n` +
+                  `• **Task Status**: \`${task.status}\`\n` +
+                  `• **Assignee**: ${assignee}\n` +
+                  `• **Deliverable**: ${contrib ? `\`${contrib.reviewStatus}\` (${contrib.evidence[0]?.url || ''})` : 'None submitted yet'}`,
               flags: 64
             }
           },
@@ -1495,7 +1797,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
       // Authenticated Component Actions Below
       if (!linkedUser) {
-        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl), {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, undefined, isAr), {
           communityId: community.id,
           discordUserId,
           type: interactionLogType,
@@ -1553,7 +1855,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
       // Member Private Views & Helper Flows
       if (customId === 'menu_offer_help') {
-        return finalizeAndRespond(buildOfferHelpPickerPayload(community, appUrl), {
+        return finalizeAndRespond(buildOfferHelpPickerPayload(community, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
@@ -1563,7 +1865,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (customId === 'menu_mytasks' || customId === 'btn_mytasks') {
-        return finalizeAndRespond(buildMyTasksPayload(community, linkedUser), {
+        return finalizeAndRespond(buildMyTasksPayload(community, linkedUser, isAr), {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
@@ -1573,7 +1875,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (customId === 'menu_passport' || customId === 'btn_passport') {
-        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl), {
+        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl, isAr), {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
@@ -1583,12 +1885,93 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       if (customId === 'menu_mycontributions') {
-        return finalizeAndRespond(buildMyContributionsPayload(community, linkedUser), {
+        return finalizeAndRespond(buildMyContributionsPayload(community, linkedUser, isAr), {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
           type: interactionLogType,
           actionName: 'menu_mycontributions'
+        });
+      }
+
+      if (customId === 'menu_notifications') {
+        return finalizeAndRespond(buildNotificationsPayload(community, linkedUser, isAr), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'menu_notifications'
+        });
+      }
+
+      if (customId === 'notif_read_all') {
+        dbOperations.markAllNotificationsRead(linkedUser.id);
+        return finalizeAndRespond(buildNotificationsPayload(community, linkedUser, isAr), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: interactionLogType,
+          actionName: 'notif_read_all'
+        });
+      }
+
+      if (customId === 'btn_sync_roles') {
+        const syncRes = await syncDiscordMemberRoles({ community, user: linkedUser, explicitEnv: env });
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              content: syncRes.skippedReason
+                ? `ℹ️ ${syncRes.skippedReason}`
+                : syncRes.ok
+                ? isAr
+                  ? `✅ تمت مزامنة أدوار Discord لحسابك (أُضيف: ${syncRes.added.length} | أُزيل: ${syncRes.removed.length}).`
+                  : `✅ Synced Discord roles (Added: ${syncRes.added.length} | Removed: ${syncRes.removed.length}).`
+                : `⚠️ ${syncRes.errors.join('; ')}`,
+              flags: 64
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: interactionLogType, actionName: 'btn_sync_roles' }
+        );
+      }
+
+      if (customId === 'menu_open_poll_modal') {
+        return finalizeAndRespond({
+          type: 9,
+          data: {
+            custom_id: 'modal_poll_create',
+            title: isAr ? 'إنشاء تصويت Poll2Plan جديد' : 'Create New Poll2Plan Decision',
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 4,
+                    custom_id: 'question',
+                    label: isAr ? 'سؤال التصويت' : 'Poll Question',
+                    style: 1,
+                    min_length: 4,
+                    max_length: 140,
+                    required: true
+                  }
+                ]
+              },
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 4,
+                    custom_id: 'options',
+                    label: isAr ? 'الخيارات (مفصولة بفاصلة أو سطر)' : 'Options (comma or newline separated)',
+                    style: 2,
+                    min_length: 3,
+                    max_length: 400,
+                    required: true
+                  }
+                ]
+              }
+            ]
+          }
         });
       }
 
@@ -1598,12 +1981,12 @@ export async function POST(req: NextRequest, _context?: any) {
           type: 9,
           data: {
             custom_id: 'modal_help_request',
-            title: 'New NeedSignal Help Request',
+            title: isAr ? 'طلب مساعدة NeedSignal جديد' : 'New NeedSignal Help Request',
             components: [
-              { type: 1, components: [{ type: 4, custom_id: 'title', label: 'Request Title', style: 1, min_length: 4, max_length: 120, required: true }] },
-              { type: 1, components: [{ type: 4, custom_id: 'description', label: 'Description', style: 2, min_length: 8, max_length: 1200, required: true }] },
-              { type: 1, components: [{ type: 4, custom_id: 'skills', label: 'Skills Needed (comma-separated)', style: 1, required: false }] },
-              { type: 1, components: [{ type: 4, custom_id: 'priority', label: 'Priority (low/medium/high/urgent)', style: 1, required: false, value: 'medium' }] }
+              { type: 1, components: [{ type: 4, custom_id: 'title', label: isAr ? 'عنوان الطلب' : 'Request Title', style: 1, min_length: 4, max_length: 120, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'description', label: isAr ? 'الوصف والتفاصيل' : 'Description', style: 2, min_length: 8, max_length: 1200, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'skills', label: isAr ? 'المهارات المطلوبة (مفصولة بفاصلة)' : 'Skills Needed (comma-separated)', style: 1, required: false }] },
+              { type: 1, components: [{ type: 4, custom_id: 'priority', label: isAr ? 'الأولوية (low/medium/high/urgent)' : 'Priority (low/medium/high/urgent)', style: 1, required: false, value: 'medium' }] }
             ]
           }
         });
@@ -1614,11 +1997,11 @@ export async function POST(req: NextRequest, _context?: any) {
           type: 9,
           data: {
             custom_id: 'modal_contribution_custom',
-            title: 'Log Community Contribution',
+            title: isAr ? 'تسجيل مساهمة مجتمعية' : 'Log Community Contribution',
             components: [
-              { type: 1, components: [{ type: 4, custom_id: 'title', label: 'Contribution Title', style: 1, min_length: 4, max_length: 120, required: true }] },
-              { type: 1, components: [{ type: 4, custom_id: 'evidence_url', label: 'Public HTTPS Evidence URL', style: 1, required: true }] },
-              { type: 1, components: [{ type: 4, custom_id: 'notes', label: 'Summary', style: 2, required: false }] }
+              { type: 1, components: [{ type: 4, custom_id: 'title', label: isAr ? 'عنوان المساهمة' : 'Contribution Title', style: 1, min_length: 4, max_length: 120, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'evidence_url', label: isAr ? 'رابط الإثبات العام (HTTPS)' : 'Public HTTPS Evidence URL', style: 1, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'notes', label: isAr ? 'ملخص الإنجاز' : 'Summary', style: 2, required: false }] }
             ]
           }
         });
@@ -1627,15 +2010,15 @@ export async function POST(req: NextRequest, _context?: any) {
       if (customId.startsWith('open_evidence_modal:')) {
         const taskId = customId.slice('open_evidence_modal:'.length);
         const task = db.tasks.find((t) => t.id === taskId && t.communityId === community.id);
-        if (!task) return finalizeAndRespond({ type: 4, data: { content: '❌ Task not found.', flags: 64 } });
+        if (!task) return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ المهمة غير موجودة.' : '❌ Task not found.', flags: 64 } });
         return finalizeAndRespond({
           type: 9,
           data: {
             custom_id: `modal_evidence:${task.id}`,
-            title: shortLabel(`Evidence: ${task.title}`, 42),
+            title: shortLabel(isAr ? `إثبات: ${task.title}` : `Evidence: ${task.title}`, 42),
             components: [
-              { type: 1, components: [{ type: 4, custom_id: 'evidence_url', label: 'Public HTTPS Deliverable URL', style: 1, required: true, placeholder: 'https://github.com/...' }] },
-              { type: 1, components: [{ type: 4, custom_id: 'notes', label: 'Deliverable Summary', style: 2, required: false }] }
+              { type: 1, components: [{ type: 4, custom_id: 'evidence_url', label: isAr ? 'رابط الإثبات (HTTPS)' : 'Public HTTPS Deliverable URL', style: 1, required: true, placeholder: 'https://github.com/...' }] },
+              { type: 1, components: [{ type: 4, custom_id: 'notes', label: isAr ? 'ملخص الإنجاز' : 'Deliverable Summary', style: 2, required: false }] }
             ]
           }
         });
@@ -1643,27 +2026,46 @@ export async function POST(req: NextRequest, _context?: any) {
 
       if (customId === 'select_request_help' && selectedValue) {
         const targetReq = db.requests.find((r) => r.id === selectedValue && r.communityId === community.id);
-        if (!targetReq) return finalizeAndRespond({ type: 4, data: { content: '❌ Request not found.', flags: 64 } });
+        if (!targetReq) return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ الطلب غير موجود.' : '❌ Request not found.', flags: 64 } });
         return finalizeAndRespond({
           type: 9,
           data: {
             custom_id: `modal_offer:${targetReq.id}`,
-            title: shortLabel(`Offer Help: ${targetReq.title}`, 42),
+            title: shortLabel(isAr ? `عرض مساعدة: ${targetReq.title}` : `Offer Help: ${targetReq.title}`, 42),
             components: [
-              { type: 1, components: [{ type: 4, custom_id: 'proposal', label: 'How can you help?', style: 2, min_length: 6, max_length: 1000, required: true }] },
-              { type: 1, components: [{ type: 4, custom_id: 'skills', label: 'Relevant Skills (comma-separated)', style: 1, required: false }] }
+              { type: 1, components: [{ type: 4, custom_id: 'proposal', label: isAr ? 'كيف يمكنك المساعدة؟' : 'How can you help?', style: 2, min_length: 6, max_length: 1000, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'skills', label: isAr ? 'المهارات ذات الصلة (مفصولة بفاصلة)' : 'Relevant Skills (comma-separated)', style: 1, required: false }] }
             ]
           }
         });
       }
 
-      if (customId.startsWith('offer_req:') || customId.startsWith('open_offer_modal:') || customId.startsWith('btn_offer_help:')) {
+      if (customId.startsWith('open_offer_modal:')) {
+        const reqId = customId.slice('open_offer_modal:'.length);
+        const targetReq = db.requests.find((r) => r.id === reqId && r.communityId === community.id);
+        if (!targetReq) {
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ الطلب غير موجود.' : '❌ Request not found.', flags: 64 } });
+        }
+        return finalizeAndRespond({
+          type: 9,
+          data: {
+            custom_id: `modal_offer:${targetReq.id}`,
+            title: shortLabel(isAr ? `عرض مساعدة: ${targetReq.title}` : `Offer Help: ${targetReq.title}`, 42),
+            components: [
+              { type: 1, components: [{ type: 4, custom_id: 'proposal', label: isAr ? 'كيف يمكنك المساعدة؟' : 'How can you help?', style: 2, min_length: 6, max_length: 1000, required: true }] },
+              { type: 1, components: [{ type: 4, custom_id: 'skills', label: isAr ? 'المهارات ذات الصلة (مفصولة بفاصلة)' : 'Relevant Skills (comma-separated)', style: 1, required: false }] }
+            ]
+          }
+        });
+      }
+
+      if (customId.startsWith('offer_req:') || customId.startsWith('btn_offer_help:')) {
         const reqId = customId.split(':')[1];
         const res = await submitBotOfferForRequest({
           community,
           actor: linkedUser,
           requestId: reqId,
-          proposal: `${linkedUser.name} offered to assist via Discord.`,
+          proposal: isAr ? `قدّم ${linkedUser.name} عرض مساعدة عبر Discord.` : `${linkedUser.name} offered to assist via Discord.`,
           explicitEnv: env
         });
         if (!res.ok) {
@@ -1681,13 +2083,15 @@ export async function POST(req: NextRequest, _context?: any) {
           {
             type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
             data: {
-              content: `✅ **Offer Submitted** by **${linkedUser.name}** on **${res.request.title}**.`,
+              content: isAr
+                ? `✅ **تم إرسال عرض المساعدة** من **${linkedUser.name}** على **${res.request.title}**.`
+                : `✅ **Offer Submitted** by **${linkedUser.name}** on **${res.request.title}**.`,
               components: [
                 {
                   type: 1,
                   components: [
-                    { type: 2, style: 3, label: '✅ Accept Offer (Owner)', custom_id: `offer_acc:${res.offer.id}` },
-                    { type: 2, style: 4, label: '❌ Decline', custom_id: `offer_dec:${res.offer.id}` }
+                    { type: 2, style: 3, label: isAr ? '✅ قبول العرض (المالك)' : '✅ Accept Offer (Owner)', custom_id: `offer_acc:${res.offer.id}` },
+                    { type: 2, style: 4, label: isAr ? '❌ رفض' : '❌ Decline', custom_id: `offer_dec:${res.offer.id}` }
                   ]
                 }
               ]
@@ -1723,13 +2127,15 @@ export async function POST(req: NextRequest, _context?: any) {
           {
             type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
             data: {
-              content: `🙋 **${linkedUser.name}** is now active on task **${res.task.title}** (\`${res.task.status}\`).`,
+              content: isAr
+                ? `🙋 **${linkedUser.name}** يعمل الآن على المهمة **${res.task.title}** (\`${res.task.status}\`).`
+                : `🙋 **${linkedUser.name}** is now active on task **${res.task.title}** (\`${res.task.status}\`).`,
               components: [
                 {
                   type: 1,
                   components: [
-                    { type: 2, style: 3, label: '📤 Submit Evidence', custom_id: `open_evidence_modal:${res.task.id}` },
-                    { type: 2, style: 2, label: '📊 View Status', custom_id: `task_status:${res.task.id}` }
+                    { type: 2, style: 3, label: isAr ? '📤 إرسال إثبات' : '📤 Submit Evidence', custom_id: `open_evidence_modal:${res.task.id}` },
+                    { type: 2, style: 2, label: isAr ? '📊 عرض الحالة' : '📊 View Status', custom_id: `task_status:${res.task.id}` }
                   ]
                 }
               ]
@@ -1748,21 +2154,28 @@ export async function POST(req: NextRequest, _context?: any) {
             actor: linkedUser,
             contributionId: contribId,
             decision: 'verified',
-            reason: `Verified by ${linkedUser.name} via Discord`,
+            reason: isAr ? `تمت المراجعة والمصادقة بواسطة ${linkedUser.name} عبر Discord` : `Verified by ${linkedUser.name} via Discord`,
             explicitEnv: env
           });
           if (!res.ok) return finalizeAndRespond({ type: 4, data: { content: `⛔ ${res.error}`, flags: 64 } });
           return finalizeAndRespond(
             {
               type: 4,
-              data: { content: `✅ Contribution **${res.contribution.title}** verified by **${linkedUser.name}**!` }
+              data: {
+                content: isAr
+                  ? `✅ تم توثيق المساهمة **${res.contribution.title}** بواسطة **${linkedUser.name}**!`
+                  : `✅ Contribution **${res.contribution.title}** verified by **${linkedUser.name}**!`
+              }
             },
             { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'review_verify' }
           );
         }
 
         if (!access.isReviewer) {
-          return finalizeAndRespond({ type: 4, data: { content: '⛔ Reviewer or owner permission required.', flags: 64 } });
+          return finalizeAndRespond({
+            type: 4,
+            data: { content: isAr ? '⛔ صلاحية المراجع أو المالك مطلوبة.' : '⛔ Reviewer or owner permission required.', flags: 64 }
+          });
         }
 
         const decision = actionType === 'reject' ? 'rejected' : 'revision_requested';
@@ -1770,7 +2183,9 @@ export async function POST(req: NextRequest, _context?: any) {
           type: 9,
           data: {
             custom_id: `modal_review:${decision}:${contribId}`,
-            title: decision === 'rejected' ? 'Reject Contribution' : 'Request Revision / Info',
+            title: decision === 'rejected'
+              ? isAr ? 'رفض المساهمة' : 'Reject Contribution'
+              : isAr ? 'طلب تعديل / توضيح' : 'Request Revision / Info',
             components: [
               {
                 type: 1,
@@ -1778,7 +2193,9 @@ export async function POST(req: NextRequest, _context?: any) {
                   {
                     type: 4,
                     custom_id: 'reason',
-                    label: decision === 'rejected' ? 'Rejection Reason' : 'What updates are needed?',
+                    label: decision === 'rejected'
+                      ? isAr ? 'سبب الرفض' : 'Rejection Reason'
+                      : isAr ? 'ما التعديلات المطلوبة؟' : 'What updates are needed?',
                     style: 2,
                     min_length: 4,
                     max_length: 600,
@@ -1800,7 +2217,11 @@ export async function POST(req: NextRequest, _context?: any) {
             type: 4,
             data: {
               content: res.attending
-                ? `✅ RSVP confirmed for **${res.event.title}** (${res.event.rsvps.length} going).`
+                ? isAr
+                  ? `✅ تم تأكيد تسجيلك في **${res.event.title}** (${res.event.rsvps.length} مشارك).`
+                  : `✅ RSVP confirmed for **${res.event.title}** (${res.event.rsvps.length} going).`
+                : isAr
+                ? `ℹ️ تم إلغاء تسجيلك في **${res.event.title}**.`
                 : `ℹ️ RSVP removed for **${res.event.title}**.`,
               flags: 64
             }
@@ -1813,15 +2234,15 @@ export async function POST(req: NextRequest, _context?: any) {
         const [, pollId, altId] = customId.split(':');
         const pollTarget = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
         if (!pollTarget) {
-          return finalizeAndRespond({ type: 4, data: { content: '❌ Poll not found in this community.', flags: 64 } });
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ التصويت غير موجود.' : '❌ Poll not found in this community.', flags: 64 } });
         }
         const updatedPoll = dbOperations.castVote(pollId, altId, linkedUser.id);
         if (!updatedPoll) {
-          return finalizeAndRespond({ type: 4, data: { content: '⚠️ This poll is closed.', flags: 64 } });
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '⚠️ هذا التصويت مغلق.' : '⚠️ This poll is closed.', flags: 64 } });
         }
         const chosenAlt = updatedPoll.alternatives.find((a) => a.id === altId);
         const tallyText = updatedPoll.alternatives
-          .map((a) => `• **${a.text}**: ${a.votes.length} vote(s)${a.id === altId ? ' ✅' : ''}`)
+          .map((a) => `• **${a.text}**: ${(a.votes || []).length} ${isAr ? 'صوت' : 'vote(s)'}${a.id === altId ? ' ✅' : ''}`)
           .join('\n');
         return finalizeAndRespond(
           {
@@ -1829,8 +2250,10 @@ export async function POST(req: NextRequest, _context?: any) {
             data: {
               embeds: [
                 {
-                  title: `🗳️ Vote Recorded — ${updatedPoll.question}`,
-                  description: `You voted for **${chosenAlt?.text || altId}**.\n\n${tallyText}`,
+                  title: isAr ? `🗳️ تم تسجيل صوتك — ${updatedPoll.question}` : `🗳️ Vote Recorded — ${updatedPoll.question}`,
+                  description: isAr
+                    ? `اخترت **${chosenAlt?.text || altId}**.\n\n${tallyText}`
+                    : `You voted for **${chosenAlt?.text || altId}**.\n\n${tallyText}`,
                   color: 0x8b5cf6
                 }
               ],
@@ -1841,6 +2264,87 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
+      if (customId.startsWith('poll_close:')) {
+        const pollId = customId.slice('poll_close:'.length);
+        const pollTarget = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
+        if (!pollTarget) {
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ التصويت غير موجود.' : '❌ Poll not found.', flags: 64 } });
+        }
+        if (!access.isStaff && pollTarget.creatorId !== linkedUser.id) {
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '⛔ صلاحية المشرف مطلوبة لإغلاق التصويت.' : '⛔ Staff or poll creator permission required.', flags: 64 } });
+        }
+        const closed = dbOperations.closePoll(pollId, linkedUser.id);
+        const winner = closed?.alternatives.find((a) => a.id === closed.winningAlternativeId);
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              embeds: [
+                {
+                  title: isAr ? `🔒 تم إغلاق التصويت — ${pollTarget.question}` : `🔒 Poll Closed — ${pollTarget.question}`,
+                  description: winner
+                    ? isAr
+                      ? `🏆 الخيار الفائز: **${winner.text}** (${(winner.votes || []).length} صوت)`
+                      : `🏆 Winning Choice: **${winner.text}** (${(winner.votes || []).length} votes)`
+                    : isAr
+                    ? 'تم إغلاق التصويت.'
+                    : 'Poll closed.',
+                  color: 0x64748b
+                }
+              ],
+              components: access.isStaff
+                ? [
+                    {
+                      type: 1,
+                      components: [
+                        {
+                          type: 2,
+                          style: 3,
+                          label: isAr ? '📋 تحويل إلى خطة تنفيذ' : '📋 Convert to Execution Plan',
+                          custom_id: `poll_plan:${pollId}`
+                        }
+                      ]
+                    }
+                  ]
+                : []
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'poll_close' }
+        );
+      }
+
+      if (customId.startsWith('poll_plan:')) {
+        const pollId = customId.slice('poll_plan:'.length);
+        const pollTarget = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
+        if (!pollTarget) {
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ التصويت غير موجود.' : '❌ Poll not found.', flags: 64 } });
+        }
+        if (!access.isStaff) {
+          return finalizeAndRespond({ type: 4, data: { content: isAr ? '⛔ صلاحية المشرف مطلوبة.' : '⛔ Staff permission required.', flags: 64 } });
+        }
+        const conv = dbOperations.convertPollToPlan(
+          pollId,
+          linkedUser.id,
+          `Plan: ${pollTarget.question}`,
+          'Converted from Discord Poll2Plan decision'
+        );
+        return finalizeAndRespond(
+          {
+            type: 4,
+            data: {
+              content: conv
+                ? isAr
+                  ? `📋 تم تحويل التصويت إلى خطة تنفيذ (**${conv.plan.title}**) وإضافة ${(conv.tasks || []).length} مهام!`
+                  : `📋 Converted poll to Execution Plan **${conv.plan.title}** with ${(conv.tasks || []).length} QuestLoop task(s)!`
+                : isAr
+                ? '⚠️ تعذر تحويل التصويت.'
+                : '⚠️ Unable to convert poll to plan.'
+            }
+          },
+          { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'callback', actionName: 'poll_plan' }
+        );
+      }
+
       return finalizeAndRespond({ type: 4, data: { content: `❌ Unrecognized action: \`${customId}\``, flags: 64 } });
     }
 
@@ -1848,7 +2352,7 @@ export async function POST(req: NextRequest, _context?: any) {
     if (interaction.type === InteractionType.MODAL_SUBMIT) {
       const modalId = String(interaction.data?.custom_id || '');
       if (!linkedUser || !community) {
-        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl), {
+        return finalizeAndRespond(buildUnlinkedProfileResponse(appUrl, undefined, isAr), {
           communityId: community?.id,
           userId: linkedUser?.id,
           discordUserId,
@@ -2080,7 +2584,40 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      return finalizeAndRespond({ type: 4, data: { content: '❌ Unsupported modal submission.', flags: 64 } });
+      if (modalId === 'modal_poll_create') {
+        const question = extractModalField(interaction, 'question');
+        const optsRaw = extractModalField(interaction, 'options');
+        const opts = optsRaw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 4);
+        if (question.length < 4 || opts.length < 2) {
+          return finalizeAndRespond(
+            {
+              type: 4,
+              data: {
+                content: isAr
+                  ? '⚠️ يرجى كتابة سؤال واضح وخيارين على الأقل.'
+                  : '⚠️ Please enter a clear question and at least 2 options.',
+                flags: 64
+              }
+            },
+            { communityId: community.id, userId: linkedUser.id, discordUserId, type: 'modal', actionName: 'modal_poll_create', status: 'rejected' }
+          );
+        }
+        dbOperations.createPoll({
+          communityId: community.id,
+          creatorId: linkedUser.id,
+          question,
+          alternatives: opts.map((t) => ({ text: t }))
+        });
+        return finalizeAndRespond(buildPollsPayload(community, linkedUser, appUrl, isAr), {
+          communityId: community.id,
+          userId: linkedUser.id,
+          discordUserId,
+          type: 'modal',
+          actionName: 'modal_poll_create'
+        });
+      }
+
+      return finalizeAndRespond({ type: 4, data: { content: isAr ? '❌ نوع النافذة غير مدعوم.' : '❌ Unsupported modal submission.', flags: 64 } });
     }
 
     return NextResponse.json({

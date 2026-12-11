@@ -86,6 +86,22 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const [tasksChannelNameInput, setTasksChannelNameInput] = useState(community.discordConfig?.tasksChannelName || '');
   const [announcementsChannelInput, setAnnouncementsChannelInput] = useState(community.discordConfig?.announcementsChannelId || '');
   const [announcementsChannelNameInput, setAnnouncementsChannelNameInput] = useState(community.discordConfig?.announcementsChannelName || '');
+  const [forumRequestsChannelInput, setForumRequestsChannelInput] = useState(community.discordConfig?.forumRequestsChannelId || '');
+  const [forumTasksChannelInput, setForumTasksChannelInput] = useState(community.discordConfig?.forumTasksChannelId || '');
+  const [autoThreadsForRequests, setAutoThreadsForRequests] = useState(Boolean(community.discordConfig?.autoThreadsForRequests));
+  const [autoThreadsForTasks, setAutoThreadsForTasks] = useState(Boolean(community.discordConfig?.autoThreadsForTasks));
+  const [autoRoleSync, setAutoRoleSync] = useState(community.discordConfig?.autoRoleSync ?? true);
+  const [discordRoles, setDiscordRoles] = useState<Array<{ id: string; name: string; color: number }>>([]);
+  const [isLoadingRoles, setIsLoadingRoles] = useState(false);
+  const [isSyncingAllRoles, setIsSyncingAllRoles] = useState(false);
+  const [roleMappings, setRoleMappings] = useState<Partial<Record<UserRole, string>>>(
+    community.discordConfig?.roleMappings || {}
+  );
+  const [skillRoleMappings, setSkillRoleMappings] = useState<Record<string, string>>(
+    community.discordConfig?.skillRoleMappings || {}
+  );
+  const [newSkillName, setNewSkillName] = useState('');
+  const [newSkillRoleId, setNewSkillRoleId] = useState('');
   const [discordStatusMsg, setDiscordStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [discordLiveCheck, setDiscordLiveCheck] = useState<IntegrationCheckResult | null>(null);
   const [discordServiceSettings, setDiscordServiceSettings] = useState<BotServiceSettings>({
@@ -99,6 +115,19 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const [isPollingTelegramUpdates, setIsPollingTelegramUpdates] = useState(false);
   const [isPublishingTelegramMenu, setIsPublishingTelegramMenu] = useState(false);
   const [pinTelegramMenu, setPinTelegramMenu] = useState(true);
+  const [tgChannelIdInput, setTgChannelIdInput] = useState(community.telegramConfig?.channelId || '');
+  const [tgReqTopicInput, setTgReqTopicInput] = useState(
+    community.telegramConfig?.requestsTopicId ? String(community.telegramConfig.requestsTopicId) : ''
+  );
+  const [tgTasksTopicInput, setTgTasksTopicInput] = useState(
+    community.telegramConfig?.tasksTopicId ? String(community.telegramConfig.tasksTopicId) : ''
+  );
+  const [tgAnnTopicInput, setTgAnnTopicInput] = useState(
+    community.telegramConfig?.announcementsTopicId ? String(community.telegramConfig.announcementsTopicId) : ''
+  );
+  const [tgPollsTopicInput, setTgPollsTopicInput] = useState(
+    community.telegramConfig?.pollsTopicId ? String(community.telegramConfig.pollsTopicId) : ''
+  );
   const [telegramWebhookUrl, setTelegramWebhookUrl] = useState<string | null>(null);
   const [telegramWebhookError, setTelegramWebhookError] = useState<string | null>(null);
   const [telegramPendingUpdates, setTelegramPendingUpdates] = useState<number | null>(null);
@@ -227,6 +256,18 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       setTasksChannelNameInput(community.discordConfig?.tasksChannelName || '');
       setAnnouncementsChannelInput(community.discordConfig?.announcementsChannelId || '');
       setAnnouncementsChannelNameInput(community.discordConfig?.announcementsChannelName || '');
+      setForumRequestsChannelInput(community.discordConfig?.forumRequestsChannelId || '');
+      setForumTasksChannelInput(community.discordConfig?.forumTasksChannelId || '');
+      setAutoThreadsForRequests(Boolean(community.discordConfig?.autoThreadsForRequests));
+      setAutoThreadsForTasks(Boolean(community.discordConfig?.autoThreadsForTasks));
+      setAutoRoleSync(community.discordConfig?.autoRoleSync ?? true);
+      setRoleMappings(community.discordConfig?.roleMappings || {});
+      setSkillRoleMappings(community.discordConfig?.skillRoleMappings || {});
+      setTgChannelIdInput(community.telegramConfig?.channelId || '');
+      setTgReqTopicInput(community.telegramConfig?.requestsTopicId ? String(community.telegramConfig.requestsTopicId) : '');
+      setTgTasksTopicInput(community.telegramConfig?.tasksTopicId ? String(community.telegramConfig.tasksTopicId) : '');
+      setTgAnnTopicInput(community.telegramConfig?.announcementsTopicId ? String(community.telegramConfig.announcementsTopicId) : '');
+      setTgPollsTopicInput(community.telegramConfig?.pollsTopicId ? String(community.telegramConfig.pollsTopicId) : '');
       setDiscordServiceSettings({ ...DEFAULT_SERVICE_SETTINGS, ...(community.discordConfig?.serviceSettings || {}) });
       setTelegramServiceSettings({ ...DEFAULT_SERVICE_SETTINGS, ...(community.telegramConfig?.serviceSettings || {}) });
       setDiscordReadiness(community.discordConfig?.readiness || null);
@@ -249,8 +290,20 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
     community.discordConfig?.tasksChannelName,
     community.discordConfig?.announcementsChannelId,
     community.discordConfig?.announcementsChannelName,
+    community.discordConfig?.forumRequestsChannelId,
+    community.discordConfig?.forumTasksChannelId,
+    community.discordConfig?.autoThreadsForRequests,
+    community.discordConfig?.autoThreadsForTasks,
+    community.discordConfig?.autoRoleSync,
+    community.discordConfig?.roleMappings,
+    community.discordConfig?.skillRoleMappings,
     community.discordConfig?.serviceSettings,
     community.discordConfig?.readiness,
+    community.telegramConfig?.channelId,
+    community.telegramConfig?.requestsTopicId,
+    community.telegramConfig?.tasksTopicId,
+    community.telegramConfig?.announcementsTopicId,
+    community.telegramConfig?.pollsTopicId,
     community.telegramConfig?.serviceSettings,
     community.telegramConfig?.readiness
   ]);
@@ -284,6 +337,15 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
           const chData = await chRes.json();
           if (active && chData.success && Array.isArray(chData.channels)) {
             setDiscordChannels(chData.channels);
+          }
+        } catch {
+          // ignore if bot token not configured
+        }
+        try {
+          const rRes = await fetch(`/api/discord/roles?communityId=${community.id}`, { credentials: 'include' });
+          const rData = await rRes.json();
+          if (active && rData.success && Array.isArray(rData.roles)) {
+            setDiscordRoles(rData.roles);
           }
         } catch {
           // ignore if bot token not configured
@@ -399,7 +461,64 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
     }
   };
 
-  // Register Discord Slash Commands (12 global + optional guild sync)
+  const handleFetchDiscordRoles = async () => {
+    setIsLoadingRoles(true);
+    setDiscordStatusMsg(null);
+    try {
+      const targetSrv = discordGuildInput.trim() || community.discordConfig?.serverId || '';
+      const res = await fetch(
+        `/api/discord/roles?communityId=${community.id}${targetSrv ? `&serverId=${encodeURIComponent(targetSrv)}` : ''}`,
+        { credentials: 'include' }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setDiscordStatusMsg({ type: 'error', text: data.error || 'Failed to fetch Discord server roles.' });
+        return;
+      }
+      setDiscordRoles(Array.isArray(data.roles) ? data.roles : []);
+      setDiscordStatusMsg({
+        type: 'success',
+        text: isRtl
+          ? `تم جلب ${data.roles?.length || 0} دور من خادم Discord.`
+          : `Loaded ${data.roles?.length || 0} assignable roles from your Discord server.`
+      });
+    } catch (err: any) {
+      setDiscordStatusMsg({ type: 'error', text: `Failed loading roles: ${err.message}` });
+    } finally {
+      setIsLoadingRoles(false);
+    }
+  };
+
+  const handleSyncAllDiscordRoles = async () => {
+    setIsSyncingAllRoles(true);
+    setDiscordStatusMsg(null);
+    try {
+      const res = await fetch('/api/discord/roles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ communityId: community.id })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setDiscordStatusMsg({ type: 'error', text: data.error || 'Discord role sync failed.' });
+        return;
+      }
+      setDiscordStatusMsg({
+        type: 'success',
+        text: isRtl
+          ? `تمت مزامنة أدوار ${data.syncedCount} عضو على Discord (فشل: ${data.failedCount}).`
+          : `Synchronized Discord roles for ${data.syncedCount} linked member(s) (${data.failedCount} failed, ${data.totalChecked} checked).`
+      });
+      await loadDiagnostics();
+    } catch (err: any) {
+      setDiscordStatusMsg({ type: 'error', text: `Role sync error: ${err.message}` });
+    } finally {
+      setIsSyncingAllRoles(false);
+    }
+  };
+
+  // Register Discord Slash Commands (17 global + optional guild sync)
   const handleRegisterDiscordCommands = async () => {
     setIsRegisteringDiscordCommands(true);
     setDiscordStatusMsg(null);
@@ -425,8 +544,8 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       setDiscordStatusMsg({
         type: 'success',
         text: isRtl
-          ? `تم تسجيل وتحديث ${data.registeredCount || 12} أوامر Slash لبوت Discord بنجاح!`
-          : `Successfully registered & synced ${data.registeredCount || 12} Discord Slash Commands!`
+          ? `تم تسجيل وتحديث ${data.registeredCount || 17} أوامر Slash لبوت Discord بنجاح!`
+          : `Successfully registered & synced ${data.registeredCount || 17} Discord Slash Commands!`
       });
       await loadDiagnostics();
       onRefresh();
@@ -458,7 +577,12 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
           tasksChannelId: tasksChannelInput.trim() || undefined,
           tasksChannelName: tasksChannelNameInput.trim() || undefined,
           announcementsChannelId: announcementsChannelInput.trim() || undefined,
-          announcementsChannelName: announcementsChannelNameInput.trim() || undefined
+          announcementsChannelName: announcementsChannelNameInput.trim() || undefined,
+          forumRequestsChannelId: forumRequestsChannelInput.trim() || undefined,
+          forumTasksChannelId: forumTasksChannelInput.trim() || undefined,
+          autoThreadsForRequests,
+          autoThreadsForTasks,
+          autoRoleSync
         })
       });
       const data = await res.json();
@@ -678,9 +802,22 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                   tasksChannelId: tasksChannelInput.trim(),
                   tasksChannelName: tasksChannelNameInput.trim(),
                   announcementsChannelId: announcementsChannelInput.trim(),
-                  announcementsChannelName: announcementsChannelNameInput.trim()
+                  announcementsChannelName: announcementsChannelNameInput.trim(),
+                  forumRequestsChannelId: forumRequestsChannelInput.trim(),
+                  forumTasksChannelId: forumTasksChannelInput.trim(),
+                  autoThreadsForRequests,
+                  autoThreadsForTasks,
+                  autoRoleSync,
+                  roleMappings,
+                  skillRoleMappings
                 }
-              : {}),
+              : {
+                  channelId: tgChannelIdInput.trim(),
+                  requestsTopicId: tgReqTopicInput.trim() ? Number(tgReqTopicInput.trim()) : null,
+                  tasksTopicId: tgTasksTopicInput.trim() ? Number(tgTasksTopicInput.trim()) : null,
+                  announcementsTopicId: tgAnnTopicInput.trim() ? Number(tgAnnTopicInput.trim()) : null,
+                  pollsTopicId: tgPollsTopicInput.trim() ? Number(tgPollsTopicInput.trim()) : null
+                }),
             serviceSettings: platform === 'discord' ? discordServiceSettings : telegramServiceSettings
           }
         })
@@ -884,7 +1021,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       {
         key: 'webhook',
         ok: Boolean(checklist?.webhookActive),
-        label: platform === 'discord' ? 'Slash Commands Registered (12)' : 'HTTPS Webhook & Commands Synced'
+        label: platform === 'discord' ? `Slash Commands Registered (${community.discordConfig?.slashCommandsRegistered || 17})` : 'HTTPS Webhook & Commands Synced'
       },
       {
         key: 'mapping',
@@ -1348,8 +1485,8 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
                   {isRtl
-                    ? 'أضف البوت إلى خادمك، ثم سجّل أوامر Slash الـ 12 وتحقق من وجود البوت وصلاحياته وقنواته.'
-                    : 'Invite the bot into your server, sync the 12 slash commands, and verify live guild membership & permissions.'}
+                    ? 'أضف البوت إلى خادمك، ثم سجّل أوامر Slash الـ 17 وتحقق من وجود البوت وصلاحياته وقنواته.'
+                    : 'Invite the bot into your server, sync the 17 slash commands, and verify live guild membership & permissions.'}
                 </p>
               </div>
 
@@ -1371,7 +1508,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                   className="flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25 transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   <Wrench className={`h-3.5 w-3.5 ${isRegisteringDiscordCommands ? 'animate-spin' : ''}`} />
-                  <span>{isRtl ? 'تحديث أوامر Slash (12)' : 'Sync 12 Slash Commands'}</span>
+                  <span>{isRtl ? 'تحديث أوامر Slash (17)' : 'Sync 17 Slash Commands'}</span>
                 </button>
 
                 <button
@@ -1659,6 +1796,95 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                 </div>
               </div>
 
+              {/* Forum Channels & Auto-Threads Configuration */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-200">
+                    {isRtl ? 'قنوات المنتدى (Forum Channels) وخيوط النقاش التلقائية (Threads)' : 'Forum Channels & Automatic Threads'}
+                  </span>
+                  <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoThreadsForRequests}
+                        onChange={(e) => setAutoThreadsForRequests(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-900 text-indigo-500"
+                      />
+                      <span>{isRtl ? 'خيط تلقائي للطلبات' : 'Auto-Thread Requests'}</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoThreadsForTasks}
+                        onChange={(e) => setAutoThreadsForTasks(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-900 text-indigo-500"
+                      />
+                      <span>{isRtl ? 'خيط تلقائي للمهام' : 'Auto-Thread Tasks'}</span>
+                    </label>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                      {isRtl ? 'قناة منتدى للطلبات (Forum ID - اختياري)' : 'Requests Forum Channel (Optional)'}
+                    </label>
+                    {discordChannels.some((c) => c.type === 15) ? (
+                      <select
+                        value={forumRequestsChannelInput}
+                        onChange={(e) => setForumRequestsChannelInput(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
+                      >
+                        <option value="">None (Use text channel + optional auto-thread)</option>
+                        {discordChannels
+                          .filter((c) => c.type === 15)
+                          .map((ch) => (
+                            <option key={ch.id} value={ch.id}>
+                              [Forum] #{ch.name}
+                            </option>
+                          ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={forumRequestsChannelInput}
+                        onChange={(e) => setForumRequestsChannelInput(e.target.value)}
+                        placeholder="Discord Forum Channel ID"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                      {isRtl ? 'قناة منتدى للمهام (Forum ID - اختياري)' : 'Tasks Forum Channel (Optional)'}
+                    </label>
+                    {discordChannels.some((c) => c.type === 15) ? (
+                      <select
+                        value={forumTasksChannelInput}
+                        onChange={(e) => setForumTasksChannelInput(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
+                      >
+                        <option value="">None (Use text channel + optional auto-thread)</option>
+                        {discordChannels
+                          .filter((c) => c.type === 15)
+                          .map((ch) => (
+                            <option key={ch.id} value={ch.id}>
+                              [Forum] #{ch.name}
+                            </option>
+                          ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={forumTasksChannelInput}
+                        onChange={(e) => setForumTasksChannelInput(e.target.value)}
+                        placeholder="Discord Forum Channel ID"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-slate-500">
                   Tip: Connect Discord to auto-list servers you manage, or paste Guild ID, then click Load Text Channels to route Requests, Tasks & Announcements.
@@ -1673,6 +1899,178 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             </form>
           </div>
 
+          {/* Automatic Discord Role & Verified Skill Synchronization */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                  <span>{isRtl ? 'مزامنة أدوار Discord والمهارات الموثقة تلقائياً' : 'Automatic Discord Role & Verified Skill Synchronization'}</span>
+                </h4>
+                <p className="text-xs text-slate-400 mt-1">
+                  {isRtl
+                    ? 'اربط أدوار Community OS والمهارات الموثقة بأدوار خادم Discord ليتم منحها وسحبها تلقائياً عند التغيير أو التعليق.'
+                    : 'Map Community OS roles and verified Passport skills to Discord server roles. Automatically grants or revokes roles on role updates, endorsements, and suspensions.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleFetchDiscordRoles}
+                  disabled={isLoadingRoles || (!discordGuildInput.trim() && !community.discordConfig?.serverId)}
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isLoadingRoles ? 'animate-spin' : ''}`} />
+                  <span>{isRtl ? 'جلب أدوار الخادم' : 'Load Guild Roles'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncAllDiscordRoles}
+                  disabled={isSyncingAllRoles || !isDiscordConnected}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isSyncingAllRoles ? 'animate-spin' : ''}`} />
+                  <span>{isRtl ? 'مزامنة كل الأعضاء الآن' : 'Sync All Member Roles'}</span>
+                </button>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoRoleSync}
+                onChange={(e) => setAutoRoleSync(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-900 text-emerald-500"
+              />
+              <span>{isRtl ? 'مزامنة تلقائية فورية عند تعديل الدور أو توثيق مهارة أو إيقاف العضو' : 'Enable automatic real-time sync on role changes, skill endorsements, and suspensions'}</span>
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {(['community_owner', 'admin', 'moderator', 'reviewer', 'task_manager', 'event_organizer', 'expert', 'member'] as UserRole[]).map((osRole) => (
+                <div key={osRole} className="space-y-1">
+                  <label className="text-[11px] font-mono text-slate-400 block">{osRole}</label>
+                  {discordRoles.length > 0 ? (
+                    <select
+                      value={roleMappings[osRole] || ''}
+                      onChange={(e) =>
+                        setRoleMappings((prev) => ({
+                          ...prev,
+                          [osRole]: e.target.value
+                        }))
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-white"
+                    >
+                      <option value="">-- Unmapped --</option>
+                      {discordRoles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          @{r.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={roleMappings[osRole] || ''}
+                      onChange={(e) =>
+                        setRoleMappings((prev) => ({
+                          ...prev,
+                          [osRole]: e.target.value
+                        }))
+                      }
+                      placeholder="Discord Role ID"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="border-t border-slate-800 pt-3 space-y-2.5">
+              <span className="text-xs font-semibold text-slate-300 block">
+                {isRtl ? 'ربط المهارات الموثقة بأدوار Discord' : 'Verified Skill → Discord Role Mappings'}
+              </span>
+              {Object.entries(skillRoleMappings).length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {Object.entries(skillRoleMappings).map(([sk, rid]) => {
+                    const roleObj = discordRoles.find((r) => r.id === rid);
+                    return (
+                      <span
+                        key={sk}
+                        className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1 text-xs text-emerald-200"
+                      >
+                        <span className="font-semibold">{sk}</span>
+                        <span className="font-mono text-emerald-400">→ @{roleObj?.name || rid}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSkillRoleMappings((prev) => {
+                              const next = { ...prev };
+                              delete next[sk];
+                              return next;
+                            })
+                          }
+                          className="text-slate-400 hover:text-white"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={newSkillName}
+                  onChange={(e) => setNewSkillName(e.target.value)}
+                  placeholder={isRtl ? 'اسم المهارة الموثقة (مثل TypeScript)' : 'Verified skill name (e.g. TypeScript)'}
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                />
+                {discordRoles.length > 0 ? (
+                  <select
+                    value={newSkillRoleId}
+                    onChange={(e) => setNewSkillRoleId(e.target.value)}
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                  >
+                    <option value="">-- Select Discord Role --</option>
+                    {discordRoles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        @{r.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={newSkillRoleId}
+                    onChange={(e) => setNewSkillRoleId(e.target.value)}
+                    placeholder="Discord Role ID"
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (newSkillName.trim() && newSkillRoleId.trim()) {
+                      setSkillRoleMappings((prev) => ({
+                        ...prev,
+                        [newSkillName.trim()]: newSkillRoleId.trim()
+                      }));
+                      setNewSkillName('');
+                      setNewSkillRoleId('');
+                    }
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
+                >
+                  {isRtl ? 'إضافة ربط مهارة' : 'Add Skill Mapping'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {isRtl ? 'اضغط "حفظ إعدادات البوت" بالأسفل لحفظ تغييرات ربط الأدوار والمهارات.' : 'Click "Save Bot Settings" below to persist role & skill mappings.'}
+              </p>
+            </div>
+          </div>
+
           {/* Discord Interactive Menu Publisher */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1682,7 +2080,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                   <span>{isRtl ? 'نشر القائمة التفاعلية داخل قناة ديسكورد' : 'Publish Persistent Interactive Hub to Discord Channel'}</span>
                 </h4>
                 <p className="text-xs text-slate-400 mt-1">
-                  Sends a rich Discord embed with interactive buttons (Help Requests, QuestLoop Tasks, Submit Evidence, Events, Passport).
+                  Sends a rich Discord embed with interactive buttons (Help Requests, QuestLoop Tasks, Polls, Inbox, Passport).
                 </p>
               </div>
               <button
@@ -1703,23 +2101,27 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
           {renderServiceControlsAndLogs('discord')}
 
-          {/* Discord Slash Commands Reference (All 12 Commands) */}
+          {/* Discord Slash Commands Reference (All 17 Commands) */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-5 space-y-3">
             <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
               <Terminal className="h-4 w-4 text-[#9aa8ff]" />
-              <span>Discord Bot Slash Commands (12 Active Commands)</span>
+              <span>Discord Bot Slash Commands (17 Active Commands · AR/EN)</span>
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
               {[
-                { cmd: '/help', desc: 'Display full interactive command index' },
+                { cmd: '/help', desc: 'Display full interactive command index (AR/EN)' },
                 { cmd: '/hub', desc: 'Direct link & action buttons for Community Hub' },
                 { cmd: '/requests', desc: 'Browse open NeedSignal requests + Offer Help modal' },
                 { cmd: '/help-request', desc: 'Open guided modal or create request with priority' },
                 { cmd: '/tasks', desc: 'Browse QuestLoop tasks with Select Menu & actions' },
                 { cmd: '/mytasks', desc: 'Ephemeral private view of your assigned tasks' },
+                { cmd: '/mycontributions', desc: 'Ephemeral private view of requests, offers & proof' },
                 { cmd: '/passport', desc: 'Ephemeral private view of verified skills & outcomes' },
                 { cmd: '/contribution', desc: 'Submit deliverable proof modal or HTTPS URL' },
+                { cmd: '/polls & /poll', desc: 'Vote, close, convert Poll2Plan, or create polls' },
                 { cmd: '/events', desc: 'View upcoming events & toggle live RSVP' },
+                { cmd: '/notifications', desc: 'Ephemeral private inbox notifications & mark read' },
+                { cmd: '/sync-roles', desc: 'Sync your Discord roles from OS role & verified skills' },
                 { cmd: '/info', desc: 'Community overview, rules, & real stats' },
                 { cmd: '/connect [code]', desc: 'Link Discord profile via OS-XXXX challenge' },
                 { cmd: '/status', desc: 'Check Discord gateway, permissions & readiness' }
@@ -2057,6 +2459,105 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             </div>
           </div>
 
+          {/* Telegram Linked Channel, Forum Topics Routing & Mini App */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-white">
+                  {isRtl ? 'توجيه القناة ومواضيع المنتدى (Forum Topics) والتطبيق المصغر (Mini App)' : 'Telegram Channel Posts, Forum Topics & Mini App'}
+                </h4>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {isRtl
+                    ? 'اربط قناة تيلغرام أو حدّد أرقام Forum Topic ID لتوجيه الطلبات والمهام والتصويتات تلقائياً.'
+                    : 'Link a Telegram broadcast channel (where bot is admin) or Forum Topic thread IDs for requests, tasks, announcements, and polls.'}
+                </p>
+              </div>
+              <a
+                href={`/miniapp?comm=${encodeURIComponent(community.id)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 whitespace-nowrap"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'معاينة Mini App' : 'Open Mini App View'}</span>
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                  {isRtl ? 'معرّف القناة (Channel ID)' : 'Linked Channel ID'}
+                </label>
+                <input
+                  type="text"
+                  value={tgChannelIdInput}
+                  onChange={(e) => setTgChannelIdInput(e.target.value)}
+                  placeholder="-100..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                  Requests Topic ID
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={tgReqTopicInput}
+                  onChange={(e) => setTgReqTopicInput(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                  Tasks Topic ID
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={tgTasksTopicInput}
+                  onChange={(e) => setTgTasksTopicInput(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                  Announcements Topic
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={tgAnnTopicInput}
+                  onChange={(e) => setTgAnnTopicInput(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                  Polls Topic ID
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={tgPollsTopicInput}
+                  onChange={(e) => setTgPollsTopicInput(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>
+                {isRtl
+                  ? 'اضغط "حفظ إعدادات البوت" أدناه لحفظ معرف القناة وأرقام Forum Topics.'
+                  : 'Click "Save Bot Settings" below to save Channel ID & Forum Topic routing.'}
+              </span>
+            </div>
+          </div>
+
           {/* Telegram Interactive Menu Publisher */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2100,21 +2601,24 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
           <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-5 space-y-3">
             <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
               <Terminal className="h-4 w-4 text-[#5dc5f7]" />
-              <span>Telegram Bot Commands & Interactive Wizards</span>
+              <span>Telegram Bot Commands, Mini App & Forum Topics</span>
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
               {[
-                { cmd: '/start', desc: 'Welcome hub + private chat deep-link support' },
+                { cmd: '/start & /hub', desc: 'Welcome hub + Mini App button in private DM' },
                 { cmd: '/connect CONNECT-TG-XXXX', desc: 'Admin command to link a Telegram group' },
                 { cmd: '/connect OS-XXXX', desc: 'Member command to bind personal Telegram account' },
                 { cmd: '/requests & /help_request', desc: 'Browse requests or launch 4-step request wizard' },
+                { cmd: '/offers', desc: 'Review & accept/decline incoming helper offers' },
                 { cmd: '/tasks', desc: 'Inspect tasks, claim, volunteer & submit evidence' },
-                { cmd: '/mytasks & /mycontributions', desc: 'Private DM view of your assigned tasks & contribution statuses' },
+                { cmd: '/mytasks & /mycontributions', desc: 'Private DM view of tasks & contribution statuses' },
+                { cmd: '/commitments', desc: 'View & fulfill PromiseGraph commitments in DM' },
+                { cmd: '/polls & /poll', desc: 'Vote, close, convert Poll2Plan, or launch a poll' },
+                { cmd: '/notifications', desc: 'Private DM inbox & mark-all-read' },
                 { cmd: '/passport', desc: 'Private DM view of verified skills & outcomes' },
                 { cmd: '/contribution', desc: 'Guided SourceTrail proof submission & peer review' },
                 { cmd: '/events & /info', desc: 'View community events (RSVP) and rules/stats' },
-                { cmd: '/hub & /status', desc: 'Direct Community Web Hub link & webhook status' },
-                { cmd: '/cancel', desc: 'Abort any active multi-step interactive wizard' }
+                { cmd: '/status & /cancel', desc: 'Check gateway readiness or cancel active wizard' }
               ].map((c) => (
                 <div key={c.cmd} className="p-2.5 rounded-lg border border-slate-800/80 bg-slate-950/60 text-xs">
                   <span className="font-mono font-bold text-[#5dc5f7]">{c.cmd}</span>

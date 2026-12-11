@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
-import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
+import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
+import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 
 const DISCORD_SLASH_COMMANDS = [
@@ -87,6 +88,40 @@ const DISCORD_SLASH_COMMANDS = [
     description: 'View upcoming community events, RSVP, and community polls'
   },
   {
+    name: 'polls',
+    description: 'Vote in active Poll2Plan polls and inspect decisions'
+  },
+  {
+    name: 'poll',
+    description: 'Create a new Poll2Plan decision poll',
+    options: [
+      {
+        name: 'question',
+        description: 'Poll question (omit to open guided modal)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'options',
+        description: 'Comma-separated options (e.g. Option A, Option B, Option C)',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'mycontributions',
+    description: 'Privately view your submitted contributions, requests, and offers'
+  },
+  {
+    name: 'notifications',
+    description: 'Privately view your Community OS inbox and unread alerts'
+  },
+  {
+    name: 'sync-roles',
+    description: 'Synchronize Discord server roles from your Community OS role & verified skills'
+  },
+  {
     name: 'info',
     description: 'View community overview, rules, and verified stats'
   },
@@ -111,13 +146,22 @@ const DISCORD_SLASH_COMMANDS = [
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
+    const csrf = verifyCsrfProtection(req, env);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, error: csrf.reason || 'CSRF validation failed' }, { status: 403 });
+    }
+
     await ensureDatabaseHydrated(env, { scope: 'auth' });
     const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
     const db = getDatabase();
-    const ownsAny = db.communities.some((c) => c.ownerId === authUser.id);
+    const isAdminForCommunity = (communityId: string) =>
+      ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) ||
+      ['platform_admin', 'community_owner', 'admin'].includes(getUserRoleInCommunity(authUser.id, communityId));
+
+    const ownsAny = db.communities.some((c) => isAdminForCommunity(c.id));
     if (!ownsAny && !['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole)) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized: requires community owner or platform admin role' },
@@ -143,9 +187,28 @@ export async function POST(req: NextRequest, _context?: any) {
       communityId?: string;
     };
 
+    const cleanGuildId = String(body.guildId || '').trim();
+    if (body.communityId) {
+      const targetComm = db.communities.find((c) => c.id === body.communityId);
+      if (!targetComm) {
+        return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+      }
+      if (!isAdminForCommunity(targetComm.id)) {
+        return NextResponse.json({ success: false, error: 'Owner or admin role required for this community' }, { status: 403 });
+      }
+    } else if (cleanGuildId) {
+      const guildComms = db.communities.filter(
+        (c) =>
+          c.discordConfig?.serverId === cleanGuildId ||
+          (c.connectedDiscordServers || []).some((s) => s.serverId === cleanGuildId)
+      );
+      if (guildComms.length > 0 && !guildComms.some((c) => isAdminForCommunity(c.id))) {
+        return NextResponse.json({ success: false, error: 'Owner or admin role required for this Discord server' }, { status: 403 });
+      }
+    }
+
     const commands = DISCORD_SLASH_COMMANDS;
     const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
-    const cleanGuildId = String(body.guildId || '').trim();
     const discordUrl = cleanGuildId
       ? `${dcBase}/applications/${appId}/guilds/${encodeURIComponent(cleanGuildId)}/commands`
       : `${dcBase}/applications/${appId}/commands`;
@@ -175,11 +238,12 @@ export async function POST(req: NextRequest, _context?: any) {
 
     const registeredCount = Array.isArray(data) ? data.length : commands.length;
     const nowIso = new Date().toISOString();
-    const targetCommunities = body.communityId
+    const targetCommunities = (body.communityId
       ? db.communities.filter((c) => c.id === body.communityId)
       : cleanGuildId
         ? db.communities.filter((c) => c.discordConfig?.serverId === cleanGuildId)
-        : db.communities.filter((c) => c.discordConfig?.connected);
+        : db.communities.filter((c) => c.discordConfig?.connected)
+    ).filter((c) => isAdminForCommunity(c.id));
 
     for (const comm of targetCommunities) {
       comm.discordConfig.slashCommandsRegistered = registeredCount;
@@ -189,7 +253,10 @@ export async function POST(req: NextRequest, _context?: any) {
       }
     }
     saveDatabase(db);
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+    }
 
     return NextResponse.json({
       success: true,

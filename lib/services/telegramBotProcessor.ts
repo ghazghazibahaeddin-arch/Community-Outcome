@@ -36,12 +36,17 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'hub', description: 'Open linked community action hub' },
   { command: 'requests', description: 'Browse & offer help on requests' },
   { command: 'help_request', description: 'Create a help request wizard' },
+  { command: 'offers', description: 'Review & respond to assistance offers' },
   { command: 'tasks', description: 'Browse & claim open tasks' },
   { command: 'mytasks', description: 'Private view of your assigned tasks' },
   { command: 'mycontributions', description: 'Private view of your contributions' },
+  { command: 'commitments', description: 'View & confirm your PromiseGraph commitments' },
   { command: 'passport', description: 'Private view of your Member Passport' },
   { command: 'contribution', description: 'Submit deliverable evidence wizard' },
+  { command: 'polls', description: 'Vote & inspect community polls' },
+  { command: 'poll', description: 'Launch a community decision poll' },
   { command: 'events', description: 'View upcoming events & toggle RSVP' },
+  { command: 'notifications', description: 'Private view of unread notifications' },
   { command: 'info', description: 'Community rules, stats & overview' },
   { command: 'connect', description: 'Link account (/connect OS-XXXX) or group' },
   { command: 'status', description: 'Check bot, webhook & sync status' },
@@ -62,9 +67,21 @@ export interface TelegramReplyPayload {
   method?: 'sendMessage' | 'editMessageText';
   chat_id?: number | string;
   message_id?: number;
+  message_thread_id?: number;
   text?: string;
   parse_mode?: 'HTML';
   reply_markup?: Record<string, any>;
+}
+
+export interface TelegramProcessOptions {
+  /** Trusted verified user ID injected ONLY by authenticated server routes (e.g. /api/telegram/miniapp-agent). Never set from unauthenticated webhooks. */
+  trustedMiniAppUserId?: string;
+  /** Pin private DM / Mini App agent execution to a specific authorized community ID. */
+  selectedCommunityId?: string;
+  /** Skip outbound Telegram Bot API HTTP side effects (e.g. answerCallbackQuery / live getChatMember probes) when executing inside Mini App UI. */
+  suppressExternalSideEffects?: boolean;
+  /** Treat interaction as conversational Mini App Bot Agent chat. */
+  isMiniApp?: boolean;
 }
 
 function detectIsArabic(rawText?: string, languageCode?: string): boolean {
@@ -169,6 +186,7 @@ export async function dispatchTelegramReply(
     text: safeText,
     parse_mode: reply.parse_mode || 'HTML',
     disable_web_page_preview: true,
+    ...(method === 'sendMessage' && reply.message_thread_id ? { message_thread_id: reply.message_thread_id } : {}),
     ...(method === 'editMessageText' ? { message_id: reply.message_id } : {}),
     ...(reply.reply_markup ? { reply_markup: reply.reply_markup } : {})
   };
@@ -251,12 +269,25 @@ export function buildMainMenuKeyboard(
   community: Community,
   hubLink: string,
   isAr = false,
-  multiCommCount = 0
+  multiCommCount = 0,
+  options?: { allowWebApp?: boolean }
 ) {
   const allowHubUrl = hubLink.startsWith('https://') || hubLink.includes('/api/auth/telegram/entry?ticket=');
   const cid = community.id;
+  let webAppOrigin = '';
+  try {
+    const parsed = new URL(hubLink);
+    if (parsed.protocol === 'https:') webAppOrigin = parsed.origin;
+  } catch {
+    webAppOrigin = '';
+  }
+  const allowWebAppButton = Boolean(options?.allowWebApp && webAppOrigin);
+
   return {
     inline_keyboard: [
+      ...(allowWebAppButton
+        ? [[{ text: isAr ? '📱 فتح التطبيق المصغر (Mini App)' : '📱 Open Mini App', web_app: { url: `${webAppOrigin}/miniapp?comm=${encodeURIComponent(cid)}` } }]]
+        : []),
       ...(allowHubUrl
         ? [[{ text: isAr ? `🚀 فتح مركز ${shortLabel(community.name, 18)}` : `🚀 Open ${shortLabel(community.name, 20)} Hub`, url: hubLink }]]
         : []),
@@ -266,11 +297,19 @@ export function buildMainMenuKeyboard(
       ],
       [
         { text: isAr ? '📋 مهام QuestLoop' : '📋 QuestLoop Tasks', callback_data: safeCallbackData(`menu_tasks:${cid}`) },
-        { text: isAr ? '📅 الفعاليات' : '📅 Events', callback_data: safeCallbackData(`menu_events:${cid}`) }
+        { text: isAr ? '🗳️ التصويتات' : '🗳️ Polls', callback_data: safeCallbackData(`menu_polls:${cid}`) }
+      ],
+      [
+        { text: isAr ? '📅 الفعاليات' : '📅 Events', callback_data: safeCallbackData(`menu_events:${cid}`) },
+        { text: isAr ? '🤝 مراجعة العروض' : '🤝 Review Offers', callback_data: safeCallbackData(`menu_offers:${cid}`) }
       ],
       [
         { text: isAr ? '🎯 مهامي (خاص)' : '🎯 My Tasks', callback_data: 'menu_mytasks' },
         { text: isAr ? '📜 مساهماتي (خاص)' : '📜 My Contributions', callback_data: 'menu_mycontributions' }
+      ],
+      [
+        { text: isAr ? '📌 التزاماتي (خاص)' : '📌 My Commitments', callback_data: 'menu_commitments' },
+        { text: isAr ? '🔔 إشعاراتي (خاص)' : '🔔 Inbox', callback_data: 'menu_notifications' }
       ],
       [
         { text: isAr ? '🎖️ جوازي (خاص)' : '🎖️ My Passport', callback_data: 'menu_passport' },
@@ -419,7 +458,7 @@ function renderHubView(
         (entryTicketGenerated ? `• <b>Verified Entry Ticket</b>: Single-use 10m link bound to your Telegram group membership.\n\n` : '\n') +
         `Use the interactive controls below:`,
     parse_mode: 'HTML',
-    reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount)
+    reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount, { allowWebApp: !isGroupChat })
   };
 }
 
@@ -439,7 +478,9 @@ function renderRequestsView(
 
   const lines = openRequests.map((r, idx) => {
     const offersCount = db.offers.filter((o) => o.requestId === r.id).length;
-    return `${idx + 1}. <b>${escapeHtml(r.title)}</b> [${r.priority.toUpperCase()}]\n   Status: <code>${escapeHtml(r.status)}</code> • Offers: ${offersCount}`;
+    return isAr
+      ? `${idx + 1}. <b>${escapeHtml(r.title)}</b> [${r.priority.toUpperCase()}]\n   الحالة: <code>${escapeHtml(r.status)}</code> • العروض: ${offersCount}`
+      : `${idx + 1}. <b>${escapeHtml(r.title)}</b> [${r.priority.toUpperCase()}]\n   Status: <code>${escapeHtml(r.status)}</code> • Offers: ${offersCount}`;
   });
 
   const actionRows: any[][] = openRequests.map((r) => [
@@ -459,7 +500,11 @@ function renderRequestsView(
     message_id: editMessageId,
     text:
       openRequests.length > 0
-        ? `🆘 <b>${escapeHtml(community.name)} — NeedSignal Requests</b>\n\n${lines.join('\n\n')}`
+        ? isAr
+          ? `🆘 <b>${escapeHtml(community.name)} — طلبات المساعدة</b>\n\n${lines.join('\n\n')}`
+          : `🆘 <b>${escapeHtml(community.name)} — NeedSignal Requests</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `✅ <b>${escapeHtml(community.name)}</b> لا توجد لديه طلبات مساعدة مفتوحة حالياً.\n\nاضغط <b>➕ طلب مساعدة جديد</b> أو أرسل <code>/help_request</code> لإنشاء طلب.`
         : `✅ <b>${escapeHtml(community.name)}</b> currently has no open help requests.\n\nTap <b>➕ Create New Help Request</b> or run <code>/help_request</code> to post one.`,
     parse_mode: 'HTML',
     reply_markup: {
@@ -780,15 +825,346 @@ function renderPrivatePassportText(
   };
 }
 
+function renderPollsView(
+  community: Community,
+  linkedUser: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const polls = db.polls.filter((p) => p.communityId === community.id).slice(0, 4);
+  const access = linkedUser ? resolveCommunityAccessForBot(db, linkedUser, community) : null;
+  const isStaff = Boolean(access?.ok && access.isStaff);
+
+  const lines = polls.map((p, idx) => {
+    const total = (p.alternatives || []).reduce((sum, a) => sum + (a.votes || []).length, 0);
+    const altsText = (p.alternatives || [])
+      .map((a) => {
+        const votes = a.votes || [];
+        const voted = linkedUser && votes.includes(linkedUser.id) ? ' ✅' : '';
+        const win = p.winningAlternativeId === a.id ? ' 🏆' : '';
+        return `   • ${escapeHtml(a.text)} — ${votes.length}${voted}${win}`;
+      })
+      .join('\n');
+    return `${idx + 1}. <b>${escapeHtml(isAr && p.questionAr ? p.questionAr : p.question)}</b> [<code>${escapeHtml(p.status)}</code> · ${total}]\n${altsText}`;
+  });
+
+  const actionRows: any[][] = [];
+  polls.forEach((p) => {
+    if (p.status === 'open') {
+      const voteRow = (p.alternatives || []).slice(0, 3).map((a) => ({
+        text: `🗳️ ${shortLabel(a.text, 16)} (${(a.votes || []).length})`,
+        callback_data: safeCallbackData(`poll_vote:${p.id}:${a.id}`)
+      }));
+      if (voteRow.length > 0) actionRows.push(voteRow);
+      if (isStaff || (linkedUser && p.creatorId === linkedUser.id)) {
+        actionRows.push([
+          { text: isAr ? `🔒 إغلاق: ${shortLabel(p.question, 16)}` : `🔒 Close: ${shortLabel(p.question, 16)}`, callback_data: safeCallbackData(`poll_close:${p.id}`) },
+          { text: isAr ? '📋 تحويل لخطة' : '📋 Poll2Plan', callback_data: safeCallbackData(`poll_plan:${p.id}`) }
+        ]);
+      }
+    } else if (!p.executionPlanId && isStaff) {
+      actionRows.push([
+        { text: isAr ? `📋 تحويل لخطة: ${shortLabel(p.question, 16)}` : `📋 Convert Plan: ${shortLabel(p.question, 16)}`, callback_data: safeCallbackData(`poll_plan:${p.id}`) }
+      ]);
+    }
+  });
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      polls.length > 0
+        ? isAr
+          ? `🗳️ <b>${escapeHtml(community.name)} — تصويتات Poll2Plan</b>\n\n${lines.join('\n\n')}`
+          : `🗳️ <b>${escapeHtml(community.name)} — Poll2Plan Decisions</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `🗳️ لا توجد استطلاعات قرار في <b>${escapeHtml(community.name)}</b> حالياً. أرسل <code>/poll</code> لإنشاء تصويت.`
+        : `🗳️ No polls found in <b>${escapeHtml(community.name)}</b> yet. Send <code>/poll</code> to create one.`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_polls:${community.id}`, isAr)]
+    }
+  };
+}
+
+function renderNotificationsText(user: User, community: Community, isAr = false): { text: string; buttons: any[][] } {
+  const db = getDatabase();
+  const list = db.notifications.filter((n) => n.userId === user.id).slice(0, 7);
+  if (list.length === 0) {
+    return {
+      text: isAr
+        ? `🔔 <b>صندوق الإشعارات (${escapeHtml(community.name)})</b>\n\nلا توجد إشعارات جديدة في حسابك.`
+        : `🔔 <b>Private Inbox (${escapeHtml(community.name)})</b>\n\nYou have no notifications yet.`,
+      buttons: []
+    };
+  }
+  const lines = list.map((n, idx) => `${idx + 1}. ${n.read ? '▫️' : '🔵'} <b>${escapeHtml(n.title)}</b>\n   ${escapeHtml(n.message.slice(0, 90))}`);
+  return {
+    text: isAr
+      ? `🔔 <b>إشعاراتي الخاصة (${list.filter((n) => !n.read).length} غير مقروء)</b>\n\n${lines.join('\n\n')}`
+      : `🔔 <b>My Private Notifications (${list.filter((n) => !n.read).length} unread)</b>\n\n${lines.join('\n\n')}`,
+    buttons: [[{ text: isAr ? '✅ تعليم الكل كمقروء' : '✅ Mark All Read', callback_data: 'notif_read_all' }]]
+  };
+}
+
+function renderOffersView(
+  community: Community,
+  actor: User,
+  appUrl: string,
+  chatId: number | string,
+  isAr: boolean,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const access = resolveCommunityAccessForBot(db, actor, community);
+  const isStaff = Boolean(access.ok && access.isStaff);
+  const myRequestIds = new Set(db.requests.filter((r) => r.communityId === community.id && r.creatorId === actor.id).map((r) => r.id));
+
+  const relevantOffers = db.offers
+    .filter((o) => o.communityId === community.id && o.status === 'pending' && (isStaff || myRequestIds.has(o.requestId) || o.memberId === actor.id))
+    .slice(0, 5);
+
+  const lines = relevantOffers.map((o, idx) => {
+    const req = db.requests.find((r) => r.id === o.requestId);
+    const helper = db.users.find((u) => u.id === o.memberId);
+    return isAr
+      ? `${idx + 1}. <b>${escapeHtml(req?.title || o.requestId)}</b>\n   المساعد: ${escapeHtml(helper?.name || o.memberId)} • ${escapeHtml(o.proposedHelp.slice(0, 75))}`
+      : `${idx + 1}. <b>${escapeHtml(req?.title || o.requestId)}</b>\n   Helper: ${escapeHtml(helper?.name || o.memberId)} • ${escapeHtml(o.proposedHelp.slice(0, 75))}`;
+  });
+
+  const actionRows: any[][] = [];
+  relevantOffers.forEach((o) => {
+    const req = db.requests.find((r) => r.id === o.requestId);
+    if (isStaff || req?.creatorId === actor.id) {
+      actionRows.push([
+        { text: isAr ? `✅ قبول: ${shortLabel(req?.title || o.id, 14)}` : `✅ Accept: ${shortLabel(req?.title || o.id, 14)}`, callback_data: safeCallbackData(`offer_acc:${o.id}`) },
+        { text: isAr ? '❌ رفض' : '❌ Decline', callback_data: safeCallbackData(`offer_dec:${o.id}`) }
+      ]);
+    }
+  });
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      relevantOffers.length > 0
+        ? isAr
+          ? `🤝 <b>العروض المعلقة (${escapeHtml(community.name)})</b>\n\n${lines.join('\n\n')}`
+          : `🤝 <b>Pending Assistance Offers (${escapeHtml(community.name)})</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `🤝 لا توجد عروض مساعدة معلقة تحتاج إجراء في <b>${escapeHtml(community.name)}</b>.`
+        : `🤝 No pending assistance offers awaiting review in <b>${escapeHtml(community.name)}</b>.`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_offers:${community.id}`, isAr)]
+    }
+  };
+}
+
+function renderPrivateCommitmentsText(user: User, community: Community, isAr = false): { text: string; buttons: any[][] } {
+  const db = getDatabase();
+  const mine = db.commitments
+    .filter((c) => c.communityId === community.id && (c.committedById === user.id || c.expectingDeliveryId === user.id))
+    .slice(0, 6);
+  if (mine.length === 0) {
+    return {
+      text: isAr
+        ? `📌 <b>التزاماتي في PromiseGraph (${escapeHtml(community.name)})</b>\n\nلا توجد التزامات مسجلة باسمك في هذا المجتمع بعد.`
+        : `📌 <b>My PromiseGraph Commitments (${escapeHtml(community.name)})</b>\n\nYou have no logged commitments in this community yet.`,
+      buttons: []
+    };
+  }
+  const lines = mine.map((c, idx) => `${idx + 1}. <b>${escapeHtml(c.agreedWhat)}</b> [<code>${escapeHtml(c.status)}</code>]`);
+  const buttons = mine
+    .filter((c) => c.status === 'active')
+    .slice(0, 4)
+    .map((c) => [
+      {
+        text: isAr ? `✅ تأكيد تنفيذ: ${shortLabel(c.agreedWhat, 18)}` : `✅ Mark Fulfilled: ${shortLabel(c.agreedWhat, 18)}`,
+        callback_data: safeCallbackData(`commit_ok:${c.id}`)
+      }
+    ]);
+  return {
+    text: isAr
+      ? `📌 <b>التزاماتي — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+      : `📌 <b>My Commitments — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`,
+    buttons
+  };
+}
+
+export function resolveMiniAppAgentInput(params: {
+  rawText: string;
+  actorKey: string;
+  chatKey: string;
+}): { effectiveText: string; activeWizardFlow?: string; matchedIntent?: string } {
+  const trimmed = String(params.rawText || '').trim();
+  if (!trimmed) {
+    return { effectiveText: '/hub', matchedIntent: 'empty_hub' };
+  }
+
+  const activeState = dbOperations.getBotConversationState('telegram', params.actorKey, params.chatKey);
+  const inWizard = Boolean(
+    activeState &&
+      activeState.flow !== 'active_community' &&
+      activeState.step &&
+      activeState.step !== 'selected'
+  );
+
+  // Allow explicit cancel words even during a wizard
+  if (/^(cancel|abort|stop|reset|إلغاء|الغاء|إلغاء العملية|توقف)$/i.test(trimmed)) {
+    return { effectiveText: '/cancel', activeWizardFlow: activeState?.flow, matchedIntent: 'cancel' };
+  }
+
+  // If user is mid-wizard, forward plain text directly to active wizard step (unless they explicitly entered a /command)
+  if (inWizard && !trimmed.startsWith('/')) {
+    return { effectiveText: trimmed, activeWizardFlow: activeState?.flow };
+  }
+
+  if (trimmed.startsWith('/')) {
+    return { effectiveText: trimmed, activeWizardFlow: activeState?.flow };
+  }
+
+  const normalized = trimmed.toLowerCase().replace(/[؟?!.]+$/g, '').trim();
+
+  // Quick help / greeting
+  if (
+    /^(hi|hello|hey|help|commands|menu|start|bot|agent|السلام عليكم|مرحبا|أهلا|اهلا|مساعدة|الاوامر|الأوامر|ابدأ|القائمة|توجيه)$/i.test(
+      normalized
+    ) ||
+    /(what can you do|show commands|قائمة الأوامر|اعرض الأوامر)/i.test(normalized)
+  ) {
+    return { effectiveText: '/help', matchedIntent: 'help' };
+  }
+
+  if (/^(hub|home|main|main menu|overview|المركز|الرئيسية|المركز الرئيسي|الرئيسيه)$/i.test(normalized)) {
+    return { effectiveText: '/hub', matchedIntent: 'hub' };
+  }
+
+  // Inline create help request with title (e.g. "new request Fix login bug" or "طلب مساعدة مراجعة العقد")
+  const inlineReqMatch = trimmed.match(
+    /^(?:new\s+request|create\s+request|help\s+request|need\s+help(?:\s+with)?|ask\s+help|طلب\s+مساعدة(?:\s+في)?|طلب\s+جديد|اطلب\s+مساعدة(?:\s+في)?|أحتاج\s+مساعدة(?:\s+في)?|احتاج\s+مساعدة(?:\s+في)?)\s*[:\-]?\s*(.+)$/i
+  );
+  if (inlineReqMatch && inlineReqMatch[1] && inlineReqMatch[1].trim().length >= 4) {
+    return { effectiveText: `/help_request ${inlineReqMatch[1].trim()}`, matchedIntent: 'create_help_request' };
+  }
+
+  if (
+    /^(new\s+request|create\s+request|help\s+request|need\s+help|ask\s+for\s+help|طلب\s+مساعدة|طلب\s+جديد|أحتاج\s+مساعدة|احتاج\s+مساعدة)$/i.test(
+      normalized
+    )
+  ) {
+    return { effectiveText: '/help_request', matchedIntent: 'wizard_help_request' };
+  }
+
+  if (
+    /^(requests|open\s+requests|help\s+requests|needs|needsignal|show\s+requests|الطلبات|طلبات|طلبات\s+المساعدة|اعرض\s+الطلبات)$/i.test(
+      normalized
+    )
+  ) {
+    return { effectiveText: '/requests', matchedIntent: 'requests' };
+  }
+
+  if (/^(offers|review\s+offers|my\s+offers|العروض|عروض|عروض\s+المساعدة|مراجعة\s+العروض)$/i.test(normalized)) {
+    return { effectiveText: '/offers', matchedIntent: 'offers' };
+  }
+
+  if (/^(my\s*tasks|assigned\s*tasks|my\s+todo|مهامي|مهامى|المهام\s+المسندة)$/i.test(normalized)) {
+    return { effectiveText: '/mytasks', matchedIntent: 'mytasks' };
+  }
+
+  if (/^(tasks|questloop|open\s+tasks|show\s+tasks|المهام|مهام|اعرض\s+المهام)$/i.test(normalized)) {
+    return { effectiveText: '/tasks', matchedIntent: 'tasks' };
+  }
+
+  if (
+    /^(my\s+contributions|contributions|work\s+history|مساهماتي|مساهماتى|المساهمات|سجل\s+المساهمات)$/i.test(normalized)
+  ) {
+    return { effectiveText: '/mycontributions', matchedIntent: 'mycontributions' };
+  }
+
+  if (
+    /^(log\s+contribution|submit\s+contribution|submit\s+evidence|add\s+evidence|submit\s+proof|تسليم\s+مساهمة|تسجيل\s+مساهمة|إثبات\s+مساهمة|ارسل\s+مساهمة|تقديم\s+دليل)$/i.test(
+      normalized
+    )
+  ) {
+    return { effectiveText: '/contribution', matchedIntent: 'wizard_contribution' };
+  }
+
+  if (/^(commitments|my\s+commitments|promises|promisegraph|التزاماتي|التزاماتى|الالتزامات|وعودي)$/i.test(normalized)) {
+    return { effectiveText: '/commitments', matchedIntent: 'commitments' };
+  }
+
+  if (/^(new\s+poll|create\s+poll|start\s+poll|استطلاع\s+جديد|إنشاء\s+تصويت|انشاء\s+تصويت|تصويت\s+جديد)$/i.test(normalized)) {
+    return { effectiveText: '/poll', matchedIntent: 'wizard_poll' };
+  }
+
+  if (/^(polls|vote|voting|decisions|الاستطلاعات|استطلاعات|التصويت|تصويت|القرارات)$/i.test(normalized)) {
+    return { effectiveText: '/polls', matchedIntent: 'polls' };
+  }
+
+  if (/^(events|rsvp|upcoming\s+events|الفعاليات|فعاليات|الاحداث|الأحداث|الحضور)$/i.test(normalized)) {
+    return { effectiveText: '/events', matchedIntent: 'events' };
+  }
+
+  if (/^(notifications|inbox|alerts|messages|الاشعارات|الإشعارات|الوارد|صندوق\s+الوارد|التنبيهات)$/i.test(normalized)) {
+    return { effectiveText: '/notifications', matchedIntent: 'notifications' };
+  }
+
+  if (/^(passport|my\s+passport|skills|badges|جوازي|جوازى|جواز\s+العضو|مهاراتي|الجواز)$/i.test(normalized)) {
+    return { effectiveText: '/passport', matchedIntent: 'passport' };
+  }
+
+  if (/^(info|community\s+info|about|rules|معلومات|معلومات\s+المجتمع|عن\s+المجتمع|القوانين)$/i.test(normalized)) {
+    return { effectiveText: '/info', matchedIntent: 'info' };
+  }
+
+  if (/^(status|bot\s+status|sync\s+status|الحالة|حالة\s+البوت|حالة\s+الربط)$/i.test(normalized)) {
+    return { effectiveText: '/status', matchedIntent: 'status' };
+  }
+
+  return { effectiveText: trimmed };
+}
+
 export async function processTelegramUpdate(
   rawBody: any,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  options?: TelegramProcessOptions
+): Promise<TelegramReplyPayload> {
+  const reply = await processTelegramUpdateCore(rawBody, env, options);
+  const incomingChat = rawBody?.message?.chat?.id ?? rawBody?.edited_message?.chat?.id ?? rawBody?.callback_query?.message?.chat?.id;
+  const incomingThreadId: number | undefined =
+    rawBody?.message?.message_thread_id ??
+    rawBody?.edited_message?.message_thread_id ??
+    rawBody?.callback_query?.message?.message_thread_id;
+  if (
+    incomingThreadId &&
+    reply.method === 'sendMessage' &&
+    !reply.message_thread_id &&
+    incomingChat !== undefined &&
+    String(reply.chat_id) === String(incomingChat)
+  ) {
+    return { ...reply, message_thread_id: Number(incomingThreadId) };
+  }
+  return reply;
+}
+
+async function processTelegramUpdateCore(
+  rawBody: any,
+  env: CloudflareEnv,
+  options?: TelegramProcessOptions
 ): Promise<TelegramReplyPayload> {
   const startedAt = Date.now();
   await ensureDatabaseHydrated(env);
   const db = getDatabase();
   const appUrl = getVerifiedAppUrl(env);
-  const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
+  const token = options?.suppressExternalSideEffects ? '' : (env.TELEGRAM_BOT_TOKEN || '').trim();
   const botUsername = (env.TELEGRAM_BOT_USERNAME || 'CommunityOutcomeBot').replace(/^@/, '');
 
   // 0. Handle my_chat_member updates (bot added, promoted, demoted, kicked)
@@ -910,8 +1286,11 @@ export async function processTelegramUpdate(
     const telegramUserId = cbFrom.id ? String(cbFrom.id) : '';
     const isAr = detectIsArabic(cb.message?.text, cbFrom.language_code);
     const isGroupChat = cb.message?.chat?.type === 'group' || cb.message?.chat?.type === 'supergroup';
-    const linkedUser = resolveLinkedBotUser(db, 'telegram', telegramUserId);
-    const community = resolveActiveCommunity(isGroupChat, cbChatId, linkedUser);
+    const trustedMiniAppUser = options?.trustedMiniAppUserId
+      ? db.users.find((u) => u.id === options.trustedMiniAppUserId) || null
+      : null;
+    const linkedUser = trustedMiniAppUser || resolveLinkedBotUser(db, 'telegram', telegramUserId);
+    const community = resolveActiveCommunity(isGroupChat, cbChatId, linkedUser, options?.selectedCommunityId);
 
     const logCallback = (status: 'ok' | 'rejected' | 'error', errorMessage?: string) => {
       dbOperations.addBotInteractionLog({
@@ -930,34 +1309,40 @@ export async function processTelegramUpdate(
 
     // Multi-tenant isolation in groups
     if (isGroupChat && !community) {
-      await answerCallback(token, cb.id, 'Group not linked yet', true);
+      await answerCallback(token, cb.id, isAr ? 'المجموعة غير مربوطة بعد' : 'Group not linked yet', true, env);
       logCallback('rejected', 'Unlinked Telegram group');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text:
-          `⛔ <b>This Telegram group is not linked to a Community OS community.</b>\n` +
-          `An administrator must run <code>/connect CONNECT-TG-XXXX</code> inside this group first.`,
+        text: isAr
+          ? `⛔ <b>مجموعة تيليغرام هذه غير مربوطة بأي مجتمع في Community OS بعد.</b>\nيجب على المشرف تشغيل <code>/connect CONNECT-TG-XXXX</code> داخل المجموعة أولاً.`
+          : `⛔ <b>This Telegram group is not linked to a Community OS community.</b>\nAn administrator must run <code>/connect CONNECT-TG-XXXX</code> inside this group first.`,
         parse_mode: 'HTML'
       };
     }
 
     // Navigation & Connect Actions
     if (cbData === 'menu_connect') {
-      await answerCallback(token, cb.id, 'Connection guide opened');
+      await answerCallback(token, cb.id, isAr ? 'تم فتح دليل الربط' : 'Connection guide opened', false, env);
       const widgetUrl = `${appUrl}/?tab=member&subtab=identity#telegram-connect`;
       logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
         text: linkedUser
-          ? `✅ Your Telegram ID (<code>${escapeHtml(telegramUserId)}</code>) is already linked to <b>${escapeHtml(linkedUser.name)}</b>.`
+          ? isAr
+            ? `✅ معرف تيليغرام الخاص بك (<code>${escapeHtml(telegramUserId)}</code>) مربوط بالفعل بحساب <b>${escapeHtml(linkedUser.name)}</b>.`
+            : `✅ Your Telegram ID (<code>${escapeHtml(telegramUserId)}</code>) is already linked to <b>${escapeHtml(linkedUser.name)}</b>.`
+          : isAr
+          ? `<b>ربط ملفك الشخصي بتيليغرام</b>\n\n` +
+            `الخيار 1: <a href="${escapeHtml(widgetUrl)}">تسجيل الدخول عبر تيليغرام (OIDC)</a>\n` +
+            `الخيار 2: انسخ رمز <code>OS-XXXX</code> من مساحة العضو وأرسل <code>/connect OS-XXXX</code>`
           : `<b>Link Your Telegram Profile</b>\n\n` +
             `Option 1: <a href="${escapeHtml(widgetUrl)}">Sign in with Telegram (OIDC)</a>\n` +
             `Option 2: Copy code <code>OS-XXXX</code> from Member Space and reply <code>/connect OS-XXXX</code>`,
         parse_mode: 'HTML',
         reply_markup: widgetUrl.startsWith('https://') && !linkedUser
-          ? { inline_keyboard: [[{ text: '⚡ Sign in with Telegram', url: widgetUrl }]] }
+          ? { inline_keyboard: [[{ text: isAr ? '⚡ تسجيل الدخول عبر تيليغرام' : '⚡ Sign in with Telegram', url: widgetUrl }]] }
           : undefined
       };
     }
@@ -966,7 +1351,7 @@ export async function processTelegramUpdate(
       if (telegramUserId && cbChatId !== undefined) {
         dbOperations.clearBotConversationState('telegram', telegramUserId, String(cbChatId), env);
       }
-      await answerCallback(token, cb.id, 'Cancelled');
+      await answerCallback(token, cb.id, isAr ? 'تم الإلغاء' : 'Cancelled', false, env);
       logCallback('ok');
       return {
         method: 'sendMessage',
@@ -1000,6 +1385,7 @@ export async function processTelegramUpdate(
       !cbData.startsWith('menu_offer_help') &&
       !cbData.startsWith('menu_tasks') &&
       !cbData.startsWith('menu_events') &&
+      !cbData.startsWith('menu_polls') &&
       !cbData.startsWith('menu_info') &&
       !cbData.startsWith('req_view:') &&
       !cbData.startsWith('tsk_view:') &&
@@ -1012,9 +1398,24 @@ export async function processTelegramUpdate(
     }
 
     // Private DM Privacy Guard for Personal Actions in Public Groups
-    if (isGroupChat && (cbData === 'menu_mytasks' || cbData === 'menu_passport' || cbData === 'menu_mycontributions')) {
+    if (
+      isGroupChat &&
+      (cbData === 'menu_mytasks' ||
+        cbData === 'menu_passport' ||
+        cbData === 'menu_mycontributions' ||
+        cbData === 'menu_notifications' ||
+        cbData === 'menu_commitments')
+    ) {
       const targetKey =
-        cbData === 'menu_mytasks' ? 'mytasks' : cbData === 'menu_mycontributions' ? 'mycontributions' : 'passport';
+        cbData === 'menu_mytasks'
+          ? 'mytasks'
+          : cbData === 'menu_mycontributions'
+          ? 'mycontributions'
+          : cbData === 'menu_notifications'
+          ? 'notifications'
+          : cbData === 'menu_commitments'
+          ? 'commitments'
+          : 'passport';
       let dmResult: { ok: boolean; error?: string; needsBotStart?: boolean } = { ok: false };
       if (linkedUser && community) {
         const dmContent =
@@ -1022,6 +1423,10 @@ export async function processTelegramUpdate(
             ? renderPrivateMyTasksText(linkedUser, community, isAr)
             : targetKey === 'mycontributions'
             ? renderPrivateMyContributionsText(linkedUser, community, appUrl, isAr)
+            : targetKey === 'notifications'
+            ? renderNotificationsText(linkedUser, community, isAr)
+            : targetKey === 'commitments'
+            ? renderPrivateCommitmentsText(linkedUser, community, isAr)
             : renderPrivatePassportText(linkedUser, community, appUrl, isAr);
         dmResult = await sendTelegramDirectMessage(telegramUserId, dmContent.text, dmContent.buttons, env);
       }
@@ -1034,9 +1439,25 @@ export async function processTelegramUpdate(
       );
       logCallback('ok');
       const subjectLabelAr =
-        targetKey === 'mytasks' ? 'مهامك الشخصية' : targetKey === 'mycontributions' ? 'مساهماتك' : 'جواز العضو الخاص بك';
+        targetKey === 'mytasks'
+          ? 'مهامك الشخصية'
+          : targetKey === 'mycontributions'
+          ? 'مساهماتك'
+          : targetKey === 'notifications'
+          ? 'إشعاراتك الخاصة'
+          : targetKey === 'commitments'
+          ? 'التزاماتك الخاصة'
+          : 'جواز العضو الخاص بك';
       const subjectLabelEn =
-        targetKey === 'mytasks' ? 'personal tasks' : targetKey === 'mycontributions' ? 'personal contributions' : 'passport details';
+        targetKey === 'mytasks'
+          ? 'personal tasks'
+          : targetKey === 'mycontributions'
+          ? 'personal contributions'
+          : targetKey === 'notifications'
+          ? 'private notifications'
+          : targetKey === 'commitments'
+          ? 'private commitments'
+          : 'passport details';
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
@@ -1250,10 +1671,23 @@ export async function processTelegramUpdate(
       };
     }
 
-    // Help Request Wizard Callback Triggers
-    if (cbData === 'menu_new_request' && linkedUser) {
-      if (!isBotServiceEnabled(community, 'telegram', 'helpRequests')) {
-        await answerCallback(token, cb.id, 'Help Requests are disabled', true);
+    if (cbData === 'menu_polls' || cbData.startsWith('menu_polls:')) {
+      await answerCallback(token, cb.id, isAr ? 'تم تحميل التصويتات' : 'Polls loaded', false, env);
+      logCallback('ok');
+      return renderPollsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData.startsWith('poll_vote:') && linkedUser) {
+      const parts = cbData.split(':');
+      const pollId = parts[1];
+      const altId = parts[2];
+      const poll = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
+      if (!poll) {
+        await answerCallback(token, cb.id, isAr ? 'الاستطلاع غير موجود' : 'Poll not found', true, env);
+        return { ok: true };
+      }
+      if (poll.status === 'closed') {
+        await answerCallback(token, cb.id, isAr ? 'هذا التصويت مغلق بالفعل' : 'Poll is already closed', true, env);
         return { ok: true };
       }
       const access = resolveCommunityAccessForBot(db, linkedUser, community, {
@@ -1261,7 +1695,170 @@ export async function processTelegramUpdate(
         platform: 'telegram'
       });
       if (!access.ok) {
-        await answerCallback(token, cb.id, access.error, true);
+        await answerCallback(token, cb.id, access.error, true, env);
+        return { ok: true };
+      }
+      const mamPoll = await trackMonthlyActiveMemberForCommunity({
+        communityId: community.id,
+        userId: linkedUser.id,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!mamPoll.allowed) {
+        await answerCallback(token, cb.id, mamPoll.memberMessage || MEMBER_CAPACITY_MESSAGE, true, env);
+        return { ok: true };
+      }
+      dbOperations.castVote(pollId, altId, linkedUser.id);
+      await answerCallback(token, cb.id, isAr ? 'تم تسجيل صوتك!' : 'Vote recorded!', false, env);
+      logCallback('ok');
+      return renderPollsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData.startsWith('poll_close:') && linkedUser) {
+      const pollId = cbData.slice('poll_close:'.length);
+      const poll = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
+      if (!poll) {
+        await answerCallback(token, cb.id, isAr ? 'الاستطلاع غير موجود' : 'Poll not found', true, env);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community);
+      if (!access.ok || (!access.isStaff && poll.creatorId !== linkedUser.id)) {
+        await answerCallback(token, cb.id, isAr ? 'فقط المشرفون أو منشئ الاستطلاع يمكنهم إغلاقه' : 'Only staff or the poll creator can close this poll', true, env);
+        return { ok: true };
+      }
+      dbOperations.closePoll(pollId, linkedUser.id);
+      await answerCallback(token, cb.id, isAr ? 'تم إغلاق التصويت' : 'Poll closed', false, env);
+      logCallback('ok');
+      return renderPollsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData.startsWith('poll_plan:') && linkedUser) {
+      const pollId = cbData.slice('poll_plan:'.length);
+      const poll = db.polls.find((p) => p.id === pollId && p.communityId === community.id);
+      if (!poll) {
+        await answerCallback(token, cb.id, isAr ? 'الاستطلاع غير موجود' : 'Poll not found', true, env);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community);
+      if (!access.ok || !access.isStaff) {
+        await answerCallback(token, cb.id, isAr ? 'فقط المشرفون يمكنهم تحويل التصويت إلى خطة' : 'Only staff can convert polls to execution plans', true, env);
+        return { ok: true };
+      }
+      const conv = dbOperations.convertPollToPlan(
+        poll.id,
+        linkedUser.id,
+        poll.question,
+        isAr ? 'خطة تنفيذ معتمدة عبر تصويت تيليغرام' : 'Execution plan converted from Telegram Poll2Plan decision'
+      );
+      if (!conv) {
+        await answerCallback(token, cb.id, 'Failed to convert poll', true, env);
+        return { ok: true };
+      }
+      await answerCallback(token, cb.id, isAr ? 'تم إنشاء خطة التنفيذ!' : 'Execution plan created!', false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `✅ <b>تم تحويل التصويت إلى خطة تنفيذ!</b>\n\n• <b>الخطة</b>: ${escapeHtml(conv.plan.title)}\n• <b>المعرّف</b>: <code>${escapeHtml(conv.plan.id)}</code>`
+          : `✅ <b>Poll Converted to Execution Plan!</b>\n\n• <b>Plan</b>: ${escapeHtml(conv.plan.title)}\n• <b>Plan ID</b>: <code>${escapeHtml(conv.plan.id)}</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, `menu_polls:${community.id}`, isAr) }
+      };
+    }
+
+    if ((cbData === 'menu_offers' || cbData.startsWith('menu_offers:')) && linkedUser) {
+      await answerCallback(token, cb.id, isAr ? 'تم تحميل العروض' : 'Offers loaded', false, env);
+      logCallback('ok');
+      return renderOffersView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_notifications' && linkedUser) {
+      await answerCallback(token, cb.id, isAr ? 'الإشعارات' : 'Notifications', false, env);
+      const view = renderNotificationsText(linkedUser, community, isAr);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    if (cbData === 'notif_read_all' && linkedUser) {
+      db.notifications.filter((n) => n.userId === linkedUser.id && !n.read).forEach((n) => {
+        dbOperations.markNotificationRead(n.id);
+      });
+      await answerCallback(token, cb.id, isAr ? 'تم تعليم الكل كمقروء' : 'Marked all read', false, env);
+      const view = renderNotificationsText(linkedUser, community, isAr);
+      logCallback('ok');
+      return {
+        method: cbMsgId ? 'editMessageText' : 'sendMessage',
+        chat_id: cbChatId,
+        message_id: cbMsgId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
+      };
+    }
+
+    if (cbData === 'menu_commitments' && linkedUser) {
+      await answerCallback(token, cb.id, isAr ? 'التزاماتي' : 'My commitments', false, env);
+      const view = renderPrivateCommitmentsText(linkedUser, community, isAr);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    if (cbData.startsWith('commit_ok:') && linkedUser) {
+      const commitmentId = cbData.slice('commit_ok:'.length);
+      const com = db.commitments.find((c) => c.id === commitmentId && c.communityId === community.id);
+      if (!com) {
+        await answerCallback(token, cb.id, isAr ? 'الالتزام غير موجود' : 'Commitment not found', true, env);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community);
+      const canConfirm =
+        com.committedById === linkedUser.id ||
+        com.expectingDeliveryId === linkedUser.id ||
+        Boolean(access.ok && access.isStaff);
+      if (!canConfirm) {
+        await answerCallback(token, cb.id, isAr ? 'غير مصرح لك بتأكيد هذا الالتزام' : 'Not authorized to confirm this commitment', true, env);
+        return { ok: true };
+      }
+      dbOperations.updateCommitmentStatus(com.id, linkedUser.id, 'fulfilled', 'Confirmed via Telegram Bot');
+      await answerCallback(token, cb.id, isAr ? 'تم تأكيد الالتزام!' : 'Commitment fulfilled!', false, env);
+      const view = renderPrivateCommitmentsText(linkedUser, community, isAr);
+      logCallback('ok');
+      return {
+        method: cbMsgId ? 'editMessageText' : 'sendMessage',
+        chat_id: cbChatId,
+        message_id: cbMsgId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    // Help Request Wizard Callback Triggers
+    if (cbData === 'menu_new_request' && linkedUser) {
+      if (!isBotServiceEnabled(community, 'telegram', 'helpRequests')) {
+        await answerCallback(token, cb.id, isAr ? 'طلبات المساعدة معطلة حالياً' : 'Help Requests are disabled', true, env);
+        return { ok: true };
+      }
+      const access = resolveCommunityAccessForBot(db, linkedUser, community, {
+        autoJoinIfExternalGroup: isGroupChat,
+        platform: 'telegram'
+      });
+      if (!access.ok) {
+        await answerCallback(token, cb.id, access.error, true, env);
         logCallback('rejected', access.error);
         return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(access.error)}`, parse_mode: 'HTML' };
       }
@@ -1275,16 +1872,16 @@ export async function processTelegramUpdate(
         payload: { communityId: community.id },
         ttlMinutes: 30
       });
-      await answerCallback(token, cb.id, 'Starting Help Request wizard');
+      await answerCallback(token, cb.id, isAr ? 'بدء معالج طلب المساعدة' : 'Starting Help Request wizard', false, env);
       logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text:
-          `🆘 <b>New Help Request — Step 1/4</b> (${escapeHtml(community.name)})\n\n` +
-          `Reply with a concise <b>Title</b> for your help request (or send /cancel to abort):`,
+        text: isAr
+          ? `🆘 <b>طلب مساعدة جديد — الخطوة 1/4</b> (${escapeHtml(community.name)})\n\nأرسل <b>عنواناً مختصراً</b> لطلبك (أو /cancel للإلغاء):`
+          : `🆘 <b>New Help Request — Step 1/4</b> (${escapeHtml(community.name)})\n\nReply with a concise <b>Title</b> for your help request (or send /cancel to abort):`,
         parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
       };
     }
 
@@ -1292,7 +1889,7 @@ export async function processTelegramUpdate(
       const priority = cbData.slice('wiz_hr_pri:'.length) as NeedSignalRequest['priority'];
       const st = dbOperations.getBotConversationState('telegram', telegramUserId, String(cbChatId));
       if (!st || st.flow !== 'help_request') {
-        await answerCallback(token, cb.id, 'Wizard expired. Run /help_request again.', true);
+        await answerCallback(token, cb.id, isAr ? 'انتهت الجلسة. شغّل /help_request مجدداً.' : 'Wizard expired. Run /help_request again.', true, env);
         return { ok: true };
       }
       const updated = dbOperations.setBotConversationState({
@@ -1305,23 +1902,28 @@ export async function processTelegramUpdate(
         payload: { ...st.payload, priority },
         ttlMinutes: 30
       });
-      await answerCallback(token, cb.id, `Priority: ${priority}`);
+      await answerCallback(token, cb.id, `${isAr ? 'الأولوية' : 'Priority'}: ${priority}`, false, env);
       logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text:
-          `📋 <b>Confirm Help Request — Final Review</b>\n\n` +
-          `• <b>Title</b>: ${escapeHtml(updated.payload.title)}\n` +
-          `• <b>Description</b>: ${escapeHtml(updated.payload.description)}\n` +
-          `• <b>Skills</b>: ${escapeHtml((updated.payload.skills || []).join(', ') || 'General')}\n` +
-          `• <b>Priority</b>: <code>${escapeHtml(priority.toUpperCase())}</code>`,
+        text: isAr
+          ? `📋 <b>تأكيد طلب المساعدة — المراجعة النهائية</b>\n\n` +
+            `• <b>العنوان</b>: ${escapeHtml(updated.payload.title)}\n` +
+            `• <b>الوصف</b>: ${escapeHtml(updated.payload.description)}\n` +
+            `• <b>المهارات</b>: ${escapeHtml((updated.payload.skills || []).join(', ') || 'عام')}\n` +
+            `• <b>الأولوية</b>: <code>${escapeHtml(priority.toUpperCase())}</code>`
+          : `📋 <b>Confirm Help Request — Final Review</b>\n\n` +
+            `• <b>Title</b>: ${escapeHtml(updated.payload.title)}\n` +
+            `• <b>Description</b>: ${escapeHtml(updated.payload.description)}\n` +
+            `• <b>Skills</b>: ${escapeHtml((updated.payload.skills || []).join(', ') || 'General')}\n` +
+            `• <b>Priority</b>: <code>${escapeHtml(priority.toUpperCase())}</code>`,
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
             [
-              { text: '✅ Publish Request', callback_data: 'wiz_hr_confirm' },
-              { text: '❌ Cancel', callback_data: 'wiz_cancel' }
+              { text: isAr ? '✅ نشر الطلب' : '✅ Publish Request', callback_data: 'wiz_hr_confirm' },
+              { text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }
             ]
           ]
         }
@@ -1709,24 +2311,29 @@ export async function processTelegramUpdate(
         return { ok: true };
       }
       const author = db.users.find((u) => u.id === cnt.memberId);
-      await answerCallback(token, cb.id, 'Contribution review card');
+      await answerCallback(token, cb.id, isAr ? 'بطاقة مراجعة المساهمة' : 'Contribution review card', false, env);
       logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text:
-          `🔍 <b>Contribution Review</b>\n\n` +
-          `• <b>Title</b>: ${escapeHtml(cnt.title)}\n` +
-          `• <b>Member</b>: ${escapeHtml(author?.name || cnt.memberId)}\n` +
-          `• <b>Status</b>: <code>${escapeHtml(cnt.reviewStatus)}</code>\n` +
-          `• <b>Evidence</b>: ${escapeHtml(cnt.evidence[0]?.url || 'N/A')}`,
+        text: isAr
+          ? `🔍 <b>مراجعة المساهمة</b>\n\n` +
+            `• <b>العنوان</b>: ${escapeHtml(cnt.title)}\n` +
+            `• <b>العضو</b>: ${escapeHtml(author?.name || cnt.memberId)}\n` +
+            `• <b>الحالة</b>: <code>${escapeHtml(cnt.reviewStatus)}</code>\n` +
+            `• <b>الدليل</b>: ${escapeHtml(cnt.evidence[0]?.url || 'غير متوفر')}`
+          : `🔍 <b>Contribution Review</b>\n\n` +
+            `• <b>Title</b>: ${escapeHtml(cnt.title)}\n` +
+            `• <b>Member</b>: ${escapeHtml(author?.name || cnt.memberId)}\n` +
+            `• <b>Status</b>: <code>${escapeHtml(cnt.reviewStatus)}</code>\n` +
+            `• <b>Evidence</b>: ${escapeHtml(cnt.evidence[0]?.url || 'N/A')}`,
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
             [
-              { text: '✅ Approve', callback_data: safeCallbackData(`rev_ok:${cnt.id}`) },
-              { text: '📝 Request Info', callback_data: safeCallbackData(`rev_info:${cnt.id}`) },
-              { text: '❌ Reject', callback_data: safeCallbackData(`rev_rej:${cnt.id}`) }
+              { text: isAr ? '✅ اعتماد' : '✅ Approve', callback_data: safeCallbackData(`rev_ok:${cnt.id}`) },
+              { text: isAr ? '📝 طلب توضيح' : '📝 Request Info', callback_data: safeCallbackData(`rev_info:${cnt.id}`) },
+              { text: isAr ? '❌ رفض' : '❌ Reject', callback_data: safeCallbackData(`rev_rej:${cnt.id}`) }
             ],
             ...buildNavFooter(hubLink, undefined, isAr)
           ]
@@ -1745,16 +2352,18 @@ export async function processTelegramUpdate(
         explicitEnv: env
       });
       if (!res.ok) {
-        await answerCallback(token, cb.id, res.error, true);
+        await answerCallback(token, cb.id, res.error, true, env);
         logCallback('rejected', res.error);
         return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
       }
-      await answerCallback(token, cb.id, 'Contribution verified!');
+      await answerCallback(token, cb.id, isAr ? 'تم اعتماد المساهمة!' : 'Contribution verified!', false, env);
       logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text: `✅ <b>Contribution Verified!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b> has been verified by ${escapeHtml(linkedUser.name)} and synced to Member Passport & TrustGraph.`,
+        text: isAr
+          ? `✅ <b>تم اعتماد المساهمة بنجاح!</b>\n\nتم توثيق <b>${escapeHtml(res.contribution.title)}</b> بواسطة ${escapeHtml(linkedUser.name)} ومزامنتها مع الجواز و TrustGraph.`
+          : `✅ <b>Contribution Verified!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b> has been verified by ${escapeHtml(linkedUser.name)} and synced to Member Passport & TrustGraph.`,
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
       };
@@ -1765,12 +2374,14 @@ export async function processTelegramUpdate(
       const decision = cbData.startsWith('rev_rej:') ? 'rejected' : 'revision_requested';
       const access = resolveCommunityAccessForBot(db, linkedUser, community);
       if (!access.ok || !access.isReviewer) {
-        await answerCallback(token, cb.id, 'Reviewer or Owner permission required', true);
+        await answerCallback(token, cb.id, isAr ? 'صلاحية المراجع أو المالك مطلوبة' : 'Reviewer or Owner permission required', true, env);
         logCallback('rejected', 'Unauthorized contribution review');
         return {
           method: 'sendMessage',
           chat_id: cbChatId,
-          text: `⛔ Only community owners or reviewers can ${decision === 'rejected' ? 'reject' : 'request info on'} contributions.`,
+          text: isAr
+            ? `⛔ فقط مالك المجتمع أو المراجعون المعتمدون يمكنهم ${decision === 'rejected' ? 'رفض المساهمة' : 'طلب تعديل عليها'}.`
+            : `⛔ Only community owners or reviewers can ${decision === 'rejected' ? 'reject' : 'request info on'} contributions.`,
           parse_mode: 'HTML'
         };
       }
@@ -1784,17 +2395,20 @@ export async function processTelegramUpdate(
         payload: { communityId: community.id, contributionId: contribId, decision },
         ttlMinutes: 20
       });
-      await answerCallback(token, cb.id, 'Reply with feedback reason');
+      await answerCallback(token, cb.id, isAr ? 'أرسل سبب المراجعة' : 'Reply with feedback reason', false, env);
       logCallback('ok');
       return {
         method: 'sendMessage',
         chat_id: cbChatId,
-        text:
-          decision === 'rejected'
-            ? `❌ <b>Reject Contribution</b>\n\nPlease reply with the <b>rejection reason</b> to send to the contributor:`
-            : `📝 <b>Request Revision / More Info</b>\n\nPlease reply with what details or evidence updates are needed:`,
+        text: isAr
+          ? decision === 'rejected'
+            ? `❌ <b>رفض المساهمة</b>\n\nأرسل <b>سبب الرفض</b> ليصل للعضو:`
+            : `📝 <b>طلب تعديل / تفاصيل إضافية</b>\n\nأرسل التوضيح المطلوب من العضو:`
+          : decision === 'rejected'
+          ? `❌ <b>Reject Contribution</b>\n\nPlease reply with the <b>rejection reason</b> to send to the contributor:`
+          : `📝 <b>Request Revision / More Info</b>\n\nPlease reply with what details or evidence updates are needed:`,
         parse_mode: 'HTML',
-        reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
       };
     }
 
@@ -1803,21 +2417,125 @@ export async function processTelegramUpdate(
       const eventId = cbData.slice('rsvp_evt:'.length);
       const res = await toggleBotEventRsvp({ community, actor: linkedUser, eventId, explicitEnv: env });
       if (!res.ok) {
-        await answerCallback(token, cb.id, res.error, true);
+        await answerCallback(token, cb.id, res.error, true, env);
         return { ok: true };
       }
-      await answerCallback(token, cb.id, res.attending ? 'RSVP confirmed!' : 'RSVP removed');
+      await answerCallback(token, cb.id, res.attending ? (isAr ? 'تم تأكيد الحضور!' : 'RSVP confirmed!') : isAr ? 'تم إلغاء الحضور' : 'RSVP removed', false, env);
       logCallback('ok');
       return renderEventsView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
     }
 
-    await answerCallback(token, cb.id, 'Unknown button action', true);
+    await answerCallback(token, cb.id, isAr ? 'إجراء غير معروف' : 'Unknown button action', true, env);
     logCallback('rejected', `Unknown callback ${cbData}`);
     return { ok: true };
   }
 
-  // 2. Handle Standard Messages, Edited Messages, and Channel Posts
-  const message = rawBody?.message || rawBody?.edited_message || rawBody?.channel_post;
+  // 1b. Handle Linked Telegram Channel Posts (no message.from user)
+  if (rawBody?.channel_post && rawBody.channel_post.chat) {
+    const post = rawBody.channel_post;
+    const chanChatId = String(post.chat.id || '').trim();
+    const postText = String(post.text || post.caption || '').trim();
+    const chanTitle = String(post.chat.title || 'Telegram Channel');
+    const isArPost = detectIsArabic(postText, undefined);
+    const channelComm = findCommunityForExternalChat(db, 'telegram', chanChatId);
+
+    if (!channelComm || !postText) {
+      dbOperations.addBotInteractionLog({
+        platform: 'telegram',
+        communityId: channelComm?.id,
+        chatId: chanChatId,
+        interactionType: 'message',
+        actionName: 'channel_post',
+        status: channelComm ? 'ok' : 'rejected',
+        errorMessage: channelComm ? 'Empty channel post' : 'Unlinked Telegram channel',
+        latencyMs: Date.now() - startedAt
+      });
+      return { ok: true, ignored: true };
+    }
+
+    const ownerUser = db.users.find((u) => u.id === channelComm.ownerId) || db.users[0];
+    const reqMatch = postText.match(/^(?:\/request|\[request\]|\[طلب\])\s*(.+)$/i);
+    const pollMatch = postText.match(/^(?:\/poll|\[poll\]|\[تصويت\])\s*(.+)$/i);
+
+    if (reqMatch && ownerUser) {
+      const parts = reqMatch[1].split('|').map((s) => s.trim()).filter(Boolean);
+      const title = parts[0] || reqMatch[1].slice(0, 120);
+      const description = parts[1] || `Submitted via ${chanTitle} Telegram Channel post.`;
+      await submitBotHelpRequest({
+        community: channelComm,
+        actor: ownerUser,
+        title,
+        description,
+        skills: [],
+        priority: 'medium',
+        explicitEnv: env
+      });
+    } else if (pollMatch && ownerUser) {
+      const parts = pollMatch[1].split('|').map((s) => s.trim()).filter(Boolean);
+      const question = parts[0] || pollMatch[1];
+      const alts = parts.slice(1).map((txt, idx) => ({ id: `alt_ch_${idx + 1}_${Date.now()}`, text: txt, votes: [] }));
+      if (alts.length >= 2) {
+        dbOperations.createPoll({
+          communityId: channelComm.id,
+          creatorId: ownerUser.id,
+          question,
+          alternatives: alts
+        });
+      }
+    } else if (ownerUser) {
+      const nowIso = new Date().toISOString();
+      const firstLine = postText.split('\n')[0]?.trim() || postText.slice(0, 80);
+      if (!db.announcements) db.announcements = [];
+      db.announcements.unshift({
+        id: `ann_ch_${Date.now()}`,
+        communityId: channelComm.id,
+        authorId: ownerUser.id,
+        title: firstLine.slice(0, 120),
+        message: postText.slice(0, 2000),
+        category: 'update',
+        pinned: false,
+        channels: { inApp: true, discord: false, telegram: true },
+        deliveryStatus: { inApp: 'sent', discord: 'skipped_not_configured', telegram: 'sent' },
+        createdAt: nowIso
+      });
+      const memberIds = Array.from(
+        new Set(
+          db.memberships
+            .filter((m) => m.communityId === channelComm.id && isMembershipActive(m))
+            .map((m) => m.userId)
+            .concat(channelComm.ownerId)
+        )
+      );
+      memberIds.forEach((uid, idx) => {
+        db.notifications.unshift({
+          id: `ntf_tgch_${Date.now()}_${idx}`,
+          userId: uid,
+          communityId: channelComm.id,
+          title: isArPost ? `منشور قناة ${chanTitle}: ${firstLine.slice(0, 50)}` : `Channel ${chanTitle}: ${firstLine.slice(0, 50)}`,
+          message: postText.slice(0, 220),
+          linkUrl: '/hub',
+          type: 'event',
+          read: false,
+          channelAttempts: { inApp: true, discord: false, telegram: true },
+          createdAt: nowIso
+        });
+      });
+    }
+
+    dbOperations.addBotInteractionLog({
+      platform: 'telegram',
+      communityId: channelComm.id,
+      chatId: chanChatId,
+      interactionType: 'message',
+      actionName: reqMatch ? 'channel_post:request' : pollMatch ? 'channel_post:poll' : 'channel_post:announcement',
+      status: 'ok',
+      latencyMs: Date.now() - startedAt
+    });
+    return { ok: true };
+  }
+
+  // 2. Handle Standard Messages and Edited Messages
+  const message = rawBody?.message || rawBody?.edited_message;
   if (!message || !message.chat) {
     return { ok: true, ignored: true };
   }
@@ -1836,8 +2554,11 @@ export async function processTelegramUpdate(
   const normalizedCmd = rawText.split(/\s+/)[0]?.split('@')[0]?.toLowerCase() || '';
   const argsText = rawText.replace(/^\/\S+\s*/, '').trim();
 
-  const linkedUser = resolveLinkedBotUser(db, 'telegram', telegramUserId);
-  const community = resolveActiveCommunity(isGroupChat, chatId, linkedUser);
+  const trustedMiniAppUser = options?.trustedMiniAppUserId
+    ? db.users.find((u) => u.id === options.trustedMiniAppUserId) || null
+    : null;
+  const linkedUser = trustedMiniAppUser || resolveLinkedBotUser(db, 'telegram', telegramUserId);
+  const community = resolveActiveCommunity(isGroupChat, chatId, linkedUser, options?.selectedCommunityId);
   const hubLink = community ? `${appUrl}/l/${getCommunityHubSlug(community, db.links)}` : appUrl;
   const multiCommCount = linkedUser ? getUserCommunitiesForBot(db, linkedUser.id).length : 0;
 
@@ -2133,16 +2854,114 @@ export async function processTelegramUpdate(
         return {
           method: 'sendMessage',
           chat_id: chatId,
-          text:
-            `✅ <b>Review Decision Recorded</b>\n\n` +
-            `• <b>Contribution</b>: ${escapeHtml(res.contribution.title)}\n` +
-            `• <b>Decision</b>: <code>${escapeHtml(res.contribution.reviewStatus)}</code>\n` +
-            `• <b>Note</b>: ${escapeHtml(rawText)}`,
+          text: isAr
+            ? `✅ <b>تم تسجيل قرار المراجعة</b>\n\n` +
+              `• <b>المساهمة</b>: ${escapeHtml(res.contribution.title)}\n` +
+              `• <b>القرار</b>: <code>${escapeHtml(res.contribution.reviewStatus)}</code>\n` +
+              `• <b>الملاحظة</b>: ${escapeHtml(rawText)}`
+            : `✅ <b>Review Decision Recorded</b>\n\n` +
+              `• <b>Contribution</b>: ${escapeHtml(res.contribution.title)}\n` +
+              `• <b>Decision</b>: <code>${escapeHtml(res.contribution.reviewStatus)}</code>\n` +
+              `• <b>Note</b>: ${escapeHtml(rawText)}`,
           parse_mode: 'HTML',
           reply_markup: { inline_keyboard: buildNavFooter(targetHubLink, undefined, isAr) }
         };
       }
+
+      if (activeState.flow === 'poll_create') {
+        if (activeState.step === 'question') {
+          if (rawText.length < 4) {
+            return {
+              method: 'sendMessage',
+              chat_id: chatId,
+              text: isAr ? '⚠️ سؤال التصويت قصير جداً. أرسل سؤالاً واضحاً أو /cancel:' : '⚠️ Poll question is too short. Reply with a clear question or /cancel:',
+              parse_mode: 'HTML'
+            };
+          }
+          dbOperations.setBotConversationState({
+            platform: 'telegram',
+            externalUserId: telegramUserId,
+            chatId: String(chatId),
+            communityId: targetComm.id,
+            flow: 'poll_create',
+            step: 'options',
+            payload: { communityId: targetComm.id, question: rawText },
+            ttlMinutes: 30
+          });
+          logMessage('ok', 'wizard:poll_create:question');
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: isAr
+              ? `🗳️ <b>إنشاء استطلاع — الخطوة 2/2</b>\nأرسل خيارات التصويت مفصولة بفاصلة أو <code>|</code> (خيارين على الأقل):`
+              : `🗳️ <b>Create Poll — Step 2/2</b>\nReply with comma or <code>|</code> separated options (minimum 2):`,
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+          };
+        }
+        if (activeState.step === 'options') {
+          const opts = rawText
+            .split(/\||,|،/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (opts.length < 2) {
+            return {
+              method: 'sendMessage',
+              chat_id: chatId,
+              text: isAr ? '⚠️ يلزم خياران على الأقل مفصولان بفاصلة أو | :' : '⚠️ Please provide at least 2 options separated by commas or | :',
+              parse_mode: 'HTML'
+            };
+          }
+          const createdPoll = dbOperations.createPoll({
+            communityId: targetComm.id,
+            creatorId: linkedUser.id,
+            question: String(activeState.payload.question),
+            questionAr: isAr ? String(activeState.payload.question) : undefined,
+            alternatives: opts.slice(0, 5).map((txt, idx) => ({
+              id: `alt_${idx + 1}_${Date.now()}`,
+              text: txt,
+              votes: []
+            }))
+          });
+          dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+          logMessage('ok', `wizard:poll_create:${createdPoll.id}`);
+          return renderPollsView(targetComm, linkedUser, appUrl, chatId, isAr);
+        }
+      }
     }
+  }
+
+  // Unhandled plain text inside Mini App Agent -> provide guided interactive agent suggestions
+  if (rawText && !rawText.startsWith('/') && options?.isMiniApp && linkedUser && community) {
+    logMessage('ok', 'miniapp_agent:guide');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr
+        ? `🤖 <b>وكيل مجتمع ${escapeHtml(community.name)}</b>\n\nلم أفهم "<i>${escapeHtml(shortLabel(rawText, 48))}</i>" كأمر مباشر. يمكنك كتابة كلمات مثل: <code>مهامي</code>، <code>الطلبات</code>، <code>تصويت</code>، <code>طلب مساعدة: عنوان الطلب</code>، أو اختيار إجراء من الأزرار بالأسفل:`
+        : `🤖 <b>${escapeHtml(community.name)} Bot Agent</b>\n\nI didn't recognize "<i>${escapeHtml(shortLabel(rawText, 48))}</i>" as a direct command. Try phrases like <code>my tasks</code>, <code>open requests</code>, <code>new request: Fix bug</code>, <code>polls</code>, or tap a quick action below:`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: isAr ? '🆘 الطلبات' : '🆘 Open Requests', callback_data: safeCallbackData(`menu_requests:${community.id}`) },
+            { text: isAr ? '📋 المهام' : '📋 Tasks', callback_data: safeCallbackData(`menu_tasks:${community.id}`) }
+          ],
+          [
+            { text: isAr ? '➕ طلب مساعدة' : '➕ New Help Request', callback_data: 'menu_new_request' },
+            { text: isAr ? '📤 تسليم مساهمة' : '📤 Log Contribution', callback_data: 'menu_contribution' }
+          ],
+          [
+            { text: isAr ? '🎯 مهامي' : '🎯 My Tasks', callback_data: 'menu_mytasks' },
+            { text: isAr ? '🗳️ التصويتات' : '🗳️ Polls', callback_data: safeCallbackData(`menu_polls:${community.id}`) }
+          ],
+          [
+            { text: isAr ? '📅 الفعاليات' : '📅 Events', callback_data: safeCallbackData(`menu_events:${community.id}`) },
+            { text: isAr ? '🏠 القائمة الرئيسية' : '🏠 Main Hub', callback_data: 'menu_home' }
+          ]
+        ]
+      }
+    };
   }
 
   // Non-command group chatter -> ignore silently
@@ -2202,6 +3021,38 @@ export async function processTelegramUpdate(
       };
     }
 
+    if (startArg === 'notifications') {
+      if (!linkedUser) return buildLinkAccountReply(chatId, appUrl, isAr, isAr ? 'الإشعارات' : 'Notifications');
+      if (!community) {
+        return { method: 'sendMessage', chat_id: chatId, text: isAr ? `انضم إلى مجتمع عبر ${escapeHtml(appUrl)} أولاً.` : `Join a community at ${escapeHtml(appUrl)} first.`, parse_mode: 'HTML' };
+      }
+      const view = renderNotificationsText(linkedUser, community, isAr);
+      logMessage('ok', '/start:notifications');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    if (startArg === 'commitments') {
+      if (!linkedUser) return buildLinkAccountReply(chatId, appUrl, isAr, isAr ? 'الالتزامات' : 'Commitments');
+      if (!community) {
+        return { method: 'sendMessage', chat_id: chatId, text: isAr ? `انضم إلى مجتمع عبر ${escapeHtml(appUrl)} أولاً.` : `Join a community at ${escapeHtml(appUrl)} first.`, parse_mode: 'HTML' };
+      }
+      const view = renderPrivateCommitmentsText(linkedUser, community, isAr);
+      logMessage('ok', '/start:commitments');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: view.text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
     if (startArg === 'requests' && linkedUser && community) {
       logMessage('ok', '/start:requests');
       return renderRequestsView(community, linkedUser, appUrl, chatId, isAr);
@@ -2215,6 +3066,11 @@ export async function processTelegramUpdate(
     if (startArg === 'events' && linkedUser && community) {
       logMessage('ok', '/start:events');
       return renderEventsView(community, linkedUser, appUrl, chatId, isAr);
+    }
+
+    if (startArg === 'polls' && community) {
+      logMessage('ok', '/start:polls');
+      return renderPollsView(community, linkedUser, appUrl, chatId, isAr);
     }
 
     if (!community) {
@@ -2246,12 +3102,17 @@ export async function processTelegramUpdate(
             `• /hub — مركز المجتمع التفاعلي\n` +
             `• /requests — تصفح الطلبات وتقديم المساعدة\n` +
             `• /help_request — معالج إنشاء طلب مساعدة\n` +
+            `• /offers — مراجعة والرد على عروض المساعدة\n` +
             `• /tasks — تصفح المهام والتطوع وتنفيذها\n` +
             `• /mytasks — مهامك المسندة (خاص)\n` +
             `• /mycontributions — مساهماتك وحالة مراجعتها (خاص)\n` +
+            `• /commitments — التزامات PromiseGraph الخاصة بك\n` +
             `• /passport — جواز المساهم الخاص بك\n` +
             `• /contribution — معالج تسليم إثبات المساهمة\n` +
+            `• /polls — التصويت على القرارات\n` +
+            `• /poll — إنشاء استطلاع قرار جديد\n` +
             `• /events — عرض الفعاليات وتسجيل الحضور\n` +
+            `• /notifications — إشعاراتك الخاصة\n` +
             `• /info — معلومات وقوانين المجتمع\n` +
             `• /connect — ربط الحساب أو المجموعة\n` +
             `• /status — حالة البوت والـ Webhook والصلاحيات\n` +
@@ -2260,18 +3121,23 @@ export async function processTelegramUpdate(
             `• /hub (or /community) — Interactive community hub\n` +
             `• /requests — Browse requests & offer help\n` +
             `• /help_request — Guided help request wizard\n` +
+            `• /offers — Review & decide on assistance offers\n` +
             `• /tasks — Browse tasks, view details & volunteer\n` +
             `• /mytasks — Private view of your assigned tasks\n` +
             `• /mycontributions — Private view of your contributions & reviews\n` +
+            `• /commitments — Private PromiseGraph commitments\n` +
             `• /passport — Private view of your Member Passport\n` +
             `• /contribution — Submit evidence wizard\n` +
+            `• /polls — Vote & inspect community polls\n` +
+            `• /poll — Launch a community decision poll\n` +
             `• /events — View events & RSVP\n` +
+            `• /notifications — Private inbox notifications\n` +
             `• /info — Community overview & rules\n` +
             `• /connect — Link Telegram profile or group\n` +
             `• /status — Check bot, webhook & group permission status\n` +
             `• /cancel — Abort any active wizard`,
         parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount)
+        reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount, { allowWebApp: !isGroupChat })
       };
     }
 
@@ -2591,29 +3457,58 @@ export async function processTelegramUpdate(
     };
   }
 
-  // Group DM Privacy Boundary for /mytasks, /mycontributions, and /passport
+  // Group DM Privacy Boundary for /mytasks, /mycontributions, /passport, /notifications, and /commitments
   if (
     isGroupChat &&
-    (normalizedCmd === '/mytasks' || normalizedCmd === '/mycontributions' || normalizedCmd === '/contributions' || normalizedCmd === '/passport')
+    (normalizedCmd === '/mytasks' ||
+      normalizedCmd === '/mycontributions' ||
+      normalizedCmd === '/contributions' ||
+      normalizedCmd === '/passport' ||
+      normalizedCmd === '/notifications' ||
+      normalizedCmd === '/commitments')
   ) {
     const key =
       normalizedCmd === '/mytasks'
         ? 'mytasks'
         : normalizedCmd === '/mycontributions' || normalizedCmd === '/contributions'
         ? 'mycontributions'
+        : normalizedCmd === '/notifications'
+        ? 'notifications'
+        : normalizedCmd === '/commitments'
+        ? 'commitments'
         : 'passport';
     const dmView =
       key === 'mytasks'
         ? renderPrivateMyTasksText(linkedUser, community, isAr)
         : key === 'mycontributions'
         ? renderPrivateMyContributionsText(linkedUser, community, appUrl, isAr)
+        : key === 'notifications'
+        ? renderNotificationsText(linkedUser, community, isAr)
+        : key === 'commitments'
+        ? renderPrivateCommitmentsText(linkedUser, community, isAr)
         : renderPrivatePassportText(linkedUser, community, appUrl, isAr);
     const dmRes = await sendTelegramDirectMessage(telegramUserId, dmView.text, dmView.buttons, env);
     logMessage('ok', `${normalizedCmd}:privacy_dm`);
     const labelAr =
-      key === 'mytasks' ? 'قائمة مهامك الخاصة' : key === 'mycontributions' ? 'مساهماتك الخاصة' : 'جواز العضو الخاص بك';
+      key === 'mytasks'
+        ? 'قائمة مهامك الخاصة'
+        : key === 'mycontributions'
+        ? 'مساهماتك الخاصة'
+        : key === 'notifications'
+        ? 'إشعاراتك الخاصة'
+        : key === 'commitments'
+        ? 'التزاماتك الخاصة'
+        : 'جواز العضو الخاص بك';
     const labelEn =
-      key === 'mytasks' ? 'personal task queue' : key === 'mycontributions' ? 'personal contributions' : 'Member Passport';
+      key === 'mytasks'
+        ? 'personal task queue'
+        : key === 'mycontributions'
+        ? 'personal contributions'
+        : key === 'notifications'
+        ? 'private notifications'
+        : key === 'commitments'
+        ? 'private commitments'
+        : 'Member Passport';
     return {
       method: 'sendMessage',
       chat_id: chatId,
@@ -2722,16 +3617,107 @@ export async function processTelegramUpdate(
     };
   }
 
+  if (normalizedCmd === '/polls') {
+    logMessage('ok', '/polls');
+    return renderPollsView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/poll') {
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim()).filter(Boolean);
+      const question = parts[0] || '';
+      const optionTexts = parts.slice(1);
+      if (!question || optionTexts.length < 2) {
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAr
+            ? `⚠️ صيغة سريعة غير مكتملة. استخدم: <code>/poll السؤال | خيار 1 | خيار 2</code> أو أرسل <code>/poll</code> للمعالج التفاعلي.`
+            : `⚠️ Incomplete format. Use: <code>/poll Question | Option 1 | Option 2</code> or send <code>/poll</code> for the guided wizard.`,
+          parse_mode: 'HTML'
+        };
+      }
+      dbOperations.createPoll({
+        communityId: community.id,
+        creatorId: linkedUser.id,
+        question,
+        questionAr: isAr ? question : undefined,
+        alternatives: optionTexts.slice(0, 5).map((txt, idx) => ({
+          id: `alt_${idx + 1}_${Date.now()}`,
+          text: txt,
+          votes: []
+        }))
+      });
+      logMessage('ok', '/poll:direct');
+      return renderPollsView(community, linkedUser, appUrl, chatId, isAr);
+    }
+
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      chatId: String(chatId),
+      communityId: community.id,
+      flow: 'poll_create',
+      step: 'question',
+      payload: { communityId: community.id },
+      ttlMinutes: 30
+    });
+    logMessage('ok', '/poll:wizard_start');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr
+        ? `🗳️ <b>إنشاء استطلاع Poll2Plan — الخطوة 1/2</b>\nأرسل <b>سؤال التصويت</b> (أو /cancel):`
+        : `🗳️ <b>Create Poll2Plan Poll — Step 1/2</b>\nReply with the <b>Decision Question</b> (or /cancel):`,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+    };
+  }
+
+  if (normalizedCmd === '/offers') {
+    logMessage('ok', '/offers');
+    return renderOffersView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/notifications') {
+    const view = renderNotificationsText(linkedUser, community, isAr);
+    logMessage('ok', '/notifications');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: view.text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+    };
+  }
+
+  if (normalizedCmd === '/commitments') {
+    const view = renderPrivateCommitmentsText(linkedUser, community, isAr);
+    logMessage('ok', '/commitments');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: view.text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+    };
+  }
+
   if (normalizedCmd === '/help_request') {
     if (!isBotServiceEnabled(community, 'telegram', 'helpRequests')) {
-      return { method: 'sendMessage', chat_id: chatId, text: '⚠️ Help Requests are disabled in bot settings.', parse_mode: 'HTML' };
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr ? '⚠️ طلبات المساعدة معطلة في إعدادات البوت.' : '⚠️ Help Requests are disabled in bot settings.',
+        parse_mode: 'HTML'
+      };
     }
     if (argsText) {
       const parts = argsText.split('|').map((s) => s.trim());
       const title = parts[0] || '';
       const priCandidate = (parts[1] || 'medium').toLowerCase();
       const priority = (['low', 'medium', 'high', 'urgent'].includes(priCandidate) ? priCandidate : 'medium') as NeedSignalRequest['priority'];
-      const description = parts[2] || `${title} — requested via Telegram Bot`;
+      const description = parts[2] || `${title} — ${isAr ? 'مُرسل عبر بوت تيليغرام' : 'requested via Telegram Bot'}`;
       const res = await submitBotHelpRequest({
         community,
         actor: linkedUser,
@@ -2749,7 +3735,9 @@ export async function processTelegramUpdate(
       return {
         method: 'sendMessage',
         chat_id: chatId,
-        text: `✅ <b>Help Request Created!</b>\n\n<b>${escapeHtml(res.request.title)}</b> [<code>${escapeHtml(priority.toUpperCase())}</code>]`,
+        text: isAr
+          ? `✅ <b>تم إنشاء طلب المساعدة!</b>\n\n<b>${escapeHtml(res.request.title)}</b> [<code>${escapeHtml(priority.toUpperCase())}</code>]`
+          : `✅ <b>Help Request Created!</b>\n\n<b>${escapeHtml(res.request.title)}</b> [<code>${escapeHtml(priority.toUpperCase())}</code>]`,
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: buildNavFooter(hubLink, `menu_requests:${community.id}`, isAr) }
       };
@@ -2770,22 +3758,27 @@ export async function processTelegramUpdate(
     return {
       method: 'sendMessage',
       chat_id: chatId,
-      text:
-        `🆘 <b>New Help Request — Step 1/4</b> (${escapeHtml(community.name)})\n\n` +
-        `Reply with a concise <b>Title</b> for your help request (or /cancel):`,
+      text: isAr
+        ? `🆘 <b>طلب مساعدة جديد — الخطوة 1/4</b> (${escapeHtml(community.name)})\n\nأرسل <b>عنواناً مختصراً</b> لطلبك (أو /cancel):`
+        : `🆘 <b>New Help Request — Step 1/4</b> (${escapeHtml(community.name)})\n\nReply with a concise <b>Title</b> for your help request (or /cancel):`,
       parse_mode: 'HTML',
-      reply_markup: { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
     };
   }
 
   if (normalizedCmd === '/contribution') {
     if (!isBotServiceEnabled(community, 'telegram', 'contributions')) {
-      return { method: 'sendMessage', chat_id: chatId, text: '⚠️ Contributions are disabled in bot settings.', parse_mode: 'HTML' };
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr ? '⚠️ تسليم المساهمات معطل في إعدادات البوت.' : '⚠️ Contributions are disabled in bot settings.',
+        parse_mode: 'HTML'
+      };
     }
     if (argsText) {
       const parts = argsText.split('|').map((s) => s.trim());
       const evidenceUrl = parts[0] || '';
-      const summary = parts[1] || 'Deliverable submitted via Telegram Bot';
+      const summary = parts[1] || (isAr ? 'مساهمة مُسلمة عبر بوت تيليغرام' : 'Deliverable submitted via Telegram Bot');
       const res = await submitBotContribution({
         community,
         actor: linkedUser,
@@ -2802,7 +3795,9 @@ export async function processTelegramUpdate(
       return {
         method: 'sendMessage',
         chat_id: chatId,
-        text: `✅ <b>Contribution Logged!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b>\nEvidence: ${escapeHtml(evidenceUrl)}`,
+        text: isAr
+          ? `✅ <b>تم تسجيل المساهمة!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b>\nالدليل: ${escapeHtml(evidenceUrl)}`
+          : `✅ <b>Contribution Logged!</b>\n\n<b>${escapeHtml(res.contribution.title)}</b>\nEvidence: ${escapeHtml(evidenceUrl)}`,
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: buildNavFooter(hubLink, undefined, isAr) }
       };
@@ -2825,15 +3820,17 @@ export async function processTelegramUpdate(
     return {
       method: 'sendMessage',
       chat_id: chatId,
-      text: `📤 <b>Log Contribution — Step 1/3</b>\nChoose a task or log a standalone deliverable:`,
+      text: isAr
+        ? `📤 <b>تسليم مساهمة — الخطوة 1/3</b>\nاختر مهمة أو سجّل مساهمة مستقلة:`
+        : `📤 <b>Log Contribution — Step 1/3</b>\nChoose a task or log a standalone deliverable:`,
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: [
           ...myTasks.map((t) => [
             { text: `📋 ${shortLabel(t.title, 26)}`, callback_data: safeCallbackData(`wiz_cnt_task:${t.id}`) }
           ]),
-          [{ text: '📝 Standalone Contribution', callback_data: 'wiz_cnt_task:standalone' }],
-          [{ text: '❌ Cancel', callback_data: 'wiz_cancel' }]
+          [{ text: isAr ? '📝 مساهمة مستقلة' : '📝 Standalone Contribution', callback_data: 'wiz_cnt_task:standalone' }],
+          [{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]
         ]
       }
     };
@@ -2844,7 +3841,9 @@ export async function processTelegramUpdate(
   return {
     method: 'sendMessage',
     chat_id: chatId,
-    text: `❌ Unknown command <code>${escapeHtml(normalizedCmd || rawText)}</code>. Run /help to see supported commands.`,
+    text: isAr
+      ? `❌ أمر غير معروف: <code>${escapeHtml(normalizedCmd || rawText)}</code>. أرسل /help لعرض الأوامر المدعومة.`
+      : `❌ Unknown command <code>${escapeHtml(normalizedCmd || rawText)}</code>. Run /help to see supported commands.`,
     parse_mode: 'HTML'
   };
 }

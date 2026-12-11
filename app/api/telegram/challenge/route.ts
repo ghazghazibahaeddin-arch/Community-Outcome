@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
+import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
@@ -9,6 +10,11 @@ import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
+    const csrf = verifyCsrfProtection(req, env);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, error: csrf.reason || 'CSRF validation failed' }, { status: 403 });
+    }
+
     const parsedBody = await safeParseJsonBody<{ communityId?: string; groupId?: string }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
@@ -70,7 +76,10 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const challenge = dbOperations.createGroupConnectionChallenge(communityId, actorId, 'telegram');
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+    }
 
     return NextResponse.json({
       success: true,

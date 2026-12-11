@@ -842,6 +842,7 @@ export function verifyCommunityEntitlement(
     | 'advanced_automations'
     | 'scheduled_publishing'
     | 'advanced_analytics'
+    | 'advanced_trustgraph'
     | 'custom_branding'
     | 'api_webhooks'
     | 'community_shield_advanced',
@@ -956,15 +957,24 @@ export function verifyCommunityEntitlement(
     case 'advanced_automations':
     case 'scheduled_publishing':
     case 'advanced_analytics':
+    case 'advanced_trustgraph':
     case 'custom_branding':
     case 'api_webhooks':
     case 'community_shield_advanced':
       if (!isPro) {
+        const label =
+          feature === 'advanced_trustgraph'
+            ? 'Advanced TrustGraph mutual attestations require Community Pro.'
+            : feature === 'community_shield_advanced'
+              ? 'Advanced Community Shield dispute appeals and tribunal resolution require Community Pro.'
+              : feature === 'advanced_analytics'
+                ? 'Advanced Analytics, recovery insights, and CSV exports require Community Pro.'
+                : 'This feature requires Community Pro.';
         return {
           allowed: false,
           currentTier: 'free',
           upgradeUrl,
-          reason: 'This feature requires Community Pro. Upgrade in Owner Billing to unlock Pro capabilities.'
+          reason: `${label} Upgrade in Owner Billing to unlock Pro capabilities.`
         };
       }
       return { allowed: true, currentTier: 'pro' };

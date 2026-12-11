@@ -759,18 +759,25 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
             {isRtl ? 'تقديم عرض مساعدة على الطلبات المفتوحة' : 'Offer Assistance on Open Requests'}
           </h3>
-          {openRequests.map((r) => (
-            <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold text-white">{r.title}</span>
-                <button
-                  type="button"
-                  onClick={() => setOfferReqId(offerReqId === r.id ? null : r.id)}
-                  className="rounded-md bg-emerald-600/20 border border-emerald-500/40 px-3 py-1 text-xs font-semibold text-emerald-300"
-                >
-                  {offerReqId === r.id ? (isRtl ? 'إلغاء' : 'Cancel') : (isRtl ? 'تقديم عرض' : 'Offer Service')}
-                </button>
-              </div>
+          {openRequests.map((r) => {
+            const isOwnRequest = Boolean(authUser && r.creatorId === authUser.id);
+            return (
+              <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-white">{r.title}</span>
+                  <button
+                    type="button"
+                    disabled={isOwnRequest}
+                    onClick={() => setOfferReqId(offerReqId === r.id ? null : r.id)}
+                    className="rounded-md bg-emerald-600/20 border border-emerald-500/40 px-3 py-1 text-xs font-semibold text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {isOwnRequest
+                      ? isRtl ? 'طلبك' : 'Your Request'
+                      : offerReqId === r.id
+                        ? isRtl ? 'إلغاء' : 'Cancel'
+                        : isRtl ? 'تقديم عرض' : 'Offer Service'}
+                  </button>
+                </div>
               {offerReqId === r.id && (
                 <div className="space-y-2 pt-2 border-t border-slate-800">
                   <textarea
@@ -817,8 +824,9 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
                   </div>
                 </div>
               )}
-            </div>
-          ))}
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -1642,31 +1650,34 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
           <h4 className="text-xs font-bold text-slate-400 uppercase">
             {isRtl ? 'طلبات المساعدة المشتركة بين المجتمعات' : 'Shared Cross-Community Requests'}
           </h4>
-          {(crossReqs.length > 0 ? crossReqs : openRequests).map((r) => (
-            <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 flex items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-bold text-white">{r.title}</div>
-                <div className="text-[11px] text-slate-400">{r.visibility} · {r.priority}</div>
+          {(crossReqs.length > 0 ? crossReqs : openRequests).map((r) => {
+            const isOwnRequest = Boolean(authUser && r.creatorId === authUser.id);
+            return (
+              <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-white">{r.title}</div>
+                  <div className="text-[11px] text-slate-400">{r.visibility} · {r.priority}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!authUser || isOwnRequest || busyId === r.id}
+                  onClick={() =>
+                    runBusy(r.id, async () => {
+                      const ok = await onAction(
+                        'submit_offer',
+                        { requestId: r.id, communityId: r.communityId, proposedHelp: 'Cross-community partner offer via Action Link' },
+                        isRtl ? 'تم إرسال عرض التعاون المشترك!' : 'Cross-community assistance offer sent!'
+                      );
+                      if (ok) await onRecordCompletion();
+                    })
+                  }
+                  className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                >
+                  {isOwnRequest ? (isRtl ? 'طلبك' : 'Your Request') : (isRtl ? 'تقديم دعم' : 'Offer Cross-Help')}
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={!authUser || busyId === r.id}
-                onClick={() =>
-                  runBusy(r.id, async () => {
-                    const ok = await onAction(
-                      'submit_offer',
-                      { requestId: r.id, communityId: r.communityId, proposedHelp: 'Cross-community partner offer via Action Link' },
-                      isRtl ? 'تم إرسال عرض التعاون المشترك!' : 'Cross-community assistance offer sent!'
-                    );
-                    if (ok) await onRecordCompletion();
-                  })
-                }
-                className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-              >
-                {isRtl ? 'تقديم دعم' : 'Offer Cross-Help'}
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     );
@@ -1940,28 +1951,31 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
             <HandHelping className="h-4 w-4" />
             <span>{isRtl ? `طلبات المساعدة المفتوحة (${openRequests.length})` : `Active NeedSignal Requests (${openRequests.length})`}</span>
           </div>
-          {openRequests.slice(0, 4).map((r) => (
-            <div key={r.id} className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1.5">
-              <div className="text-xs font-semibold text-white">{r.title}</div>
-              <button
-                type="button"
-                disabled={!authUser || busyId === r.id}
-                onClick={() =>
-                  runBusy(r.id, async () => {
-                    const ok = await onAction(
-                      'submit_offer',
-                      { requestId: r.id, communityId: community.id, proposedHelp: `Offer sent via ${community.name} Hub` },
-                      isRtl ? 'تم إرسال العرض بنجاح!' : 'Help offer recorded!'
-                    );
-                    if (ok) await onRecordCompletion();
-                  })
-                }
-                className="rounded bg-emerald-600/25 border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-600/40 disabled:opacity-40"
-              >
-                {isRtl ? 'تقديم مساعدة' : 'Offer Help'}
-              </button>
-            </div>
-          ))}
+          {openRequests.slice(0, 4).map((r) => {
+            const isOwnRequest = Boolean(authUser && r.creatorId === authUser.id);
+            return (
+              <div key={r.id} className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1.5">
+                <div className="text-xs font-semibold text-white">{r.title}</div>
+                <button
+                  type="button"
+                  disabled={!authUser || isOwnRequest || busyId === r.id}
+                  onClick={() =>
+                    runBusy(r.id, async () => {
+                      const ok = await onAction(
+                        'submit_offer',
+                        { requestId: r.id, communityId: community.id, proposedHelp: `Offer sent via ${community.name} Hub` },
+                        isRtl ? 'تم إرسال العرض بنجاح!' : 'Help offer recorded!'
+                      );
+                      if (ok) await onRecordCompletion();
+                    })
+                  }
+                  className="rounded bg-emerald-600/25 border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-600/40 disabled:opacity-40"
+                >
+                  {isOwnRequest ? (isRtl ? 'طلبك' : 'Your Request') : (isRtl ? 'تقديم مساعدة' : 'Offer Help')}
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2">

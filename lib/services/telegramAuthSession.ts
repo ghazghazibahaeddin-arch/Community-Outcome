@@ -222,7 +222,12 @@ export async function completeVerifiedTelegramAuth(
   if (pendingTicket) {
     nextUrl = `/api/auth/telegram/entry?ticket=${encodeURIComponent(pendingTicket)}`;
   } else if (safeReturnTo) {
-    nextUrl = safeReturnTo;
+    if (linkedExisting && !/[?&]connected=/.test(safeReturnTo)) {
+      const joiner = safeReturnTo.includes('?') ? '&' : '?';
+      nextUrl = `${safeReturnTo}${joiner}connected=telegram`;
+    } else {
+      nextUrl = safeReturnTo;
+    }
   } else if (inviteCode) {
     nextUrl = `/?tab=member&invite=${encodeURIComponent(inviteCode)}&login_success=true&provider=telegram`;
   } else if (intent === 'owner' && ownsAnyCommunity) {

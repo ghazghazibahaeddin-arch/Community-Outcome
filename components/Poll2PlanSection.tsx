@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { translations } from '@/lib/i18n';
 import { Poll, Commitment, Community, User, Language, UserRole } from '@/lib/types';
-import { ArrowRight, Plus, CheckCircle, Clock, XCircle } from 'lucide-react';
+import { ArrowRight, Plus, CheckCircle, Clock, XCircle, Lock } from 'lucide-react';
 
 interface Poll2PlanSectionProps {
   polls: Poll[];
@@ -169,6 +169,33 @@ export const Poll2PlanSection: React.FC<Poll2PlanSectionProps> = ({
       onRefresh();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Network error converting poll to plan.' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleClosePoll = async (pollId: string) => {
+    setFeedback(null);
+    setIsSubmitting(true);
+    try {
+      const res = await fetch('/api/data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'close_poll',
+          payload: { pollId }
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setFeedback({ type: 'error', text: data.error || (isRtl ? 'تعذر إغلاق التصويت.' : 'Failed to close poll.') });
+        return;
+      }
+      setFeedback({ type: 'success', text: isRtl ? 'تم إغلاق التصويت واعتماد النتيجة الفائزة.' : 'Poll closed and winning choice recorded.' });
+      onRefresh();
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Network error closing poll.' });
     } finally {
       setIsSubmitting(false);
     }
@@ -506,17 +533,28 @@ export const Poll2PlanSection: React.FC<Poll2PlanSectionProps> = ({
                         {new Date(poll.createdAt).toLocaleDateString()}
                       </span>
                       {poll.status === 'open' && isStaff && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConvertingPollId(poll.id);
-                            setPlanTitle(poll.question);
-                          }}
-                          className="flex items-center gap-1.5 font-semibold text-indigo-400 hover:text-indigo-300"
-                        >
-                          <ArrowRight className="h-3.5 w-3.5" />
-                          <span>{isRtl ? 'تحويل القرار إلى خطة تنفيذ' : 'Convert Decision to Execution Plan'}</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleClosePoll(poll.id)}
+                            className="flex items-center gap-1 font-semibold text-amber-300 hover:text-amber-200 disabled:opacity-50"
+                          >
+                            <Lock className="h-3.5 w-3.5" />
+                            <span>{isRtl ? 'إغلاق التصويت' : 'Close Poll'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConvertingPollId(poll.id);
+                              setPlanTitle(poll.question);
+                            }}
+                            className="flex items-center gap-1.5 font-semibold text-indigo-400 hover:text-indigo-300"
+                          >
+                            <ArrowRight className="h-3.5 w-3.5" />
+                            <span>{isRtl ? 'تحويل القرار إلى خطة تنفيذ' : 'Convert Decision to Execution Plan'}</span>
+                          </button>
+                        </div>
                       )}
                       {poll.executionPlanId && (
                         <span className="text-emerald-400 font-mono text-[11px] flex items-center gap-1">

@@ -171,6 +171,7 @@ export default function HomePage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [subscription, setSubscription] = useState<CommunitySubscription | undefined>(undefined);
   const [entitlements, setEntitlements] = useState<any>(undefined);
+  const [analyticsRestricted, setAnalyticsRestricted] = useState<boolean>(false);
   const [billingWorkspace, setBillingWorkspace] = useState<BillingWorkspace | undefined>(undefined);
   const [workspaceSummary, setWorkspaceSummary] = useState<WorkspaceSummary | undefined>(undefined);
   const [ownedCommunities, setOwnedCommunities] = useState<Community[]>([]);
@@ -615,6 +616,7 @@ export default function HomePage() {
         setAppointments(d.appointments || []);
         setSubscription(d.subscription || undefined);
         setEntitlements(d.entitlements || undefined);
+        setAnalyticsRestricted(Boolean(d.analyticsRestricted));
         setBillingWorkspace(d.billingWorkspace || undefined);
         setWorkspaceSummary(d.workspaceSummary || undefined);
         setOwnedCommunities(d.ownedCommunities || []);
@@ -640,6 +642,11 @@ export default function HomePage() {
               setCurrentCommunityId(firstOwned.id);
               setCurrentUserRole('community_owner');
               setWorkspaceMode('owner');
+              setIsOnboardingOpen(false);
+            } else if (wantsOwner && !firstOwned && accessibleComms.length === 0) {
+              setWorkspaceMode('owner');
+              setOnboardingInitialPath('owner');
+              setIsOnboardingOpen(true);
             } else if (!explicitTabRef.current && !['platform_admin', 'community_owner', 'admin'].includes(resolvedRole)) {
               setWorkspaceMode('member');
               if (routingHint === 'select_community' || routingHint === 'no_community') {
@@ -655,39 +662,8 @@ export default function HomePage() {
           setCurrentUserRole('guest');
         }
 
-        const activeUserId = d.authUser?.id || '';
         const persistedNotifs: NotificationItem[] = Array.isArray(d.notifications) ? d.notifications : [];
-        if (persistedNotifs.length > 0 || !activeUserId || !foundComm) {
-          setNotifications(persistedNotifs);
-        } else {
-          const fallbackNotifs: NotificationItem[] = [
-            ...((d.requests || []).slice(0, 2).map((r: NeedSignalRequest): NotificationItem => ({
-              id: `ntf_req_${r.id}`,
-              userId: activeUserId,
-              communityId: r.communityId || foundComm.id,
-              title: `New NeedSignal Request: ${r.title}`,
-              message: `Priority: ${r.priority}. Match category: ${r.category}`,
-              type: 'request',
-              linkUrl: '/requests',
-              read: false,
-              channelAttempts: { inApp: true, discord: false, telegram: false },
-              createdAt: r.createdAt
-            }))),
-            ...((d.contributions || []).filter((c: Contribution) => c.reviewStatus === 'verified').slice(0, 2).map((c: Contribution): NotificationItem => ({
-              id: `ntf_cnt_${c.id}`,
-              userId: activeUserId,
-              communityId: c.communityId || foundComm.id,
-              title: `Outcome Verified: ${c.title}`,
-              message: `Verified and minted to the Trust Ledger`,
-              type: 'review',
-              linkUrl: '/trust',
-              read: true,
-              channelAttempts: { inApp: true, discord: false, telegram: false },
-              createdAt: c.createdAt || c.submissionDate
-            })))
-          ];
-          setNotifications(fallbackNotifs);
-        }
+        setNotifications(persistedNotifs);
       }
     } catch (err: any) {
       setStatusBanner({ type: 'error', text: err?.message || 'Failed to load Community OS state.' });
@@ -980,6 +956,9 @@ export default function HomePage() {
             window.location.assign(safeReturnTo);
             return;
           }
+          explicitTabRef.current = true;
+          explicitWorkspaceIntentRef.current = defaultWorkspace;
+          hasAppliedInitialRoleRef.current = false;
           setAuthUser(user);
           setWorkspaceMode(defaultWorkspace);
           const ownedByUser = communities.filter((c) => c.ownerId === user.id);
@@ -989,10 +968,11 @@ export default function HomePage() {
             setCurrentUserRole('community_owner');
             setOnboardingInitialPath(undefined);
             setIsOnboardingOpen(Boolean(isNewSignup));
-          } else if (isNewSignup || (defaultWorkspace === 'owner' && ownedByUser.length === 0)) {
+          } else if (isNewSignup) {
             setOnboardingInitialPath(defaultWorkspace);
             setIsOnboardingOpen(true);
           } else {
+            setOnboardingInitialPath(undefined);
             setIsOnboardingOpen(false);
             setCurrentCommunityId('');
           }
@@ -1500,6 +1480,7 @@ export default function HomePage() {
                       currentUser={currentUser}
                       currentUserRole={currentUserRole}
                       users={users}
+                      entitlements={entitlements}
                       lang={lang}
                       onRefresh={() => fetchData(currentCommunityId)}
                     />
@@ -1544,10 +1525,12 @@ export default function HomePage() {
                   {activeTab === 'analytics' && currentCommunity && (
                     <OwnerAnalyticsSection
                       analytics={analytics}
+                      analyticsRestricted={analyticsRestricted}
                       recoveryCandidates={recoveryCandidates}
                       agentKits={agentKits}
                       community={currentCommunity}
                       currentUser={currentUser}
+                      entitlements={entitlements}
                       lang={lang}
                       onRefresh={() => fetchData(currentCommunityId)}
                     />

@@ -93,8 +93,9 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
         body: JSON.stringify({
           action: 'simulate_discord_command',
           payload: {
+            communityId: community.id,
             commandName: selectedCommand,
-            role: 'member',
+            role: currentUserRole,
             inputParams: commandInput
           }
         })
@@ -196,12 +197,14 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-              <span className="text-[11px] text-slate-500 uppercase block mb-1">DC-3 GuildTest Engine</span>
+              <span className="text-[11px] text-slate-500 uppercase block mb-1">DC-3 Diagnostic Runs</span>
               <span className="text-sm font-bold text-white font-mono block">
-                {discordTests.length} Commands Tested
+                {discordTests.length} Checks Logged
               </span>
               <span className="text-[11px] text-emerald-400 font-mono mt-1 block">
-                100% Passed
+                {discordTests.length > 0
+                  ? `${Math.round((discordTests.filter((dt) => dt.passed).length / discordTests.length) * 100)}% Passed`
+                  : 'No runs yet'}
               </span>
             </div>
           </div>

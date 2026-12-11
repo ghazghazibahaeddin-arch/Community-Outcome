@@ -52,7 +52,12 @@ export async function GET(req: NextRequest, _context?: any) {
     }
 
     const appId = env.DISCORD_APPLICATION_ID || '1565501338597462099';
-    const permissions = '277025774752';
+    const permissions = (
+      BigInt('277025774752') |
+      BigInt(0x10000000) | // MANAGE_ROLES
+      BigInt(0x800000000) | // CREATE_PUBLIC_THREADS
+      BigInt(0x4000000000) // SEND_MESSAGES_IN_THREADS
+    ).toString();
     const nonce = crypto.randomBytes(16).toString('hex');
     const userSessionSuffix = authUser ? authUser.id : 'anon';
     const targetCommState = communityId || 'userauth';
@@ -84,7 +89,8 @@ export async function GET(req: NextRequest, _context?: any) {
           requiredScopes: isUserMode ? ['identify', 'guilds', 'email'] : ['bot', 'applications.commands'],
           requiredPermissions: [
             'View Channels (VIEW_CHANNEL)',
-            'Send Messages & Threads',
+            'Send Messages & Threads (CREATE_PUBLIC_THREADS, SEND_MESSAGES_IN_THREADS)',
+            'Manage Roles for Skill & Role Sync (MANAGE_ROLES)',
             'Embed Links & Previews',
             'Attach Files & Evidence',
             'Read Message History',
@@ -134,6 +140,11 @@ export async function POST(req: NextRequest, _context?: any) {
       tasksChannelName?: string;
       announcementsChannelId?: string;
       announcementsChannelName?: string;
+      forumRequestsChannelId?: string;
+      forumTasksChannelId?: string;
+      autoThreadsForRequests?: boolean;
+      autoThreadsForTasks?: boolean;
+      autoRoleSync?: boolean;
     }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
@@ -149,7 +160,12 @@ export async function POST(req: NextRequest, _context?: any) {
       tasksChannelId,
       tasksChannelName,
       announcementsChannelId,
-      announcementsChannelName
+      announcementsChannelName,
+      forumRequestsChannelId,
+      forumTasksChannelId,
+      autoThreadsForRequests,
+      autoThreadsForTasks,
+      autoRoleSync
     } = parsedBody.data;
 
     if (!communityId) {
@@ -239,6 +255,11 @@ export async function POST(req: NextRequest, _context?: any) {
       if (tasksChannelName !== undefined) comm.discordConfig.tasksChannelName = tasksChannelName || undefined;
       if (announcementsChannelId !== undefined) comm.discordConfig.announcementsChannelId = announcementsChannelId || undefined;
       if (announcementsChannelName !== undefined) comm.discordConfig.announcementsChannelName = announcementsChannelName || undefined;
+      if (forumRequestsChannelId !== undefined) comm.discordConfig.forumRequestsChannelId = forumRequestsChannelId || undefined;
+      if (forumTasksChannelId !== undefined) comm.discordConfig.forumTasksChannelId = forumTasksChannelId || undefined;
+      if (autoThreadsForRequests !== undefined) comm.discordConfig.autoThreadsForRequests = Boolean(autoThreadsForRequests);
+      if (autoThreadsForTasks !== undefined) comm.discordConfig.autoThreadsForTasks = Boolean(autoThreadsForTasks);
+      if (autoRoleSync !== undefined) comm.discordConfig.autoRoleSync = Boolean(autoRoleSync);
       comm.discordConfig.missingPermissions = check.missingPermissions;
       comm.discordConfig.status =
         check.missingPermissions.length === 0 ? 'connected_and_verified' : 'connected_with_restricted_permissions';

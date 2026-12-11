@@ -1,0 +1,1454 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Script from 'next/script';
+import Link from 'next/link';
+import {
+  Award,
+  Bell,
+  Bot,
+  Calendar,
+  CheckCircle2,
+  ClipboardCheck,
+  ExternalLink,
+  Globe,
+  HandHelping,
+  Handshake,
+  Lock,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  Vote,
+  X
+} from 'lucide-react';
+import {
+  Commitment,
+  Community,
+  CommunityEvent,
+  Language,
+  NeedSignalRequest,
+  NotificationItem,
+  Offer,
+  PlanTask,
+  Poll,
+  User
+} from '@/lib/types';
+
+interface TelegramWebAppInstance {
+  initData?: string;
+  initDataUnsafe?: {
+    user?: {
+      id?: number;
+      first_name?: string;
+      username?: string;
+      language_code?: string;
+    };
+    start_param?: string;
+  };
+  ready?: () => void;
+  expand?: () => void;
+  close?: () => void;
+  openLink?: (url: string) => void;
+}
+
+interface AgentButton {
+  text: string;
+  callbackData?: string;
+  url?: string;
+}
+
+interface AgentMessage {
+  id: string;
+  sender: 'bot' | 'user';
+  text: string;
+  isHtml?: boolean;
+  messageId?: number;
+  buttons?: AgentButton[][];
+  timestamp: string;
+}
+
+type MiniTab = 'agent' | 'requests' | 'tasks' | 'polls' | 'events' | 'inbox';
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&rarr;/g, '→')
+    .replace(/&larr;/g, '←');
+}
+
+function isSafeExternalHref(rawHref: string): boolean {
+  const trimmed = rawHref.trim();
+  if (trimmed.startsWith('/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && parsed.hostname === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safe deterministic parser for Telegram HTML subset (<b>, <strong>, <i>, <em>, <code>, <u>, <s>, <a href>, <br>)
+ * without dangerouslySetInnerHTML.
+ */
+function renderTelegramHtmlNodes(html: string, keyPrefix = 'tg'): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const normalized = String(html || '').replace(/<br\s*\/?>/gi, '\n');
+  const tokenRegex = /<(b|strong|i|em|code|pre|u|s|a)(\s+[^>]*)?>([\s\S]*?)<\/\1>/i;
+
+  let remaining = normalized;
+  let idx = 0;
+
+  while (remaining.length > 0) {
+    const match = tokenRegex.exec(remaining);
+    if (!match) {
+      nodes.push(
+        <React.Fragment key={`${keyPrefix}-txt-${idx++}`}>{decodeHtmlEntities(remaining)}</React.Fragment>
+      );
+      break;
+    }
+
+    if (match.index > 0) {
+      nodes.push(
+        <React.Fragment key={`${keyPrefix}-txt-${idx++}`}>
+          {decodeHtmlEntities(remaining.slice(0, match.index))}
+        </React.Fragment>
+      );
+    }
+
+    const tag = match[1].toLowerCase();
+    const attrs = match[2] || '';
+    const inner = match[3] || '';
+    const childNodes = renderTelegramHtmlNodes(inner, `${keyPrefix}-${idx}`);
+
+    if (tag === 'b' || tag === 'strong') {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-white">
+          {childNodes}
+        </strong>
+      );
+    } else if (tag === 'i' || tag === 'em') {
+      nodes.push(
+        <em key={`${keyPrefix}-i-${idx++}`} className="italic text-slate-300">
+          {childNodes}
+        </em>
+      );
+    } else if (tag === 'code' || tag === 'pre') {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${idx++}`}
+          className="rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[11px] text-sky-300 border border-slate-800/80"
+        >
+          {childNodes}
+        </code>
+      );
+    } else if (tag === 'u') {
+      nodes.push(
+        <span key={`${keyPrefix}-u-${idx++}`} className="underline">
+          {childNodes}
+        </span>
+      );
+    } else if (tag === 's') {
+      nodes.push(
+        <span key={`${keyPrefix}-s-${idx++}`} className="line-through text-slate-500">
+          {childNodes}
+        </span>
+      );
+    } else if (tag === 'a') {
+      const hrefMatch = attrs.match(/href\s*=\s*["']([^"']+)["']/i);
+      const rawHref = hrefMatch ? decodeHtmlEntities(hrefMatch[1]) : '';
+      if (rawHref && isSafeExternalHref(rawHref)) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-a-${idx++}`}
+            href={rawHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
+          >
+            {childNodes}
+          </a>
+        );
+      } else {
+        nodes.push(<React.Fragment key={`${keyPrefix}-a-${idx++}`}>{childNodes}</React.Fragment>);
+      }
+    } else {
+      nodes.push(<React.Fragment key={`${keyPrefix}-x-${idx++}`}>{childNodes}</React.Fragment>);
+    }
+
+    remaining = remaining.slice(match.index + match[0].length);
+  }
+
+  return nodes;
+}
+
+export default function TelegramMiniAppPage() {
+  const [lang, setLang] = useState<Language>('en');
+  const [activeTab, setActiveTab] = useState<MiniTab>('agent');
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [communities, setCommunities] = useState<Community[]>([]);
+  const [selectedCommId, setSelectedCommId] = useState<string>('');
+  const [requests, setRequests] = useState<NeedSignalRequest[]>([]);
+  const [offers, setOffers] = useState<Offer[]>([]);
+  const [tasks, setTasks] = useState<PlanTask[]>([]);
+  const [polls, setPolls] = useState<Poll[]>([]);
+  const [events, setEvents] = useState<CommunityEvent[]>([]);
+  const [commitments, setCommitments] = useState<Commitment[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+
+  const [isBooting, setIsBooting] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Bot Agent Conversation State
+  const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
+  const [agentInput, setAgentInput] = useState('');
+  const [isAgentBusy, setIsAgentBusy] = useState(false);
+  const [activeWizard, setActiveWizard] = useState<{ flow: string; step: string } | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const initializedAgentCommRef = useRef<string>('');
+
+  // Structured tab forms
+  const [showNewReq, setShowNewReq] = useState(false);
+  const [reqTitle, setReqTitle] = useState('');
+  const [reqDesc, setReqDesc] = useState('');
+  const [reqPriority, setReqPriority] = useState<'low' | 'medium' | 'high' | 'urgent'>('medium');
+
+  const [offerReqId, setOfferReqId] = useState<string | null>(null);
+  const [offerText, setOfferText] = useState('');
+
+  const [evidenceTaskId, setEvidenceTaskId] = useState<string | null>(null);
+  const [evidenceUrl, setEvidenceUrl] = useState('');
+  const [evidenceNote, setEvidenceNote] = useState('');
+
+  const isAr = lang === 'ar';
+
+  const scrollChatToBottom = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (chatScrollRef.current) {
+        chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+      }
+    });
+  }, []);
+
+  const loadWorkspace = useCallback(async (commOverride?: string) => {
+    setIsRefreshing(true);
+    try {
+      const targetComm = commOverride || selectedCommId;
+      const query = targetComm ? `?communityId=${encodeURIComponent(targetComm)}` : '';
+      const res = await fetch(`/api/data${query}`, {
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      const json = (await res.json()) as any;
+      if (!res.ok || !json.success || !json.data) {
+        setAuthError(json.error || 'Failed to load Community OS workspace');
+        return;
+      }
+      const d = json.data;
+      if (!d.authUser) {
+        setAuthUser(null);
+        return;
+      }
+      setAuthUser(d.authUser);
+      const accessibleComms: Community[] = Array.isArray(d.communities) ? d.communities : [];
+      setCommunities(accessibleComms);
+      const effectiveCommId =
+        targetComm && accessibleComms.some((c) => c.id === targetComm)
+          ? targetComm
+          : accessibleComms[0]?.id || '';
+      if (effectiveCommId && effectiveCommId !== selectedCommId) {
+        setSelectedCommId(effectiveCommId);
+      }
+
+      setRequests((d.requests || []).filter((r: NeedSignalRequest) => !effectiveCommId || r.communityId === effectiveCommId));
+      setOffers((d.offers || []).filter((o: Offer) => !effectiveCommId || o.communityId === effectiveCommId));
+      setTasks((d.tasks || []).filter((t: PlanTask) => !effectiveCommId || t.communityId === effectiveCommId));
+      setPolls((d.polls || []).filter((p: Poll) => !effectiveCommId || p.communityId === effectiveCommId));
+      setEvents((d.events || []).filter((e: CommunityEvent) => !effectiveCommId || e.communityId === effectiveCommId));
+      setCommitments((d.commitments || []).filter((c: Commitment) => !effectiveCommId || c.communityId === effectiveCommId));
+      setNotifications(Array.isArray(d.notifications) ? d.notifications : []);
+      setAuthError(null);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Network error loading workspace');
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [selectedCommId]);
+
+  const loadAgentGreeting = useCallback(
+    async (commId: string, langOverride?: Language, resetHistory = false) => {
+      setIsAgentBusy(true);
+      try {
+        const useLang = langOverride || lang;
+        const params = new URLSearchParams({ lang: useLang });
+        if (commId) params.set('communityId', commId);
+        const res = await fetch(`/api/telegram/miniapp-agent?${params.toString()}`, {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        const data = (await res.json()) as any;
+        if (res.ok && data.success) {
+          const msgId = data.messageId || Date.now();
+          const welcomeMsg: AgentMessage = {
+            id: `bot_boot_${Date.now()}`,
+            sender: 'bot',
+            text: data.text || '',
+            isHtml: true,
+            messageId: msgId,
+            buttons: Array.isArray(data.buttons) ? data.buttons : [],
+            timestamp: new Date().toISOString()
+          };
+          setActiveWizard(data.activeWizard || null);
+          setAgentMessages((prev) => (resetHistory || prev.length === 0 ? [welcomeMsg] : [...prev, welcomeMsg]));
+          initializedAgentCommRef.current = commId || '__default__';
+          scrollChatToBottom();
+        }
+      } catch {
+        // Silent fallback; user can retry or use composer
+      } finally {
+        setIsAgentBusy(false);
+      }
+    },
+    [lang, scrollChatToBottom]
+  );
+
+  const bootMiniApp = useCallback(async () => {
+    setIsBooting(true);
+    setAuthError(null);
+    try {
+      const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const urlCommId = params?.get('comm') || params?.get('communityId') || undefined;
+      if (urlCommId) {
+        setSelectedCommId(urlCommId);
+      }
+
+      const tg =
+        typeof window !== 'undefined'
+          ? ((window as unknown as { Telegram?: { WebApp?: TelegramWebAppInstance } }).Telegram?.WebApp ?? undefined)
+          : undefined;
+      tg?.ready?.();
+      tg?.expand?.();
+
+      const tgLang = tg?.initDataUnsafe?.user?.language_code;
+      const initialLang: Language = tgLang && tgLang.toLowerCase().startsWith('ar') ? 'ar' : 'en';
+      if (initialLang === 'ar') {
+        setLang('ar');
+      }
+
+      const initData = (tg?.initData || '').trim();
+      if (initData) {
+        const authRes = await fetch('/api/auth/telegram/miniapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            initData,
+            communityId: urlCommId || tg?.initDataUnsafe?.start_param
+          })
+        });
+        const authJson = (await authRes.json()) as any;
+        if (!authRes.ok || !authJson.success) {
+          setAuthError(authJson.error || 'Telegram Mini App verification failed.');
+          setIsBooting(false);
+          return;
+        }
+        const resolvedComm = authJson.communityId || urlCommId || '';
+        await loadWorkspace(resolvedComm);
+        await loadAgentGreeting(resolvedComm, initialLang, true);
+      } else {
+        await loadWorkspace(urlCommId);
+      }
+    } catch (err: any) {
+      setAuthError(err?.message || 'Failed to initialize Telegram Mini App.');
+    } finally {
+      setIsBooting(false);
+    }
+  }, [loadAgentGreeting, loadWorkspace]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      bootMiniApp();
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [bootMiniApp]);
+
+  // Ensure Agent initializes once workspace resolves an authenticated user
+  useEffect(() => {
+    if (!authUser || isBooting) return;
+    const key = selectedCommId || '__default__';
+    if (initializedAgentCommRef.current !== key && agentMessages.length === 0) {
+      loadAgentGreeting(selectedCommId, lang, true);
+    }
+  }, [authUser, isBooting, selectedCommId, lang, agentMessages.length, loadAgentGreeting]);
+
+  const sendAgentCommand = async (rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean || isAgentBusy) return;
+
+    const userMsg: AgentMessage = {
+      id: `usr_${Date.now()}`,
+      sender: 'user',
+      text: clean,
+      isHtml: false,
+      timestamp: new Date().toISOString()
+    };
+    setAgentMessages((prev) => [...prev, userMsg]);
+    setAgentInput('');
+    setIsAgentBusy(true);
+    scrollChatToBottom();
+
+    try {
+      const res = await fetch('/api/telegram/miniapp-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          text: clean,
+          communityId: selectedCommId || undefined,
+          lang
+        })
+      });
+      const data = (await res.json()) as any;
+      if (!res.ok || !data.success) {
+        setAgentMessages((prev) => [
+          ...prev,
+          {
+            id: `bot_err_${Date.now()}`,
+            sender: 'bot',
+            text: data.error || (isAr ? 'تعذر تنفيذ الطلب.' : 'Failed to execute bot command.'),
+            isHtml: false,
+            timestamp: new Date().toISOString()
+          }
+        ]);
+        return;
+      }
+
+      setActiveWizard(data.activeWizard || null);
+      const botMsg: AgentMessage = {
+        id: `bot_${Date.now()}`,
+        sender: 'bot',
+        text: data.text || '',
+        isHtml: true,
+        messageId: data.messageId || Date.now(),
+        buttons: Array.isArray(data.buttons) ? data.buttons : [],
+        timestamp: new Date().toISOString()
+      };
+      setAgentMessages((prev) => [...prev, botMsg]);
+
+      const nextComm = data.communityId || selectedCommId;
+      if (data.communityId && data.communityId !== selectedCommId) {
+        setSelectedCommId(data.communityId);
+        initializedAgentCommRef.current = data.communityId;
+      }
+      if (data.shouldRefreshWorkspace) {
+        await loadWorkspace(nextComm);
+      }
+    } catch (err: any) {
+      setAgentMessages((prev) => [
+        ...prev,
+        {
+          id: `bot_err_${Date.now()}`,
+          sender: 'bot',
+          text: err?.message || (isAr ? 'خطأ في الاتصال بالخادم.' : 'Network error reaching bot agent.'),
+          isHtml: false,
+          timestamp: new Date().toISOString()
+        }
+      ]);
+    } finally {
+      setIsAgentBusy(false);
+      scrollChatToBottom();
+    }
+  };
+
+  const handleAgentButtonClick = async (btn: AgentButton, sourceMsg: AgentMessage) => {
+    if (btn.url) {
+      if (isSafeExternalHref(btn.url)) {
+        const tg =
+          typeof window !== 'undefined'
+            ? ((window as unknown as { Telegram?: { WebApp?: TelegramWebAppInstance } }).Telegram?.WebApp ?? undefined)
+            : undefined;
+        if (tg?.openLink && /^https?:\/\//i.test(btn.url)) {
+          tg.openLink(btn.url);
+        } else if (typeof window !== 'undefined') {
+          window.location.assign(btn.url);
+        }
+      }
+      return;
+    }
+    if (!btn.callbackData || isAgentBusy) return;
+
+    setIsAgentBusy(true);
+    try {
+      const res = await fetch('/api/telegram/miniapp-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          callbackData: btn.callbackData,
+          messageId: sourceMsg.messageId || Date.now(),
+          communityId: selectedCommId || undefined,
+          lang
+        })
+      });
+      const data = (await res.json()) as any;
+      if (!res.ok || !data.success) {
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'فشل تنفيذ الإجراء' : 'Button action failed') });
+        return;
+      }
+
+      setActiveWizard(data.activeWizard || null);
+      const nextButtons: AgentButton[][] = Array.isArray(data.buttons) ? data.buttons : [];
+
+      if (data.method === 'editMessageText' && sourceMsg.id) {
+        setAgentMessages((prev) =>
+          prev.map((m) =>
+            m.id === sourceMsg.id
+              ? {
+                  ...m,
+                  text: data.text || m.text,
+                  isHtml: true,
+                  buttons: nextButtons,
+                  timestamp: new Date().toISOString()
+                }
+              : m
+          )
+        );
+      } else {
+        setAgentMessages((prev) => [
+          ...prev,
+          {
+            id: `usr_cb_${Date.now()}`,
+            sender: 'user',
+            text: btn.text,
+            isHtml: false,
+            timestamp: new Date().toISOString()
+          },
+          {
+            id: `bot_cb_${Date.now()}`,
+            sender: 'bot',
+            text: data.text || '',
+            isHtml: true,
+            messageId: data.messageId || Date.now(),
+            buttons: nextButtons,
+            timestamp: new Date().toISOString()
+          }
+        ]);
+        scrollChatToBottom();
+      }
+
+      const nextComm = data.communityId || selectedCommId;
+      if (data.communityId && data.communityId !== selectedCommId) {
+        setSelectedCommId(data.communityId);
+        initializedAgentCommRef.current = data.communityId;
+      }
+      if (data.shouldRefreshWorkspace || btn.callbackData.startsWith('switch_comm:')) {
+        await loadWorkspace(nextComm);
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Network error' });
+    } finally {
+      setIsAgentBusy(false);
+    }
+  };
+
+  const callAction = async (action: string, payload: Record<string, any>, successMsg: string) => {
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ action, payload })
+      });
+      const data = (await res.json()) as any;
+      if (!res.ok || !data.success) {
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'فشل تنفيذ الإجراء' : 'Action failed') });
+        return false;
+      }
+      setFeedback({ type: 'success', text: successMsg });
+      await loadWorkspace(selectedCommId);
+      return true;
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Network error' });
+      return false;
+    }
+  };
+
+  const handleCreateRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommId || !reqTitle.trim()) return;
+    const ok = await callAction(
+      'create_request',
+      {
+        communityId: selectedCommId,
+        title: reqTitle.trim(),
+        description: reqDesc.trim() || reqTitle.trim(),
+        priority: reqPriority
+      },
+      isAr ? 'تم نشر طلب المساعدة بنجاح.' : 'Help request published.'
+    );
+    if (ok) {
+      setReqTitle('');
+      setReqDesc('');
+      setShowNewReq(false);
+    }
+  };
+
+  const handleSubmitOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offerReqId || !offerText.trim()) return;
+    const ok = await callAction(
+      'create_offer',
+      {
+        requestId: offerReqId,
+        communityId: selectedCommId,
+        proposedHelp: offerText.trim()
+      },
+      isAr ? 'تم إرسال عرض المساعدة.' : 'Offer submitted.'
+    );
+    if (ok) {
+      setOfferReqId(null);
+      setOfferText('');
+    }
+  };
+
+  const handleCompleteTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evidenceTaskId || !evidenceUrl.trim()) return;
+    const ok = await callAction(
+      'complete_task',
+      {
+        taskId: evidenceTaskId,
+        evidenceUrl: evidenceUrl.trim(),
+        description: evidenceNote.trim() || 'Submitted via Telegram Mini App'
+      },
+      isAr ? 'تم تسليم الإثبات للمراجعة.' : 'Evidence submitted for review.'
+    );
+    if (ok) {
+      setEvidenceTaskId(null);
+      setEvidenceUrl('');
+      setEvidenceNote('');
+    }
+  };
+
+  const activeCommunity = communities.find((c) => c.id === selectedCommId) || null;
+  const unreadNotifs = notifications.filter((n) => !n.read).length;
+
+  const quickCommands = isAr
+    ? [
+        { label: '🏠 المركز', cmd: '/hub' },
+        { label: '🆘 الطلبات', cmd: '/requests' },
+        { label: '➕ طلب مساعدة', cmd: '/help_request' },
+        { label: '🎯 مهامي', cmd: '/mytasks' },
+        { label: '📋 المهام', cmd: '/tasks' },
+        { label: '📤 مساهمة', cmd: '/contribution' },
+        { label: '🗳️ التصويت', cmd: '/polls' },
+        { label: '📅 الفعاليات', cmd: '/events' },
+        { label: '🎖️ جوازي', cmd: '/passport' },
+        { label: '📌 التزاماتي', cmd: '/commitments' }
+      ]
+    : [
+        { label: '🏠 Hub', cmd: '/hub' },
+        { label: '🆘 Requests', cmd: '/requests' },
+        { label: '➕ New Request', cmd: '/help_request' },
+        { label: '🎯 My Tasks', cmd: '/mytasks' },
+        { label: '📋 Tasks', cmd: '/tasks' },
+        { label: '📤 Log Work', cmd: '/contribution' },
+        { label: '🗳️ Polls', cmd: '/polls' },
+        { label: '📅 Events', cmd: '/events' },
+        { label: '🎖️ Passport', cmd: '/passport' },
+        { label: '📌 Commitments', cmd: '/commitments' }
+      ];
+
+  const renderBotAgentPanel = () => (
+    <section
+      aria-label={isAr ? 'وكيل بوت تيليغرام' : 'Telegram Bot Agent'}
+      className="flex flex-col rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden h-[calc(100vh-148px)] min-h-[460px] max-h-[760px]"
+    >
+      {/* Agent Strip Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/70 px-3.5 py-2.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 shrink-0">
+            <Bot className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-white truncate">
+              {isAr ? 'وكيل بوت المجتمع' : 'Community Bot Agent'}
+            </div>
+            <div className="text-[11px] text-slate-400 truncate">
+              {activeCommunity
+                ? `${requests.length} ${isAr ? 'طلبات' : 'requests'} · ${tasks.length} ${isAr ? 'مهام' : 'tasks'} · ${polls.length} ${isAr ? 'تصويت' : 'polls'}`
+                : isAr
+                ? 'أوامر تيليغرام التفاعلية'
+                : 'Live Telegram Bot commands'}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => loadAgentGreeting(selectedCommId, lang, true)}
+          disabled={isAgentBusy}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white min-h-[36px]"
+          title={isAr ? 'إعادة فتح القائمة الرئيسية' : 'Reset to Hub Menu'}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>{isAr ? 'القائمة' : 'Menu'}</span>
+        </button>
+      </div>
+
+      {/* Chat Stream */}
+      <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-3.5 space-y-3.5 scroll-smooth">
+        {agentMessages.length === 0 ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-center text-xs text-slate-400">
+            {isAr ? 'جاري تشغيل وكيل البوت...' : 'Starting Telegram Bot Agent...'}
+          </div>
+        ) : (
+          agentMessages.map((msg) => {
+            const isBot = msg.sender === 'bot';
+            return (
+              <div key={msg.id} className={`flex flex-col ${isBot ? 'items-start' : 'items-end'}`}>
+                <div
+                  className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                    isBot
+                      ? 'border border-slate-800 bg-slate-950/85 text-slate-200'
+                      : 'bg-sky-600 text-white font-medium'
+                  }`}
+                >
+                  {msg.isHtml ? renderTelegramHtmlNodes(msg.text, msg.id) : msg.text}
+                </div>
+
+                {/* Inline Telegram Keyboard Grid */}
+                {isBot && msg.buttons && msg.buttons.length > 0 && (
+                  <div className="mt-2 w-full max-w-[94%] space-y-1.5">
+                    {msg.buttons.map((row, rIdx) => (
+                      <div
+                        key={`${msg.id}-row-${rIdx}`}
+                        className={`grid gap-1.5 ${row.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
+                      >
+                        {row.map((btn, bIdx) =>
+                          btn.url ? (
+                            <a
+                              key={`${msg.id}-btn-${rIdx}-${bIdx}`}
+                              href={btn.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/90 px-3 py-2 text-[11px] font-medium text-sky-300 hover:bg-slate-800 min-h-[42px] text-center"
+                            >
+                              <span className="truncate">{btn.text}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <button
+                              key={`${msg.id}-btn-${rIdx}-${bIdx}`}
+                              type="button"
+                              disabled={isAgentBusy}
+                              onClick={() => handleAgentButtonClick(btn, msg)}
+                              className="flex items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-2 text-[11px] font-medium text-slate-100 hover:border-sky-500/60 hover:bg-slate-800 disabled:opacity-50 min-h-[42px] text-center transition-colors"
+                            >
+                              <span className="line-clamp-2">{btn.text}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+
+        {isAgentBusy && (
+          <div className="text-[11px] text-slate-400 px-1">
+            {isAr ? 'البوت ينفّذ الأمر...' : 'Bot processing...'}
+          </div>
+        )}
+      </div>
+
+      {/* Active Wizard Banner + Quick Command Chips + Composer */}
+      <div className="border-t border-slate-800 bg-slate-950/85 p-2.5 space-y-2 shrink-0">
+        {activeWizard && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-700/50 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+            <span className="truncate">
+              {isAr
+                ? `معالج نشط: ${activeWizard.flow} (${activeWizard.step}) — أرسل ردك أو اضغط إلغاء`
+                : `Active wizard: ${activeWizard.flow} · step: ${activeWizard.step}`}
+            </span>
+            <button
+              type="button"
+              disabled={isAgentBusy}
+              onClick={() => sendAgentCommand('/cancel')}
+              className="inline-flex items-center gap-1 rounded bg-amber-900/60 px-2 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-800 shrink-0 min-h-[30px]"
+            >
+              <X className="h-3 w-3" />
+              <span>{isAr ? 'إلغاء' : 'Cancel'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Horizontal Single-Row Quick Commands */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+          {quickCommands.map((qc) => (
+            <button
+              key={qc.cmd}
+              type="button"
+              disabled={isAgentBusy}
+              onClick={() => sendAgentCommand(qc.cmd)}
+              className="shrink-0 whitespace-nowrap rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:border-sky-500/60 hover:text-white disabled:opacity-50 min-h-[36px]"
+            >
+              {qc.label}
+            </button>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendAgentCommand(agentInput);
+          }}
+          className="flex items-center gap-2"
+        >
+          <input
+            type="text"
+            value={agentInput}
+            onChange={(e) => setAgentInput(e.target.value)}
+            placeholder={
+              activeWizard
+                ? isAr
+                  ? 'أدخل ردك للخطوة الحالية...'
+                  : `Reply for ${activeWizard.step}...`
+                : isAr
+                ? 'اكتب أمراً (/hub) أو طلباً مثل: مهامي، تصويت، طلب مساعدة...'
+                : 'Type /command or ask: my tasks, requests, new request: ...'
+            }
+            className="flex-1 min-w-0 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none min-h-[44px]"
+          />
+          <button
+            type="submit"
+            disabled={isAgentBusy || !agentInput.trim()}
+            aria-label={isAr ? 'إرسال' : 'Send'}
+            className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 transition-colors"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </form>
+      </div>
+    </section>
+  );
+
+  const renderWorkspaceContent = (tabToRender: Exclude<MiniTab, 'agent'>) => {
+    if (tabToRender === 'requests') {
+      return (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              {isAr ? `طلبات المساعدة (${requests.length})` : `NeedSignal Requests (${requests.length})`}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowNewReq((p) => !p)}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isAr ? 'طلب جديد' : 'New Request'}</span>
+            </button>
+          </div>
+
+          {showNewReq && (
+            <form onSubmit={handleCreateRequest} className="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2.5">
+              <input
+                type="text"
+                required
+                value={reqTitle}
+                onChange={(e) => setReqTitle(e.target.value)}
+                placeholder={isAr ? 'عنوان طلب المساعدة...' : 'Help request title...'}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-xs text-white"
+              />
+              <textarea
+                rows={2}
+                value={reqDesc}
+                onChange={(e) => setReqDesc(e.target.value)}
+                placeholder={isAr ? 'تفاصيل المطلوب...' : 'Describe what help you need...'}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <select
+                  value={reqPriority}
+                  onChange={(e) => setReqPriority(e.target.value as any)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white min-h-[40px]"
+                >
+                  <option value="low">{isAr ? 'منخفضة' : 'Low'}</option>
+                  <option value="medium">{isAr ? 'متوسطة' : 'Medium'}</option>
+                  <option value="high">{isAr ? 'عالية' : 'High'}</option>
+                  <option value="urgent">{isAr ? 'عاجلة' : 'Urgent'}</option>
+                </select>
+                <button type="submit" className="rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white min-h-[40px]">
+                  {isAr ? 'نشر الطلب' : 'Publish'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {requests.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+              {isAr ? 'لا توجد طلبات حالياً.' : 'No requests in this community yet.'}
+            </div>
+          ) : (
+            requests.map((r) => {
+              const reqOffers = offers.filter((o) => o.requestId === r.id);
+              const canOffer = r.creatorId !== authUser?.id && ['open', 'receiving_offers', 'matched'].includes(r.status);
+              return (
+                <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-xs font-bold text-white">{r.title}</h3>
+                    <span className="text-[11px] font-mono text-sky-300 uppercase shrink-0">{r.status}</span>
+                  </div>
+                  <p className="text-xs text-slate-400">{r.description}</p>
+                  <div className="flex items-center justify-between pt-1 text-[11px] text-slate-400">
+                    <span>
+                      {isAr ? `${reqOffers.length} عروض` : `${reqOffers.length} offer(s)`} · {r.priority}
+                    </span>
+                    {canOffer && (
+                      <button
+                        type="button"
+                        onClick={() => setOfferReqId(offerReqId === r.id ? null : r.id)}
+                        className="rounded-lg border border-sky-700/60 bg-sky-950/40 px-3 py-1.5 text-[11px] font-semibold text-sky-300 min-h-[36px]"
+                      >
+                        {isAr ? 'تقديم عرض مساعدة' : 'Offer Help'}
+                      </button>
+                    )}
+                  </div>
+                  {offerReqId === r.id && (
+                    <form onSubmit={handleSubmitOffer} className="pt-2 space-y-2 border-t border-slate-800">
+                      <input
+                        type="text"
+                        required
+                        value={offerText}
+                        onChange={(e) => setOfferText(e.target.value)}
+                        placeholder={isAr ? 'اشرح كيف ستساعد...' : 'Describe your approach & ETA...'}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                      />
+                      <button type="submit" className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white min-h-[38px]">
+                        {isAr ? 'إرسال العرض' : 'Send Offer'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    }
+
+    if (tabToRender === 'tasks') {
+      return (
+        <div className="space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+            {isAr ? `مهام QuestLoop (${tasks.length})` : `QuestLoop Tasks (${tasks.length})`}
+          </h2>
+          {tasks.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+              {isAr ? 'لا توجد مهام مسجلة حالياً.' : 'No tasks in this community yet.'}
+            </div>
+          ) : (
+            tasks.map((task) => {
+              const isAssignee = task.assigneeId === authUser?.id;
+              return (
+                <div key={task.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-xs font-bold text-white">{task.title}</h3>
+                    <span className="text-[11px] font-mono text-emerald-300 uppercase shrink-0">{task.status}</span>
+                  </div>
+                  <p className="text-xs text-slate-400">{task.description}</p>
+
+                  {(task.checklist || []).length > 0 && (
+                    <div className="space-y-1 pt-1">
+                      {task.checklist.map((chk) => (
+                        <button
+                          key={chk.id}
+                          type="button"
+                          onClick={() =>
+                            callAction(
+                              'update_checklist',
+                              { taskId: task.id, checklistId: chk.id, completed: !chk.completed },
+                              isAr ? 'تم تحديث قائمة التحقق' : 'Checklist updated'
+                            )
+                          }
+                          className="w-full flex items-center gap-2 text-start text-xs text-slate-300 py-1.5 px-2.5 rounded-lg bg-slate-950/60 min-h-[38px]"
+                        >
+                          <CheckCircle2
+                            className={`h-3.5 w-3.5 shrink-0 ${chk.completed ? 'text-emerald-400' : 'text-slate-600'}`}
+                          />
+                          <span className={chk.completed ? 'line-through text-slate-500' : ''}>{chk.item}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {task.status !== 'completed' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {!task.assigneeId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            callAction('claim_task', { taskId: task.id }, isAr ? 'تم استلام المهمة!' : 'Task claimed!')
+                          }
+                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white min-h-[38px]"
+                        >
+                          {isAr ? 'استلام المهمة' : 'Claim Task'}
+                        </button>
+                      )}
+                      {(isAssignee || !task.assigneeId) && (
+                        <button
+                          type="button"
+                          onClick={() => setEvidenceTaskId(evidenceTaskId === task.id ? null : task.id)}
+                          className="rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 min-h-[38px]"
+                        >
+                          {isAr ? 'تسليم الإثبات' : 'Submit Evidence'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {evidenceTaskId === task.id && (
+                    <form onSubmit={handleCompleteTask} className="pt-2 space-y-2 border-t border-slate-800">
+                      <input
+                        type="url"
+                        required
+                        value={evidenceUrl}
+                        onChange={(e) => setEvidenceUrl(e.target.value)}
+                        placeholder="https://github.com/... or https://..."
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={evidenceNote}
+                        onChange={(e) => setEvidenceNote(e.target.value)}
+                        placeholder={isAr ? 'ملخص الإنجاز...' : 'Deliverable note...'}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                      />
+                      <button type="submit" className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white min-h-[38px]">
+                        {isAr ? 'إرسال للمراجعة' : 'Submit Proof'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    }
+
+    if (tabToRender === 'polls') {
+      return (
+        <div className="space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+            {isAr ? `استطلاعات Poll2Plan (${polls.length})` : `Poll2Plan Polls (${polls.length})`}
+          </h2>
+          {polls.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+              {isAr ? 'لا توجد استطلاعات حالياً.' : 'No polls in this community yet.'}
+            </div>
+          ) : (
+            polls.map((poll) => {
+              const totalVotes = poll.alternatives.reduce((sum, a) => sum + a.votes.length, 0);
+              return (
+                <div key={poll.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-xs font-bold text-white">
+                      {isAr && poll.questionAr ? poll.questionAr : poll.question}
+                    </h3>
+                    <span className="text-[11px] font-mono text-indigo-300 uppercase shrink-0">{poll.status}</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {poll.alternatives.map((alt) => {
+                      const voted = alt.votes.includes(authUser?.id || '');
+                      const pct = totalVotes > 0 ? Math.round((alt.votes.length / totalVotes) * 100) : 0;
+                      return (
+                        <button
+                          key={alt.id}
+                          type="button"
+                          disabled={poll.status === 'closed'}
+                          onClick={() =>
+                            callAction(
+                              'cast_vote',
+                              { pollId: poll.id, alternativeId: alt.id },
+                              isAr ? 'تم تسجيل صوتك!' : 'Vote recorded!'
+                            )
+                          }
+                          className={`w-full flex items-center justify-between rounded-lg border px-3 py-2 text-xs text-start min-h-[42px] ${
+                            voted
+                              ? 'border-emerald-500/60 bg-emerald-950/30 text-emerald-200'
+                              : 'border-slate-800 bg-slate-950/60 text-slate-200'
+                          }`}
+                        >
+                          <span>
+                            {voted ? '✅ ' : ''}
+                            {alt.text}
+                          </span>
+                          <span className="font-mono text-[11px] text-indigo-300">
+                            {alt.votes.length} ({pct}%)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    }
+
+    if (tabToRender === 'events') {
+      return (
+        <div className="space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+            {isAr ? `الفعاليات (${events.length})` : `Community Events (${events.length})`}
+          </h2>
+          {events.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+              {isAr ? 'لا توجد فعاليات قادمة.' : 'No upcoming events scheduled.'}
+            </div>
+          ) : (
+            events.map((evt) => {
+              const going = evt.rsvps.some((r) => r.userId === authUser?.id);
+              return (
+                <div key={evt.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+                  <h3 className="text-xs font-bold text-white">{evt.title}</h3>
+                  <p className="text-[11px] text-slate-400">
+                    {new Date(evt.date).toLocaleString()} · {evt.location} · {evt.rsvps.length} RSVPs
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      callAction(
+                        'rsvp_event',
+                        { eventId: evt.id, status: going ? 'not_going' : 'going' },
+                        going ? (isAr ? 'تم إلغاء التسجيل' : 'RSVP removed') : isAr ? 'تم تأكيد الحضور!' : 'RSVP confirmed!'
+                      )
+                    }
+                    className={`rounded-lg px-3.5 py-2 text-xs font-semibold min-h-[40px] ${
+                      going ? 'border border-rose-700/60 bg-rose-950/40 text-rose-300' : 'bg-indigo-600 text-white'
+                    }`}
+                  >
+                    {going ? (isAr ? 'إلغاء الحضور' : 'Cancel RSVP') : isAr ? 'تأكيد الحضور' : 'RSVP Now'}
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    }
+
+    // Inbox, Commitments & Passport
+    return (
+      <div className="space-y-4">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+            <Handshake className="h-4 w-4 text-indigo-400" />
+            <span>{isAr ? `الالتزامات (${commitments.length})` : `PromiseGraph Commitments (${commitments.length})`}</span>
+          </div>
+          {commitments.length === 0 ? (
+            <p className="text-xs text-slate-400">{isAr ? 'لا توجد التزامات.' : 'No commitments logged yet.'}</p>
+          ) : (
+            commitments.slice(0, 5).map((com) => (
+              <div key={com.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-white font-medium">{com.agreedWhat}</span>
+                  <span className="font-mono text-indigo-300">{com.status}</span>
+                </div>
+                {com.status === 'active' &&
+                  (com.committedById === authUser?.id || com.expectingDeliveryId === authUser?.id) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        callAction(
+                          'update_commitment_status',
+                          { commitmentId: com.id, status: 'fulfilled' },
+                          isAr ? 'تم تأكيد تنفيذ الالتزام!' : 'Commitment marked fulfilled!'
+                        )
+                      }
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white min-h-[36px]"
+                    >
+                      {isAr ? 'تأكيد التنفيذ' : 'Mark Fulfilled'}
+                    </button>
+                  )}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+            <Bell className="h-4 w-4 text-sky-400" />
+            <span>{isAr ? 'الإشعارات' : 'Notifications'}</span>
+          </div>
+          {notifications.length === 0 ? (
+            <p className="text-xs text-slate-400">{isAr ? 'لا توجد إشعارات.' : 'Inbox is empty.'}</p>
+          ) : (
+            notifications.slice(0, 8).map((n) => (
+              <div
+                key={n.id}
+                onClick={() =>
+                  !n.read &&
+                  callAction('mark_notification_read', { notificationId: n.id }, isAr ? 'تمت القراءة' : 'Marked read')
+                }
+                className={`rounded-lg border p-2.5 text-xs cursor-pointer ${
+                  n.read ? 'border-slate-800 bg-slate-950/40 text-slate-400' : 'border-sky-700/50 bg-sky-950/20 text-white'
+                }`}
+              >
+                <div className="font-semibold">{n.title}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">{n.message}</div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {authUser && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <Award className="h-4 w-4 text-emerald-400" />
+                <span>{isAr ? 'جواز العضو' : 'Member Passport'}</span>
+              </div>
+              <Link href={`/p/${authUser.id}`} className="text-[11px] text-sky-400 hover:underline">
+                {isAr ? 'عرض الجواز الكامل →' : 'Full Passport →'}
+              </Link>
+            </div>
+            <div className="text-xs text-slate-300 leading-relaxed">
+              {(authUser.passport?.skills || []).length > 0
+                ? authUser.passport.skills
+                    .map((sk) => `${sk.verified ? '✅ ' : ''}${sk.name}`)
+                    .join(' · ')
+                : isAr
+                ? 'لا توجد مهارات مسجلة بعد.'
+                : 'No skills listed yet.'}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const navItems = [
+    { id: 'agent' as const, icon: Bot, label: isAr ? 'البوت' : 'Agent' },
+    { id: 'requests' as const, icon: HandHelping, label: isAr ? 'طلبات' : 'Requests' },
+    { id: 'tasks' as const, icon: ClipboardCheck, label: isAr ? 'مهام' : 'Tasks' },
+    { id: 'polls' as const, icon: Vote, label: isAr ? 'تصويت' : 'Polls' },
+    { id: 'events' as const, icon: Calendar, label: isAr ? 'فعاليات' : 'Events' },
+    {
+      id: 'inbox' as const,
+      icon: Bell,
+      label: isAr ? `خاص${unreadNotifs ? ` (${unreadNotifs})` : ''}` : `Inbox${unreadNotifs ? ` (${unreadNotifs})` : ''}`
+    }
+  ];
+
+  const desktopSecondaryTab: Exclude<MiniTab, 'agent'> = activeTab === 'agent' ? 'requests' : activeTab;
+
+  return (
+    <div dir={isAr ? 'rtl' : 'ltr'} className="min-h-screen bg-[#070b14] text-slate-100 pb-20 lg:pb-8">
+      <Script src="https://telegram.org/js/telegram-web-app.js" strategy="afterInteractive" onLoad={bootMiniApp} />
+
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-sky-400 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white truncate">
+              {activeCommunity ? activeCommunity.name : 'Community OS'}
+            </div>
+            {authUser && (
+              <div className="text-[11px] text-slate-400 truncate">
+                {authUser.name}
+                {authUser.identities?.telegramUsername ? ` · @${authUser.identities.telegramUsername}` : ''}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {communities.length > 1 && authUser && (
+            <select
+              aria-label={isAr ? 'اختر المجتمع' : 'Select community'}
+              value={selectedCommId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedCommId(nextId);
+                loadWorkspace(nextId);
+                loadAgentGreeting(nextId, lang, true);
+              }}
+              className="hidden sm:block rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-white max-w-[160px]"
+            >
+              {communities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const nextLang: Language = lang === 'en' ? 'ar' : 'en';
+              setLang(nextLang);
+              if (authUser) {
+                loadAgentGreeting(selectedCommId, nextLang, true);
+              }
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-300 flex items-center gap-1 min-h-[36px]"
+          >
+            <Globe className="h-3.5 w-3.5 text-sky-400" />
+            <span>{lang === 'en' ? 'العربية' : 'EN'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => loadWorkspace(selectedCommId)}
+            disabled={isRefreshing}
+            className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 min-h-[36px] min-w-[36px] flex items-center justify-center"
+            aria-label="Refresh"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto p-3.5 space-y-3.5">
+        {isBooting ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-center text-xs text-slate-400 max-w-xl mx-auto">
+            {isAr ? 'جاري التحقق من جلسة تيليغرام...' : 'Verifying Telegram Mini App cryptographic session...'}
+          </div>
+        ) : !authUser ? (
+          <div className="rounded-xl border border-amber-800/50 bg-slate-900/60 p-6 text-center space-y-3 max-w-xl mx-auto">
+            <Lock className="h-8 w-8 text-amber-400 mx-auto" />
+            <h1 className="text-base font-bold text-white">
+              {isAr ? 'افتح التطبيق من داخل تيليغرام' : 'Open Inside Telegram App'}
+            </h1>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {authError ||
+                (isAr
+                  ? 'يتحقق التطبيق المصغر تشفيرياً من توقيع Telegram initData تلقائياً عند فتحه عبر البوت، أو بعد تسجيل الدخول في المنصة.'
+                  : 'This Telegram Mini App verifies your cryptographic Telegram initData signature automatically when opened from the bot, or using an active browser session.')}
+            </p>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 min-h-[42px]"
+            >
+              <span>{isAr ? 'الانتقال لتسجيل الدخول' : 'Open Community OS Sign-In'}</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        ) : (
+          <>
+            {communities.length > 1 && (
+              <select
+                value={selectedCommId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedCommId(nextId);
+                  loadWorkspace(nextId);
+                  loadAgentGreeting(nextId, lang, true);
+                }}
+                className="sm:hidden w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white min-h-[40px]"
+              >
+                {communities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {feedback && (
+              <div
+                className={`rounded-xl border p-3 text-xs flex items-center justify-between ${
+                  feedback.type === 'success'
+                    ? 'border-emerald-700/50 bg-emerald-950/40 text-emerald-200'
+                    : 'border-rose-700/50 bg-rose-950/40 text-rose-200'
+                }`}
+              >
+                <span>{feedback.text}</span>
+                <button type="button" onClick={() => setFeedback(null)} className="px-2 py-1">
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* Mobile: single active view; Desktop (lg+): side-by-side Bot Agent + Workspace panel */}
+            <div className="lg:grid lg:grid-cols-[1.15fr_0.85fr] lg:gap-4 lg:items-start">
+              {/* Primary Bot Agent Stream */}
+              <div className={activeTab === 'agent' ? 'block' : 'hidden lg:block'}>
+                {renderBotAgentPanel()}
+              </div>
+
+              {/* Synced Live Community Workspace Tabs */}
+              <div className={activeTab === 'agent' ? 'hidden lg:block' : 'block'}>
+                <div className="hidden lg:grid lg:grid-cols-5 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 text-[11px] font-semibold mb-3">
+                  {navItems
+                    .filter((item) => item.id !== 'agent')
+                    .map((item) => {
+                      const Icon = item.icon;
+                      const active = desktopSecondaryTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setActiveTab(item.id)}
+                          className={`flex items-center justify-center gap-1 rounded-lg py-2 px-1 transition-colors min-h-[40px] ${
+                            active ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+                {renderWorkspaceContent(activeTab === 'agent' ? desktopSecondaryTab : activeTab)}
+              </div>
+            </div>
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Thumb-Zone Navigation */}
+      {authUser && (
+        <nav
+          aria-label={isAr ? 'التنقل السريع' : 'Mini App Navigation'}
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-1 py-1"
+        >
+          <div className="grid grid-cols-6 gap-0.5 max-w-xl mx-auto">
+            {navItems.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium min-h-[48px] transition-colors ${
+                    active ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate max-w-full px-0.5">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+}

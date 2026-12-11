@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, X } from 'lucide-react';
 
 export interface TelegramOidcAuthResult {
   id_token?: string;
@@ -25,9 +25,15 @@ export interface TelegramLoginSuccessResponse {
 }
 
 const TELEGRAM_LOGIN_SDK_URL = 'https://telegram.org/js/telegram-login.js';
+const CONFIG_FETCH_TIMEOUT_MS = 10_000;
+const LOGIN_FETCH_TIMEOUT_MS = 15_000;
+const SDK_LOAD_TIMEOUT_MS = 6_000;
+const POPUP_HINT_DELAY_MS = 3_500;
+const POPUP_HARD_TIMEOUT_MS = 45_000;
 
 declare global {
   interface Window {
+    TelegramWebviewProxy?: unknown;
     Telegram?: {
       Login?: {
         init?: (
@@ -73,26 +79,89 @@ interface TelegramLoginButtonProps {
 
 let sharedSdkLoadPromise: Promise<void> | null = null;
 
+function shouldPreferOidcRedirectFlow(): boolean {
+  if (typeof window === 'undefined') return false;
+  // Telegram in-app WebView & mobile browsers frequently break window.open / window.opener postMessage
+  // during app-switching between the browser and Telegram Messenger.
+  if (window.TelegramWebviewProxy) return true;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Telegram/i.test(ua)) {
+    return true;
+  }
+  try {
+    if (window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth < 1024) {
+      return true;
+    }
+  } catch {
+    // ignore matchMedia errors
+  }
+  return false;
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function ensureTelegramOidcSdkLoaded(sdkUrl: string): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
   if (window.Telegram?.Login?.auth) return Promise.resolve();
   if (sharedSdkLoadPromise) return sharedSdkLoadPromise;
 
   sharedSdkLoadPromise = new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      resolve();
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      sharedSdkLoadPromise = null;
+      reject(err);
+    };
+
+    const timeoutId = setTimeout(() => {
+      if (window.Telegram?.Login?.auth) {
+        finishResolve();
+      } else {
+        finishReject(new Error('Timed out loading Telegram OpenID Connect SDK (telegram-login.js).'));
+      }
+    }, SDK_LOAD_TIMEOUT_MS);
+
     const existing = document.querySelector<HTMLScriptElement>(
       `script[src="${sdkUrl}"], script[data-telegram-oidc-sdk="true"]`
     );
     if (existing) {
       if (window.Telegram?.Login?.auth) {
-        resolve();
+        finishResolve();
         return;
       }
-      existing.addEventListener('load', () => resolve(), { once: true });
+      if (existing.dataset.oidcLoadFailed === 'true') {
+        finishReject(new Error('Failed to load Telegram OpenID Connect SDK (telegram-login.js).'));
+        return;
+      }
+      existing.addEventListener(
+        'load',
+        () => {
+          existing.dataset.oidcLoaded = 'true';
+          finishResolve();
+        },
+        { once: true }
+      );
       existing.addEventListener(
         'error',
         () => {
-          sharedSdkLoadPromise = null;
-          reject(new Error('Failed to load Telegram OpenID Connect SDK (telegram-login.js).'));
+          existing.dataset.oidcLoadFailed = 'true';
+          finishReject(new Error('Failed to load Telegram OpenID Connect SDK (telegram-login.js).'));
         },
         { once: true }
       );
@@ -103,10 +172,13 @@ function ensureTelegramOidcSdkLoaded(sdkUrl: string): Promise<void> {
     script.async = true;
     script.src = sdkUrl;
     script.setAttribute('data-telegram-oidc-sdk', 'true');
-    script.onload = () => resolve();
+    script.onload = () => {
+      script.dataset.oidcLoaded = 'true';
+      finishResolve();
+    };
     script.onerror = () => {
-      sharedSdkLoadPromise = null;
-      reject(new Error('Failed to load Telegram OpenID Connect SDK (telegram-login.js).'));
+      script.dataset.oidcLoadFailed = 'true';
+      finishReject(new Error('Failed to load Telegram OpenID Connect SDK (telegram-login.js).'));
     };
     (document.head || document.body || document.documentElement).appendChild(script);
   });
@@ -130,11 +202,20 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
   const [config, setConfig] = useState<TelegramConfigState | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
   const [sdkLoadError, setSdkLoadError] = useState<string | null>(null);
+  const [configLoadError, setConfigLoadError] = useState<string | null>(null);
   const [authenticating, setAuthenticating] = useState(false);
+  const [popupWaiting, setPopupWaiting] = useState(false);
+  const [showRedirectFallbackHint, setShowRedirectFallbackHint] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const attemptSeqRef = useRef(0);
+  const popupAttemptStartedAtRef = useRef(0);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hardTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const latestContextRef = useRef({
     intent,
     returnTo,
@@ -159,12 +240,70 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
     };
   }, [intent, returnTo, entryTicket, inviteCode, isRtl, onSuccess, onError, onAttemptStart]);
 
+  const clearPopupTimers = useCallback(() => {
+    if (hintTimerRef.current) {
+      clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+    if (hardTimeoutTimerRef.current) {
+      clearTimeout(hardTimeoutTimerRef.current);
+      hardTimeoutTimerRef.current = null;
+    }
+    if (focusGraceTimerRef.current) {
+      clearTimeout(focusGraceTimerRef.current);
+      focusGraceTimerRef.current = null;
+    }
+  }, []);
+
+  const authorizeHref = useMemo(() => {
+    const params = new URLSearchParams({
+      intent: intent === 'owner' ? 'owner' : 'member'
+    });
+    if (returnTo) params.set('returnTo', returnTo);
+    if (entryTicket) params.set('entryTicket', entryTicket);
+    if (inviteCode) params.set('invite', inviteCode);
+    return `/api/auth/telegram/authorize?${params.toString()}`;
+  }, [intent, returnTo, entryTicket, inviteCode]);
+
+  const navigateTopToAuthorize = useCallback(() => {
+    clearPopupTimers();
+    try {
+      window.Telegram?.Login?.close?.();
+    } catch {
+      // ignore close errors
+    }
+    setPopupWaiting(false);
+    setShowRedirectFallbackHint(false);
+    setInlineError(null);
+    setAuthenticating(true);
+    setStatusMessage(
+      latestContextRef.current.isRtl
+        ? 'جاري التحويل إلى صفحة تأكيد تيليغرام OIDC...'
+        : 'Redirecting to Telegram OpenID Connect...'
+    );
+    if (typeof window !== 'undefined') {
+      try {
+        if (window.top && window.top !== window.self) {
+          window.top.location.assign(authorizeHref);
+          return;
+        }
+      } catch {
+        // Cross-origin frame access fallback
+      }
+      window.location.assign(authorizeHref);
+    }
+  }, [authorizeHref, clearPopupTimers]);
+
   const requestOidcConfig = useCallback(async (): Promise<TelegramConfigState | null> => {
     try {
-      const r = await fetch('/api/auth/telegram/config', {
-        cache: 'no-store',
-        credentials: 'include'
-      });
+      const r = await fetchWithTimeout(
+        '/api/auth/telegram/config',
+        {
+          cache: 'no-store',
+          credentials: 'include'
+        },
+        CONFIG_FETCH_TIMEOUT_MS
+      );
       const data = await r.json().catch(() => ({}));
       if (data?.success) {
         return {
@@ -189,9 +328,15 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
     const nextCfg = await requestOidcConfig();
     if (!mountedRef.current) return null;
     if (nextCfg) {
+      setConfigLoadError(null);
       setConfig(nextCfg);
       return nextCfg;
     }
+    setConfigLoadError(
+      latestContextRef.current.isRtl
+        ? 'تعذر الوصول إلى إعدادات تيليغرام من الخادم. اضغط تحديث للمحاولة مجدداً.'
+        : 'Could not reach Telegram OIDC config endpoint. Click Retry to try again.'
+    );
     setConfig((prev) =>
       prev || {
         botUsername: 'CommunityOutcomeBot',
@@ -215,6 +360,11 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
     void requestOidcConfig().then((cfg) => {
       if (!active || !mountedRef.current) return;
       if (!cfg) {
+        setConfigLoadError(
+          latestContextRef.current.isRtl
+            ? 'تعذر تحميل إعدادات تيليغرام OIDC من الخادم.'
+            : 'Unable to load Telegram OIDC configuration from server.'
+        );
         setConfig((prev) =>
           prev || {
             botUsername: 'CommunityOutcomeBot',
@@ -230,6 +380,7 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
         );
         return;
       }
+      setConfigLoadError(null);
       setConfig(cfg);
       void ensureTelegramOidcSdkLoaded(cfg.sdkUrl || TELEGRAM_LOGIN_SDK_URL)
         .then(() => {
@@ -253,11 +404,73 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
     return () => {
       active = false;
       mountedRef.current = false;
+      clearPopupTimers();
+      try {
+        window.Telegram?.Login?.close?.();
+      } catch {
+        // ignore close errors on unmount
+      }
     };
-  }, [requestOidcConfig]);
+  }, [requestOidcConfig, clearPopupTimers]);
+
+  const cancelPendingAttempt = useCallback(
+    (reasonMessage?: string) => {
+      attemptSeqRef.current += 1;
+      clearPopupTimers();
+      try {
+        window.Telegram?.Login?.close?.();
+      } catch {
+        // ignore
+      }
+      setPopupWaiting(false);
+      setShowRedirectFallbackHint(false);
+      setAuthenticating(false);
+      setStatusMessage(null);
+      if (reasonMessage) {
+        setInlineError(reasonMessage);
+        latestContextRef.current.onError?.(reasonMessage);
+      }
+      void refreshOidcConfig();
+    },
+    [clearPopupTimers, refreshOidcConfig]
+  );
+
+  // Detect when user returns from Telegram app/popup to browser tab without postMessage completing
+  useEffect(() => {
+    if (!popupWaiting) return;
+    const handleReturnToTab = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const elapsed = Date.now() - popupAttemptStartedAtRef.current;
+      if (elapsed < 1_500) return;
+
+      if (focusGraceTimerRef.current) clearTimeout(focusGraceTimerRef.current);
+      const currentAttempt = attemptSeqRef.current;
+      focusGraceTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current || currentAttempt !== attemptSeqRef.current) return;
+        setShowRedirectFallbackHint(true);
+        setStatusMessage(
+          latestContextRef.current.isRtl
+            ? 'لم يصل تأكيد النافذة المنبثقة بعد. استخدم المتابعة عبر التحويل المباشر لإكمال الدخول فوراً.'
+            : 'Popup confirmation did not return automatically. Use Direct Redirect below to finish signing in.'
+        );
+      }, 1_400);
+    };
+
+    window.addEventListener('focus', handleReturnToTab);
+    document.addEventListener('visibilitychange', handleReturnToTab);
+    return () => {
+      window.removeEventListener('focus', handleReturnToTab);
+      document.removeEventListener('visibilitychange', handleReturnToTab);
+    };
+  }, [popupWaiting]);
 
   const handleOidcResult = useCallback(
-    async (result: TelegramOidcAuthResult) => {
+    async (result: TelegramOidcAuthResult, expectedAttemptSeq: number) => {
+      if (!mountedRef.current || expectedAttemptSeq !== attemptSeqRef.current) return;
+      clearPopupTimers();
+      setPopupWaiting(false);
+      setShowRedirectFallbackHint(false);
+
       const ctx = latestContextRef.current;
 
       if (!result || result.error || !result.id_token) {
@@ -289,21 +502,25 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
       );
 
       try {
-        const res = await fetch('/api/auth/telegram/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            id_token: result.id_token,
-            intent: ctx.intent === 'owner' ? 'owner' : 'member',
-            returnTo: ctx.returnTo,
-            entryTicket: ctx.entryTicket,
-            inviteCode: ctx.inviteCode
-          })
-        });
+        const res = await fetchWithTimeout(
+          '/api/auth/telegram/login',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              id_token: result.id_token,
+              intent: ctx.intent === 'owner' ? 'owner' : 'member',
+              returnTo: ctx.returnTo,
+              entryTicket: ctx.entryTicket,
+              inviteCode: ctx.inviteCode
+            })
+          },
+          LOGIN_FETCH_TIMEOUT_MS
+        );
 
         const data = (await res.json().catch(() => ({}))) as TelegramLoginSuccessResponse;
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || expectedAttemptSeq !== attemptSeqRef.current) return;
 
         if (!res.ok || !data?.success) {
           void refreshOidcConfig();
@@ -334,34 +551,33 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
 
         window.location.assign(data.nextUrl || '/?tab=member');
       } catch (err: any) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || expectedAttemptSeq !== attemptSeqRef.current) return;
         void refreshOidcConfig();
-        const errMsg =
-          err?.message ||
-          (ctx.isRtl ? 'حدث خطأ أثناء الاتصال بالخادم.' : 'Network error verifying Telegram OIDC token.');
+        const isAbort = err?.name === 'AbortError';
+        const errMsg = isAbort
+          ? ctx.isRtl
+            ? 'انتهت مهلة الاتصال بالخادم أثناء التحقق من تيليغرام. حاول مجدداً أو استخدم تحويل OIDC.'
+            : 'Timed out verifying Telegram OIDC token with server. Please retry or use OIDC Redirect.'
+          : err?.message ||
+            (ctx.isRtl ? 'حدث خطأ أثناء الاتصال بالخادم.' : 'Network error verifying Telegram OIDC token.');
         setAuthenticating(false);
         setStatusMessage(null);
         setInlineError(errMsg);
         ctx.onError?.(errMsg);
       }
     },
-    [refreshOidcConfig]
+    [clearPopupTimers, refreshOidcConfig]
   );
-
-  const authorizeHref = useMemo(() => {
-    const params = new URLSearchParams({
-      intent: intent === 'owner' ? 'owner' : 'member'
-    });
-    if (returnTo) params.set('returnTo', returnTo);
-    if (entryTicket) params.set('entryTicket', entryTicket);
-    if (inviteCode) params.set('invite', inviteCode);
-    return `/api/auth/telegram/authorize?${params.toString()}`;
-  }, [intent, returnTo, entryTicket, inviteCode]);
 
   const handleOidcLoginClick = () => {
     setInlineError(null);
     latestContextRef.current.onAttemptStart?.();
+
     if (!config?.isConfigured || !config.clientId || !config.nonce) {
+      if (config?.supportsRedirectCodeFlow) {
+        navigateTopToAuthorize();
+        return;
+      }
       const msg = isRtl
         ? `إعدادات Telegram OIDC غير مكتملة للبوت @${config?.botUsername || 'CommunityOutcomeBot'}.`
         : `Telegram OIDC configuration is incomplete for @${config?.botUsername || 'CommunityOutcomeBot'}.`;
@@ -370,12 +586,14 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
       return;
     }
 
+    // Prefer full-page PKCE Authorization Code redirect on mobile / Telegram WebView / missing SDK
     const tgAuth = window.Telegram?.Login?.auth;
+    if (config.supportsRedirectCodeFlow && (shouldPreferOidcRedirectFlow() || !tgAuth)) {
+      navigateTopToAuthorize();
+      return;
+    }
+
     if (!tgAuth) {
-      if (config.supportsRedirectCodeFlow) {
-        window.location.assign(authorizeHref);
-        return;
-      }
       const msg = isRtl
         ? 'تعذر تهيئة Telegram OpenID Connect SDK. أعد تحميل الصفحة ثم حاول مجدداً.'
         : 'Telegram OpenID Connect SDK is not ready yet. Reload and try again.';
@@ -384,10 +602,43 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
       return;
     }
 
+    clearPopupTimers();
+    const attemptSeq = ++attemptSeqRef.current;
+    popupAttemptStartedAtRef.current = Date.now();
     setAuthenticating(true);
+    setPopupWaiting(true);
+    setShowRedirectFallbackHint(false);
     setStatusMessage(
       isRtl ? 'بانتظار تأكيد تسجيل الدخول في نافذة تيليغرام...' : 'Waiting for Telegram OpenID Connect confirmation...'
     );
+
+    hintTimerRef.current = setTimeout(() => {
+      if (!mountedRef.current || attemptSeq !== attemptSeqRef.current) return;
+      setShowRedirectFallbackHint(true);
+    }, POPUP_HINT_DELAY_MS);
+
+    hardTimeoutTimerRef.current = setTimeout(() => {
+      if (!mountedRef.current || attemptSeq !== attemptSeqRef.current) return;
+      cancelPendingAttempt(
+        latestContextRef.current.isRtl
+          ? 'انتهت مهلة انتظار نافذة تيليغرام المنبثقة. اضغط «متابعة عبر تحويل OIDC» لإتمام الدخول مباشرة.'
+          : 'Telegram popup confirmation timed out. Use "OIDC Redirect" to complete sign-in directly.'
+      );
+    }, POPUP_HARD_TIMEOUT_MS);
+
+    // Detect synchronous popup blocking (window.open returning null), since telegram-login.js
+    // silently ignores blocked popups and never invokes its callback.
+    let popupBlocked = false;
+    const origWindowOpen = typeof window !== 'undefined' ? window.open : undefined;
+    if (origWindowOpen) {
+      window.open = function patchedOpen(...args: Parameters<typeof window.open>) {
+        const opened = origWindowOpen.apply(window, args);
+        if (!opened) {
+          popupBlocked = true;
+        }
+        return opened;
+      };
+    }
 
     try {
       tgAuth(
@@ -398,15 +649,41 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
           lang: isRtl ? 'ar' : 'en'
         },
         (result) => {
-          void handleOidcResult(result);
+          void handleOidcResult(result, attemptSeq);
         }
       );
     } catch (err: any) {
+      clearPopupTimers();
+      setPopupWaiting(false);
+      setShowRedirectFallbackHint(false);
       setAuthenticating(false);
       setStatusMessage(null);
       const errMsg = err?.message || 'Unable to launch Telegram OpenID Connect popup.';
       setInlineError(errMsg);
       onError?.(errMsg);
+      return;
+    } finally {
+      if (origWindowOpen) {
+        window.open = origWindowOpen;
+      }
+    }
+
+    if (popupBlocked) {
+      attemptSeqRef.current += 1;
+      clearPopupTimers();
+      setPopupWaiting(false);
+      setShowRedirectFallbackHint(false);
+      if (config.supportsRedirectCodeFlow) {
+        navigateTopToAuthorize();
+      } else {
+        setAuthenticating(false);
+        setStatusMessage(null);
+        const blockedMsg = isRtl
+          ? 'قام المتصفح بحظر النافذة المنبثقة لتيليغرام. اسمح بالنوافذ المنبثقة أو فعّل تحويل OIDC.'
+          : 'Your browser blocked the Telegram popup window. Allow popups or use OIDC Redirect.';
+        setInlineError(blockedMsg);
+        onError?.(blockedMsg);
+      }
     }
   };
 
@@ -425,6 +702,8 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
       : size === 'medium'
         ? 'px-4 py-2 text-xs rounded-xl'
         : 'px-5 py-2.5 text-sm rounded-xl';
+
+  const visibleError = inlineError || configLoadError || (!config?.supportsRedirectCodeFlow ? sdkLoadError : null);
 
   return (
     <div className={`space-y-2.5 ${className}`} data-testid="telegram-login-button">
@@ -456,6 +735,10 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
             <a
               href={authorizeHref}
               target="_top"
+              onClick={() => {
+                setInlineError(null);
+                latestContextRef.current.onAttemptStart?.();
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/35 bg-[#229ED9]/10 hover:bg-[#229ED9]/20 px-3 py-2 text-xs font-medium text-sky-200 transition-colors"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
@@ -465,9 +748,33 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
         </div>
 
         {authenticating && statusMessage && (
-          <div className="inline-flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400 shrink-0" />
-            <span>{statusMessage}</span>
+          <div className="w-full rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 space-y-2">
+            <div className="inline-flex items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400 shrink-0" />
+              <span>{statusMessage}</span>
+            </div>
+            {popupWaiting && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {showRedirectFallbackHint && config?.supportsRedirectCodeFlow && (
+                  <button
+                    type="button"
+                    onClick={navigateTopToAuthorize}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-400/40 bg-sky-500/20 hover:bg-sky-500/30 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                  >
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                    <span>{isRtl ? 'المتابعة عبر التحويل المباشر' : 'Switch to Direct Redirect'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => cancelPendingAttempt()}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-600/60 bg-slate-900/70 hover:bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 transition-colors"
+                >
+                  <X className="h-3 w-3 shrink-0" />
+                  <span>{isRtl ? 'إلغاء' : 'Cancel'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -478,23 +785,33 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
           </div>
         )}
 
-        {(inlineError || sdkLoadError) && (
+        {visibleError && (
           <div className="w-full rounded-lg border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-200 flex items-start justify-between gap-2">
             <div className="flex items-start gap-2">
               <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0 mt-0.5" />
-              <span>{inlineError || sdkLoadError}</span>
+              <span>{visibleError}</span>
             </div>
             <button
               type="button"
               onClick={() => {
                 setInlineError(null);
                 setSdkLoadError(null);
+                setConfigLoadError(null);
                 latestContextRef.current.onAttemptStart?.();
                 void refreshOidcConfig().then((cfg) => {
                   if (cfg) {
-                    void ensureTelegramOidcSdkLoaded(cfg.sdkUrl || TELEGRAM_LOGIN_SDK_URL).then(() =>
-                      setSdkReady(true)
-                    );
+                    void ensureTelegramOidcSdkLoaded(cfg.sdkUrl || TELEGRAM_LOGIN_SDK_URL)
+                      .then(() => {
+                        if (mountedRef.current) {
+                          setSdkReady(true);
+                          setSdkLoadError(null);
+                        }
+                      })
+                      .catch(() => {
+                        if (mountedRef.current) {
+                          setSdkReady(false);
+                        }
+                      });
                   }
                 });
               }}
@@ -506,7 +823,7 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
           </div>
         )}
 
-        {config && !config.isConfigured && (
+        {config && !config.isConfigured && !configLoadError && (
           <div className="w-full rounded-lg border border-amber-500/30 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
             <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
             <span>

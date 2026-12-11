@@ -84,6 +84,16 @@ function toExactArrayBuffer(buf: Buffer): ArrayBuffer {
   return ab;
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchTelegramJwks(
   oidcBase: string,
   options: { forceRefresh?: boolean } = {}
@@ -96,7 +106,7 @@ export async function fetchTelegramJwks(
   }
 
   const jwksUrl = `${normalizedBase}/.well-known/jwks.json`;
-  const res = await fetch(jwksUrl, {
+  const res = await fetchWithTimeout(jwksUrl, {
     headers: { Accept: 'application/json' },
     cache: 'no-store'
   });
@@ -147,12 +157,12 @@ async function verifyJwtSignatureWithJwk(
     try {
       const importJwk: JsonWebKey = {
         kty: jwk.kty,
-        crv: jwk.crv,
-        n: jwk.n,
-        e: jwk.e,
-        x: jwk.x,
-        y: jwk.y,
-        ext: true
+        ext: true,
+        ...(jwk.crv ? { crv: jwk.crv } : {}),
+        ...(jwk.n ? { n: jwk.n } : {}),
+        ...(jwk.e ? { e: jwk.e } : {}),
+        ...(jwk.x ? { x: jwk.x } : {}),
+        ...(jwk.y ? { y: jwk.y } : {})
       };
 
       if (alg === 'RS256') {
@@ -326,11 +336,11 @@ export async function verifyTelegramOidcIdToken(params: {
     };
   }
 
-  // Validate audience
+  // Validate audience (accept string or numeric client_id claim)
   const audClaim = payload.aud;
   const audMatches = Array.isArray(audClaim)
-    ? audClaim.some((v) => typeof v === 'string' && v.trim() === clientId)
-    : typeof audClaim === 'string' && audClaim.trim() === clientId;
+    ? audClaim.some((v) => (typeof v === 'string' || typeof v === 'number') && String(v).trim() === clientId)
+    : (typeof audClaim === 'string' || typeof audClaim === 'number') && String(audClaim).trim() === clientId;
   if (!audMatches) {
     return {
       ok: false,
@@ -476,7 +486,7 @@ export async function exchangeTelegramOidcCode(params: {
   });
 
   try {
-    const res = await fetch(tokenUrl, {
+    const res = await fetchWithTimeout(tokenUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',

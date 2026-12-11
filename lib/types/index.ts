@@ -141,6 +141,13 @@ export interface Community {
     tasksChannelName?: string;
     announcementsChannelId?: string;
     announcementsChannelName?: string;
+    forumRequestsChannelId?: string;
+    forumTasksChannelId?: string;
+    autoThreadsForRequests?: boolean;
+    autoThreadsForTasks?: boolean;
+    autoRoleSync?: boolean;
+    roleMappings?: Partial<Record<UserRole, string>>;
+    skillRoleMappings?: Record<string, string>;
     status: 'not_configured' | 'unverified' | 'connected' | 'error' | 'not_connected' | 'setup_required' | 'bot_not_installed' | 'verification_pending' | 'connected_and_verified' | 'connected_with_restricted_permissions' | 'disconnected';
     botPresence?: boolean;
     permissions?: string[];
@@ -158,6 +165,10 @@ export interface Community {
     groupId?: string;
     groupTitle?: string;
     channelId?: string;
+    requestsTopicId?: number;
+    tasksTopicId?: number;
+    announcementsTopicId?: number;
+    pollsTopicId?: number;
     status: 'not_configured' | 'unverified' | 'connected' | 'error' | 'not_connected' | 'setup_required' | 'bot_not_installed' | 'verification_pending' | 'connected_and_verified' | 'connected_with_restricted_permissions' | 'disconnected';
     botMembership?: boolean;
     botIsAdmin?: boolean;

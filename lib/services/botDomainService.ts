@@ -346,7 +346,7 @@ export async function inspectDiscordGuildPermissions(
     if (channelsRes?.ok) {
       const chList = (await channelsRes.json()) as any[];
       channels = (Array.isArray(chList) ? chList : [])
-        .filter((ch) => ch && (ch.type === 0 || ch.type === 5))
+        .filter((ch) => ch && (ch.type === 0 || ch.type === 5 || ch.type === 15))
         .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))
         .map((ch) => ({
           id: String(ch.id),
@@ -447,10 +447,229 @@ export async function sendDiscordDirectMessage(
   }
 }
 
+export async function sendDiscordChannelOrForumPost(input: {
+  community: Community;
+  category: 'request' | 'task' | 'contribution' | 'event';
+  channelId: string;
+  title: string;
+  payload: { content?: string; embeds?: any[]; components?: any[] };
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: boolean; messageId?: string; threadId?: string; isForum?: boolean; error?: string }> {
+  const env = getRuntimeEnv(input.explicitEnv);
+  const botToken = (env.DISCORD_BOT_TOKEN || '').trim();
+  const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
+  const cfg = input.community.discordConfig;
+  const forumTargetId =
+    input.category === 'request'
+      ? (cfg?.forumRequestsChannelId || '').trim()
+      : input.category === 'task'
+      ? (cfg?.forumTasksChannelId || '').trim()
+      : '';
+
+  // 1. Dedicated Forum Channel Post (creates a native Discord Forum Thread)
+  if (botToken && forumTargetId) {
+    try {
+      const forumRes = await fetch(`${dcBase}/channels/${encodeURIComponent(forumTargetId)}/threads`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bot ${botToken}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+        },
+        body: JSON.stringify({
+          name: input.title.slice(0, 95) || 'Community OS Thread',
+          auto_archive_duration: 1440,
+          message: input.payload
+        })
+      });
+      const forumData = (await forumRes.json().catch(() => ({}))) as any;
+      if (forumRes.ok && forumData?.id) {
+        return { ok: true, threadId: String(forumData.id), messageId: String(forumData.id), isForum: true };
+      }
+    } catch {
+      // Fallback to regular text channel post below if forum endpoint fails
+    }
+  }
+
+  // 2. Standard Text Channel Message + optional Auto-Thread
+  const res = await sendDiscordChannelMessage(input.channelId, input.payload, env);
+  if (!res.ok) return res;
+
+  const shouldCreateThread =
+    Boolean(res.messageId) &&
+    Boolean(botToken) &&
+    ((input.category === 'request' && cfg?.autoThreadsForRequests) ||
+      (input.category === 'task' && cfg?.autoThreadsForTasks));
+
+  let createdThreadId: string | undefined;
+  if (shouldCreateThread && res.messageId) {
+    try {
+      const thrRes = await fetch(
+        `${dcBase}/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(res.messageId)}/threads`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bot ${botToken}`,
+            'Content-Type': 'application/json',
+            'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+          },
+          body: JSON.stringify({
+            name: input.title.slice(0, 95) || 'Discussion Thread',
+            auto_archive_duration: 1440
+          })
+        }
+      );
+      const thrData = (await thrRes.json().catch(() => ({}))) as any;
+      if (thrRes.ok && thrData?.id) {
+        createdThreadId = String(thrData.id);
+      }
+    } catch {
+      // Ignore optional auto-thread failure so primary delivery remains intact
+    }
+  }
+
+  return { ok: true, messageId: res.messageId, threadId: createdThreadId };
+}
+
+export async function syncDiscordMemberRoles(input: {
+  community: Community;
+  user: User;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{
+  ok: boolean;
+  added: string[];
+  removed: string[];
+  skippedReason?: string;
+  errors: string[];
+}> {
+  const env = getRuntimeEnv(input.explicitEnv);
+  const cfg = input.community.discordConfig;
+  const botToken = (env.DISCORD_BOT_TOKEN || '').trim();
+  const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
+  const cleanDiscordId = String(input.user.identities?.discordId || '').replace(/^discord_/i, '').trim();
+
+  if (!cfg?.connected || !cfg.serverId) {
+    return { ok: false, added: [], removed: [], skippedReason: 'Discord server not connected.', errors: [] };
+  }
+  if (!botToken) {
+    return { ok: false, added: [], removed: [], skippedReason: 'DISCORD_BOT_TOKEN not configured.', errors: [] };
+  }
+  if (!cleanDiscordId || !/^\d{15,22}$/.test(cleanDiscordId)) {
+    return { ok: false, added: [], removed: [], skippedReason: 'Member has no linked numeric Discord ID.', errors: [] };
+  }
+
+  const roleMap = cfg.roleMappings || {};
+  const skillMap = cfg.skillRoleMappings || {};
+  const managedRoleIds = new Set<string>();
+  Object.values(roleMap).forEach((rid) => {
+    if (rid && String(rid).trim()) managedRoleIds.add(String(rid).trim());
+  });
+  Object.values(skillMap).forEach((rid) => {
+    if (rid && String(rid).trim()) managedRoleIds.add(String(rid).trim());
+  });
+
+  if (managedRoleIds.size === 0) {
+    return { ok: true, added: [], removed: [], skippedReason: 'No roleMappings or skillRoleMappings configured.', errors: [] };
+  }
+
+  const db = getDatabase();
+  const membership = db.memberships.find(
+    (m) => m.communityId === input.community.id && m.userId === input.user.id
+  );
+  const desiredRoleIds = new Set<string>();
+  if (membership && isMembershipActive(membership)) {
+    const mappedRoleId = roleMap[membership.role];
+    if (mappedRoleId && String(mappedRoleId).trim()) {
+      desiredRoleIds.add(String(mappedRoleId).trim());
+    }
+    const verifiedSkills = (input.user.passport?.skills || []).filter((s) => s.verified);
+    const normalizedSkillEntries = Object.entries(skillMap).map(([k, v]) => [k.trim().toLowerCase(), String(v).trim()] as const);
+    for (const sk of verifiedSkills) {
+      const cleanName = sk.name.trim().toLowerCase();
+      const exact = skillMap[sk.name];
+      if (exact && String(exact).trim()) {
+        desiredRoleIds.add(String(exact).trim());
+      } else {
+        const matched = normalizedSkillEntries.find(([k]) => k === cleanName);
+        if (matched && matched[1]) desiredRoleIds.add(matched[1]);
+      }
+    }
+  }
+
+  const headers = {
+    Authorization: `Bot ${botToken}`,
+    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)',
+    'X-Audit-Log-Reason': 'Community OS Role & Verified Skill Sync'
+  };
+
+  try {
+    const memberRes = await fetch(
+      `${dcBase}/guilds/${encodeURIComponent(cfg.serverId)}/members/${encodeURIComponent(cleanDiscordId)}`,
+      { headers }
+    );
+    if (!memberRes.ok) {
+      const errData = (await memberRes.json().catch(() => ({}))) as any;
+      const errMsg = errData?.message || `Discord API HTTP ${memberRes.status} loading guild member`;
+      return { ok: false, added: [], removed: [], errors: [errMsg] };
+    }
+    const memberJson = (await memberRes.json()) as any;
+    const currentRoles = new Set<string>(Array.isArray(memberJson?.roles) ? memberJson.roles.map(String) : []);
+
+    const added: string[] = [];
+    const removed: string[] = [];
+    const errors: string[] = [];
+
+    for (const roleId of desiredRoleIds) {
+      if (!currentRoles.has(roleId)) {
+        const putRes = await fetch(
+          `${dcBase}/guilds/${encodeURIComponent(cfg.serverId)}/members/${encodeURIComponent(cleanDiscordId)}/roles/${encodeURIComponent(roleId)}`,
+          { method: 'PUT', headers }
+        );
+        if (putRes.ok) added.push(roleId);
+        else {
+          const e = (await putRes.json().catch(() => ({}))) as any;
+          errors.push(`Add role ${roleId}: ${e?.message || `HTTP ${putRes.status}`}`);
+        }
+      }
+    }
+
+    for (const roleId of managedRoleIds) {
+      if (currentRoles.has(roleId) && !desiredRoleIds.has(roleId)) {
+        const delRes = await fetch(
+          `${dcBase}/guilds/${encodeURIComponent(cfg.serverId)}/members/${encodeURIComponent(cleanDiscordId)}/roles/${encodeURIComponent(roleId)}`,
+          { method: 'DELETE', headers }
+        );
+        if (delRes.ok) removed.push(roleId);
+        else {
+          const e = (await delRes.json().catch(() => ({}))) as any;
+          errors.push(`Remove role ${roleId}: ${e?.message || `HTTP ${delRes.status}`}`);
+        }
+      }
+    }
+
+    dbOperations.addBotInteractionLog({
+      platform: 'discord',
+      communityId: input.community.id,
+      userId: input.user.id,
+      externalUserId: cleanDiscordId,
+      interactionType: 'membership',
+      actionName: 'discord_role_sync',
+      status: errors.length === 0 ? 'ok' : 'error',
+      errorMessage: errors.length > 0 ? errors.join('; ') : undefined,
+      metadata: { added, removed }
+    });
+
+    return { ok: errors.length === 0, added, removed, errors };
+  } catch (err: any) {
+    return { ok: false, added: [], removed: [], errors: [err?.message || 'Discord role sync failed'] };
+  }
+}
+
 export function buildDiscordHubMessage(
   community: Community,
   linkedUser: User | null,
-  appUrl: string
+  appUrl: string,
+  isAr = false
 ): { embeds: any[]; components: any[] } {
   const db = getDatabase();
   const cleanBase = appUrl.replace(/\/$/, '');
@@ -459,43 +678,49 @@ export function buildDiscordHubMessage(
     (r) => r.communityId === community.id && ['open', 'receiving_offers', 'matched'].includes(r.status)
   ).length;
   const activeTasks = db.tasks.filter((t) => t.communityId === community.id && t.status !== 'completed').length;
-  const upcomingEvents = db.events.filter((e) => e.communityId === community.id).length;
+  const openPolls = db.polls.filter((p) => p.communityId === community.id && p.status === 'open').length;
 
   const openWebBtn = hubLink.startsWith('https://')
-    ? { type: 2, style: 5, label: '🚀 Open Community OS', url: hubLink }
-    : { type: 2, style: 2, label: '🚀 Community OS Info', custom_id: 'menu_info' };
+    ? { type: 2, style: 5, label: isAr ? '🚀 فتح Community OS' : '🚀 Open Community OS', url: hubLink }
+    : { type: 2, style: 2, label: isAr ? '🚀 معلومات المجتمع' : '🚀 Community OS Info', custom_id: 'menu_info' };
 
   return {
     embeds: [
       {
-        title: `🌐 ${community.name} — Community OS Hub`,
-        description:
-          `• **Open Help Requests**: ${openRequests}\n` +
-          `• **Active QuestLoop Tasks**: ${activeTasks}\n` +
-          `• **Events & Polls**: ${upcomingEvents}\n` +
-          `• **Your Profile**: ${linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)'}\n\n` +
-          `Use the buttons below to create requests, offer help, claim tasks, submit proof, and view your private Passport.`,
+        title: isAr ? `🌐 ${community.name} — مركز Community OS` : `🌐 ${community.name} — Community OS Hub`,
+        description: isAr
+          ? `• **طلبات المساعدة المفتوحة**: ${openRequests}\n` +
+            `• **مهام QuestLoop النشطة**: ${activeTasks}\n` +
+            `• **التصويتات المفتوحة**: ${openPolls}\n` +
+            `• **حسابك الشخصي**: ${linkedUser ? `✅ ${linkedUser.name}` : '⚠️ غير مربوط (`/connect`)'}\n\n` +
+            `استخدم الأزرار أدناه لإنشاء طلبات أو تقديم عروض أو استلام المهام أو التصويت.`
+          : `• **Open Help Requests**: ${openRequests}\n` +
+            `• **Active QuestLoop Tasks**: ${activeTasks}\n` +
+            `• **Open Polls**: ${openPolls}\n` +
+            `• **Your Profile**: ${linkedUser ? `✅ ${linkedUser.name}` : '⚠️ Not linked (`/connect`)'}\n\n` +
+            `Use the buttons below to create requests, offer help, claim tasks, vote in polls, and view your private Passport.`,
         color: 0x5865f2,
-        footer: { text: `Community ID: ${community.id} · Synced with Community OS` }
+        footer: { text: isAr ? `المجتمع: ${community.id} · متزامن مع Community OS` : `Community ID: ${community.id} · Synced with Community OS` }
       }
     ],
     components: [
       {
         type: 1,
         components: [
-          { type: 2, style: 1, label: '➕ Request Help', custom_id: 'menu_open_help_modal' },
-          { type: 2, style: 1, label: '🆘 Browse Requests', custom_id: 'menu_requests' },
-          { type: 2, style: 3, label: '🤝 Offer Help', custom_id: 'menu_offer_help' },
-          { type: 2, style: 1, label: '📋 Open Tasks', custom_id: 'menu_tasks' },
-          { type: 2, style: 2, label: '🎯 My Tasks', custom_id: 'menu_mytasks' }
+          { type: 2, style: 1, label: isAr ? '➕ طلب مساعدة' : '➕ Request Help', custom_id: 'menu_open_help_modal' },
+          { type: 2, style: 1, label: isAr ? '🆘 تصفح الطلبات' : '🆘 Browse Requests', custom_id: 'menu_requests' },
+          { type: 2, style: 3, label: isAr ? '🤝 عرض مساعدة' : '🤝 Offer Help', custom_id: 'menu_offer_help' },
+          { type: 2, style: 1, label: isAr ? '📋 المهام' : '📋 Open Tasks', custom_id: 'menu_tasks' },
+          { type: 2, style: 2, label: isAr ? '🗳️ التصويتات' : '🗳️ Polls', custom_id: 'menu_polls' }
         ]
       },
       {
         type: 1,
         components: [
-          { type: 2, style: 2, label: '🎖️ My Passport', custom_id: 'menu_passport' },
-          { type: 2, style: 3, label: '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
-          { type: 2, style: 2, label: '📅 Events', custom_id: 'menu_events' },
+          { type: 2, style: 2, label: isAr ? '🎯 مهامي (خاص)' : '🎯 My Tasks', custom_id: 'menu_mytasks' },
+          { type: 2, style: 2, label: isAr ? '🎖️ جوازي (خاص)' : '🎖️ My Passport', custom_id: 'menu_passport' },
+          { type: 2, style: 3, label: isAr ? '📤 توثيق مساهمة' : '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
+          { type: 2, style: 2, label: isAr ? '🔔 إشعاراتي' : '🔔 Inbox', custom_id: 'menu_notifications' },
           openWebBtn
         ]
       }
@@ -534,7 +759,11 @@ export async function broadcastCommunityAlert(input: {
 
   const shouldBroadcastDiscord = (() => {
     const cfg = input.community.discordConfig;
-    if (!cfg?.connected || !discordTargetChannel) return false;
+    if (!cfg?.connected) return false;
+    const hasForum =
+      (input.category === 'request' && Boolean(cfg.forumRequestsChannelId)) ||
+      (input.category === 'task' && Boolean(cfg.forumTasksChannelId));
+    if (!discordTargetChannel && !hasForum) return false;
     const s = cfg.serviceSettings;
     if (input.category === 'request' && s?.autoBroadcastRequests === false) return false;
     if (input.category === 'task' && s?.autoBroadcastTasks === false) return false;
@@ -542,7 +771,7 @@ export async function broadcastCommunityAlert(input: {
     return true;
   })();
 
-  if (shouldBroadcastDiscord && discordTargetChannel) {
+  if (shouldBroadcastDiscord) {
     const components: any[] = [];
     const buttons: any[] = [];
     if (input.discordCustomId && input.discordButtonLabel) {
@@ -561,9 +790,12 @@ export async function broadcastCommunityAlert(input: {
     });
     components.push({ type: 1, components: buttons });
 
-    const res = await sendDiscordChannelMessage(
-      discordTargetChannel,
-      {
+    const res = await sendDiscordChannelOrForumPost({
+      community: input.community,
+      category: input.category,
+      channelId: discordTargetChannel,
+      title: input.title,
+      payload: {
         embeds: [
           {
             title: input.title.slice(0, 250),
@@ -575,8 +807,8 @@ export async function broadcastCommunityAlert(input: {
         ],
         components
       },
-      env
-    );
+      explicitEnv: env
+    });
     discordSent = res.ok;
   }
 
@@ -601,14 +833,26 @@ export async function broadcastCommunityAlert(input: {
     }
     keyboardRow.push({ text: 'Open Web Hub', url: fullUrl });
 
+    const tgCfg = input.community.telegramConfig;
+    const topicId =
+      input.category === 'request'
+        ? tgCfg.requestsTopicId
+        : input.category === 'task' || input.category === 'contribution'
+        ? tgCfg.tasksTopicId
+        : input.category === 'event'
+        ? tgCfg.announcementsTopicId
+        : undefined;
+
     const esc = (s: string) =>
       String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const htmlBody = `📢 <b>${esc(input.title)}</b>\n\n${esc(input.body)}\n\n<i>Community: ${esc(input.community.name)}</i>`;
     const tgRes = await callTelegramBotApi(
       tgToken,
       'sendMessage',
       {
-        chat_id: input.community.telegramConfig.groupId,
-        text: `📢 <b>${esc(input.title)}</b>\n\n${esc(input.body)}\n\n<i>Community: ${esc(input.community.name)}</i>`,
+        chat_id: tgCfg.groupId,
+        ...(topicId ? { message_thread_id: Number(topicId) } : {}),
+        text: htmlBody,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
         reply_markup: { inline_keyboard: [keyboardRow] }
@@ -616,6 +860,25 @@ export async function broadcastCommunityAlert(input: {
       env
     );
     telegramSent = Boolean(tgRes.ok);
+
+    if (
+      tgCfg.channelId &&
+      tgCfg.channelId.trim() !== (tgCfg.groupId || '').trim() &&
+      (input.category === 'event' || input.category === 'request')
+    ) {
+      await callTelegramBotApi(
+        tgToken,
+        'sendMessage',
+        {
+          chat_id: tgCfg.channelId.trim(),
+          text: htmlBody,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          reply_markup: { inline_keyboard: [[{ text: 'Open Web Hub', url: fullUrl }]] }
+        },
+        env
+      ).catch(() => {});
+    }
   }
 
   return { discordSent, telegramSent };

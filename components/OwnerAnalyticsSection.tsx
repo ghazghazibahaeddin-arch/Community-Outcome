@@ -3,31 +3,37 @@
 import React, { useState } from 'react';
 import { translations } from '@/lib/i18n';
 import { CommunityOutcomeAnalytics } from '@/lib/services/analytics';
-import { AgentKitWorkflow, Community, User, Language } from '@/lib/types';
+import { AgentKitWorkflow, Community, User, Language, PlanEntitlements } from '@/lib/types';
 import Image from 'next/image';
-import { BarChart3, Bot, Users, HeartHandshake, Play, Shield, Clock, TrendingUp } from 'lucide-react';
+import { BarChart3, Bot, Users, HeartHandshake, Play, Shield, Clock, TrendingUp, Lock } from 'lucide-react';
 
 interface OwnerAnalyticsSectionProps {
   analytics: CommunityOutcomeAnalytics;
+  analyticsRestricted?: boolean;
   recoveryCandidates: any[];
   agentKits: AgentKitWorkflow[];
   community: Community;
   currentUser: User;
+  entitlements?: PlanEntitlements | null;
   lang: Language;
   onRefresh: () => void;
 }
 
 export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
   analytics,
+  analyticsRestricted = false,
   recoveryCandidates,
   agentKits,
   community,
   currentUser,
+  entitlements,
   lang,
   onRefresh
 }) => {
   const t = translations[lang];
   const isAr = lang === 'ar';
+  const hasAdvancedAnalytics = entitlements ? Boolean(entitlements.advancedAnalytics) : !analyticsRestricted;
+  const hasAdvancedAutomations = entitlements ? Boolean(entitlements.advancedAutomations) : true;
 
   const [activeSubTab, setActiveSubTab] = useState<'analytics' | 'recovery' | 'agentKits'>('analytics');
   const [executingAgentId, setExecutingAgentId] = useState<string | null>(null);
@@ -195,10 +201,16 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                 {isAr ? 'متوسط سرعة الاستجابة' : 'Response Time (Avg)'}
               </span>
               <span className="text-2xl font-bold font-mono text-sky-400 tabular-nums">
-                {analytics.avgHoursToFirstOffer}h
+                {hasAdvancedAnalytics ? `${analytics.avgHoursToFirstOffer}h` : 'Pro'}
               </span>
               <span className="text-[11px] text-slate-500 block mt-1">
-                {isAr ? 'من نشر الطلب لأول عرض' : 'From NeedSignal to first offer'}
+                {hasAdvancedAnalytics
+                  ? isAr
+                    ? 'من نشر الطلب لأول عرض'
+                    : 'From NeedSignal to first offer'
+                  : isAr
+                    ? 'تحليلات زمن الاستجابة في Pro'
+                    : 'Pro SLA response metrics'}
               </span>
             </div>
 
@@ -215,76 +227,107 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
             </div>
           </div>
 
-          {/* Category Breakdown & Link Funnels */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Category Breakdown */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
-              <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                {isAr ? 'حجم المساهمات حسب التصنيف' : 'Contribution Category Volume'}
-              </h4>
-              <div className="space-y-2">
-                {analytics.categoryBreakdown.map((cat) => (
-                  <div key={cat.categoryId} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-800/60">
-                    <span className="text-slate-300">{cat.name}</span>
-                    <span className="font-mono text-indigo-400 font-semibold tabular-nums">
-                      {cat.count} {isAr ? 'سجل' : 'records'}
-                    </span>
-                  </div>
-                ))}
+          {!hasAdvancedAnalytics ? (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-5 flex items-start gap-3 text-xs text-amber-200">
+              <Lock className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">
+                  {isAr ? 'التحليلات المتقدمة واستعادة الأعضاء تتطلب باقة Community Pro' : 'Deep Analytics, Link Attribution & Recovery Insights Require Community Pro'}
+                </div>
+                <p className="text-amber-200/80">
+                  {isAr
+                    ? 'يتم عرض المؤشرات التشغيلية الأساسية مجاناً، بينما تخضع تحليلات التصنيفات وأداء الروابط واستعادة التفاعل وتصدير CSV للترقية إلى Pro عبر الخادم.'
+                    : 'Core operational counters remain available on Free. Category breakdowns, link funnel attribution, response SLA averages, recovery outreach, and CSV exports are server-enforced for Community Pro.'}
+                </p>
               </div>
             </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Category Breakdown */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
+                <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  {isAr ? 'حجم المساهمات حسب التصنيف' : 'Contribution Category Volume'}
+                </h4>
+                <div className="space-y-2">
+                  {analytics.categoryBreakdown.map((cat) => (
+                    <div key={cat.categoryId} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-800/60">
+                      <span className="text-slate-300">{cat.name}</span>
+                      <span className="font-mono text-indigo-400 font-semibold tabular-nums">
+                        {cat.count} {isAr ? 'سجل' : 'records'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
 
-            {/* Link System Aggregations */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
-              <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                {isAr ? 'أداء روابط الإجراءات التراكمي' : 'Community Links Cumulative Attribution'}
-              </h4>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">
-                    {isAr ? 'إجمالي الزيارات الواردة' : 'Total Inbound Visits'}
-                  </span>
-                  <span className="text-lg font-bold font-mono text-white tabular-nums">{analytics.linkTotals.visits}</span>
-                </div>
-                <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">
-                    {isAr ? 'بدء الإجراءات' : 'Action Initiations'}
-                  </span>
-                  <span className="text-lg font-bold font-mono text-slate-300 tabular-nums">{analytics.linkTotals.starts}</span>
-                </div>
-                <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">
-                    {isAr ? 'الإرسالات المكتملة' : 'Form Submissions'}
-                  </span>
-                  <span className="text-lg font-bold font-mono text-indigo-400 tabular-nums">{analytics.linkTotals.submissions}</span>
-                </div>
-                <div className="p-3 rounded bg-slate-950/40">
-                  <span className="text-slate-500 text-[11px] block">
-                    {isAr ? 'النتائج المعتمدة' : 'Verified Results'}
-                  </span>
-                  <span className="text-lg font-bold font-mono text-emerald-400 tabular-nums">{analytics.linkTotals.verifiedOutcomes}</span>
+              {/* Link System Aggregations */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
+                <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  {isAr ? 'أداء روابط الإجراءات التراكمي' : 'Community Links Cumulative Attribution'}
+                </h4>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded bg-slate-950/40">
+                    <span className="text-slate-500 text-[11px] block">
+                      {isAr ? 'إجمالي الزيارات الواردة' : 'Total Inbound Visits'}
+                    </span>
+                    <span className="text-lg font-bold font-mono text-white tabular-nums">{analytics.linkTotals.visits}</span>
+                  </div>
+                  <div className="p-3 rounded bg-slate-950/40">
+                    <span className="text-slate-500 text-[11px] block">
+                      {isAr ? 'بدء الإجراءات' : 'Action Initiations'}
+                    </span>
+                    <span className="text-lg font-bold font-mono text-slate-300 tabular-nums">{analytics.linkTotals.starts}</span>
+                  </div>
+                  <div className="p-3 rounded bg-slate-950/40">
+                    <span className="text-slate-500 text-[11px] block">
+                      {isAr ? 'الإرسالات المكتملة' : 'Form Submissions'}
+                    </span>
+                    <span className="text-lg font-bold font-mono text-indigo-400 tabular-nums">{analytics.linkTotals.submissions}</span>
+                  </div>
+                  <div className="p-3 rounded bg-slate-950/40">
+                    <span className="text-slate-500 text-[11px] block">
+                      {isAr ? 'النتائج المعتمدة' : 'Verified Results'}
+                    </span>
+                    <span className="text-lg font-bold font-mono text-emerald-400 tabular-nums">{analytics.linkTotals.verifiedOutcomes}</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* SubTab 2: Member Recovery */}
       {activeSubTab === 'recovery' && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-slate-800 bg-slate-900/30 p-4">
-            <h4 className="text-xs font-bold text-white mb-1">
-              {isAr ? 'مؤشرات التفاعل المحترمة للخصوصية' : 'Privacy-Respecting Engagement Signals (Owner-6)'}
-            </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              {isAr
-                ? 'يرصد الأعضاء ذوي التفاعل المنخفض بناءً على التفاعلات المصرح بها داخل المنصة فقط، لتمكين المالك من إرسال دعوة لطيفة للدعم دون أي تجسس.'
-                : 'Detects members with decreasing activity using only authorized on-platform interactions. Enables community owners to offer targeted support without intrusive surveillance.'}
-            </p>
-          </div>
+          {!hasAdvancedAnalytics ? (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-5 flex items-start gap-3 text-xs text-amber-200">
+              <Lock className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">
+                  {isAr ? 'استعادة تفاعل الأعضاء متاحة في Community Pro' : 'Member Recovery Insights Require Community Pro'}
+                </div>
+                <p className="text-amber-200/80">
+                  {isAr
+                    ? 'مؤشرات الأعضاء الأقل تفاعلاً وإرسال دعوات الاستعادة متاحة حصرياً لأصحاب باقة Pro.'
+                    : 'Privacy-respecting re-engagement detection and recovery prompts are enabled on Community Pro.'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="rounded-lg border border-slate-800 bg-slate-900/30 p-4">
+                <h4 className="text-xs font-bold text-white mb-1">
+                  {isAr ? 'مؤشرات التفاعل المحترمة للخصوصية' : 'Privacy-Respecting Engagement Signals (Owner-6)'}
+                </h4>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {isAr
+                    ? 'يرصد الأعضاء ذوي التفاعل المنخفض بناءً على التفاعلات المصرح بها داخل المنصة فقط، لتمكين المالك من إرسال دعوة لطيفة للدعم دون أي تجسس.'
+                    : 'Detects members with decreasing activity using only authorized on-platform interactions. Enables community owners to offer targeted support without intrusive surveillance.'}
+                </p>
+              </div>
 
-          <div className="space-y-3">
+              <div className="space-y-3">
             {recoveryCandidates.map((cand, idx) => (
               <div key={idx} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
@@ -334,13 +377,25 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
                 </div>
               </div>
             ))}
-          </div>
+              </div>
+            </>
+          )}
         </div>
       )}
 
       {/* SubTab 3: Community Agent Kits */}
       {activeSubTab === 'agentKits' && (
         <div className="space-y-4">
+          {!hasAdvancedAutomations && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 flex items-start gap-3 text-xs text-amber-200">
+              <Lock className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                {isAr
+                  ? 'تشغيل حزم الأتمتة التلقائية يتطلب باقة Community Pro.'
+                  : 'Running Community Agent automation kits is server-gated to Community Pro.'}
+              </span>
+            </div>
+          )}
           <div className="rounded-lg border border-slate-800 bg-slate-900/30 p-4">
             <h4 className="text-xs font-bold text-white mb-1">
               {isAr ? 'حزم الأتمتة وسير العمل للمجتمع' : 'Community Agent Kits & Automation Workflows (Owner-8)'}
