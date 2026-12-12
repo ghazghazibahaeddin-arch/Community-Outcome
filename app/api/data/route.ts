@@ -14,6 +14,8 @@ import {
   getCommunityEntitlements,
   getOwnerBillingWorkspace,
   getBillingWorkspaceSummary,
+  getBillingTargetsForOwner,
+  parseBillingScopeKey,
   getWhopPlanPricing,
   trackMonthlyActiveMemberForCommunity,
   verifyCommunityEntitlement,
@@ -90,6 +92,7 @@ export async function GET(req: NextRequest, _context?: any) {
     const publicContributionId = url.searchParams.get('publicContributionId');
     const validateInviteCodeParam = url.searchParams.get('validateInvite');
     const requestedCommunityId = url.searchParams.get('communityId');
+    const requestedScopeKey = String(url.searchParams.get('scopeKey') || '').trim();
 
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req, env);
@@ -294,7 +297,9 @@ export async function GET(req: NextRequest, _context?: any) {
           outboundWebhooks: [],
           webhookDeliveries: [],
           plans: [],
-          appointments: []
+          appointments: [],
+          billingTargets: [],
+          activeScopeKey: null
         }
       });
     }
@@ -349,13 +354,51 @@ export async function GET(req: NextRequest, _context?: any) {
 
     const currentCommunity =
       communityId && communityId !== 'all' ? dbOperations.getCommunityById(communityId) || null : null;
-    const rawEntitlements = currentCommunity ? getCommunityEntitlements(currentCommunity.id) : null;
+    const parsedRequestedScope = currentCommunity
+      ? parseBillingScopeKey(currentCommunity.id, requestedScopeKey || undefined)
+      : { scopeKey: undefined, canonicalKey: '' };
+    const activeScopeKey = (() => {
+      if (!currentCommunity || !parsedRequestedScope.scopeKey) return undefined;
+      const extId = parsedRequestedScope.externalId || '';
+      const valid =
+        parsedRequestedScope.platform === 'discord'
+          ? currentCommunity.discordConfig?.serverId === extId ||
+            Boolean(currentCommunity.connectedDiscordServers?.some((s) => s.serverId === extId)) ||
+            Boolean(
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === currentCommunity.id && cc.platform === 'discord' && cc.externalChatId === extId
+              )
+            )
+          : currentCommunity.telegramConfig?.groupId === extId ||
+            Boolean(currentCommunity.connectedTelegramGroups?.some((g) => g.groupId === extId)) ||
+            Boolean(
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === currentCommunity.id && cc.platform === 'telegram' && cc.externalChatId === extId
+              )
+            );
+      return valid ? parsedRequestedScope.scopeKey : undefined;
+    })();
+
+    const rawEntitlements = currentCommunity ? getCommunityEntitlements(currentCommunity.id, activeScopeKey) : null;
+    const currentUserRole =
+      communityId && communityId !== 'all' ? getUserRoleInCommunity(authUser.id, communityId) : 'guest';
+    const isStaffViewer = Boolean(
+      communityId &&
+        communityId !== 'all' &&
+        ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(currentUserRole)
+    );
+    const isAdminOrOwner = Boolean(
+      communityId &&
+        communityId !== 'all' &&
+        ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole)
+    );
+
     const hasAdvancedAnalytics = currentCommunity
       ? Boolean(rawEntitlements?.advancedAnalytics)
       : communityId === 'all'
         ? getBillingWorkspaceSummary(authUser.id).effectiveTier === 'pro'
         : true;
-    const analyticsRestricted = Boolean(communityId && !hasAdvancedAnalytics);
+    const analyticsRestricted = Boolean(communityId && (!hasAdvancedAnalytics || !isStaffViewer));
 
     const rawAnalytics = computeCommunityAnalytics(currentCommunity ? currentCommunity.id : '');
     const analytics = analyticsRestricted
@@ -374,19 +417,6 @@ export async function GET(req: NextRequest, _context?: any) {
           eventAttendanceRate: 0
         }
       : rawAnalytics;
-
-    const currentUserRole =
-      communityId && communityId !== 'all' ? getUserRoleInCommunity(authUser.id, communityId) : 'guest';
-    const isStaffViewer = Boolean(
-      communityId &&
-        communityId !== 'all' &&
-        ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(currentUserRole)
-    );
-    const isAdminOrOwner = Boolean(
-      communityId &&
-        communityId !== 'all' &&
-        ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole)
-    );
 
     const scopedMemberships = !communityId
       ? (db.memberships || []).filter((m) => m.userId === authUser.id)
@@ -443,8 +473,11 @@ export async function GET(req: NextRequest, _context?: any) {
     const outboundWebhooks = isAdminOrOwner && communityId !== 'all' ? dbOperations.getOutboundWebhooks(communityId) : [];
     const webhookDeliveries = isAdminOrOwner && communityId !== 'all' ? dbOperations.getWebhookDeliveries(communityId) : [];
 
-    const discordTests = dbOperations.getDiscordTests();
-    const miniAppTests = dbOperations.getMiniAppTests();
+    const discordTests = isStaffViewer ? dbOperations.getDiscordTests() : [];
+    const miniAppTests = isStaffViewer ? dbOperations.getMiniAppTests() : [];
+    const ownedCommunities = accessibleCommunities.filter((c) => c.ownerId === authUser.id);
+    const hasAnyOwnedCommunity = ownedCommunities.length > 0;
+    const pricing = isAdminOrOwner || hasAnyOwnedCommunity ? await getWhopPlanPricing(env) : null;
 
     return NextResponse.json({
       success: true,
@@ -454,6 +487,7 @@ export async function GET(req: NextRequest, _context?: any) {
         communities: accessibleCommunities,
         memberships: scopedMemberships,
         currentCommunity,
+        activeScopeKey: currentCommunity ? activeScopeKey || `community:${currentCommunity.id}` : null,
         requests,
         offers,
         tasks,
@@ -487,21 +521,30 @@ export async function GET(req: NextRequest, _context?: any) {
         ownerActionItems,
         dataMode: dbOperations.getDataMode(),
         identityChallenges,
-        subscription: currentCommunity ? getCommunitySubscription(currentCommunity.id) : null,
-        entitlements: currentCommunity && rawEntitlements
-          ? await (async () => {
-              const pricing = await getWhopPlanPricing(env);
-              return {
-                ...rawEntitlements,
-                priceMonthlyUsd: rawEntitlements.tier === 'pro' ? pricing.priceMonthlyUsd : 0,
-                currency: pricing.currency,
-                priceSource: rawEntitlements.tier === 'pro' ? pricing.priceSource : ('fixed_free' as const)
-              };
-            })()
+        subscription: isAdminOrOwner && currentCommunity ? getCommunitySubscription(currentCommunity.id, activeScopeKey) : null,
+        entitlements:
+          currentCommunity && rawEntitlements
+            ? isAdminOrOwner && pricing
+              ? {
+                  ...rawEntitlements,
+                  priceMonthlyUsd: rawEntitlements.tier === 'pro' ? pricing.priceMonthlyUsd : 0,
+                  currency: pricing.currency,
+                  priceSource: rawEntitlements.tier === 'pro' ? pricing.priceSource : ('fixed_free' as const)
+                }
+              : {
+                  ...rawEntitlements,
+                  subscription: undefined,
+                  priceMonthlyUsd: 0,
+                  currency: 'USD',
+                  priceSource: 'fixed_free' as const
+                }
+            : null,
+        billingWorkspace: isAdminOrOwner || hasAnyOwnedCommunity ? getOwnerBillingWorkspace(authUser.id) : null,
+        workspaceSummary: isAdminOrOwner
+          ? getBillingWorkspaceSummary(currentCommunity?.ownerId || authUser.id, currentCommunity ? { communityId: currentCommunity.id, scopeKey: activeScopeKey } : undefined)
           : null,
-        billingWorkspace: getOwnerBillingWorkspace(authUser.id),
-        workspaceSummary: getBillingWorkspaceSummary(currentCommunity?.ownerId || authUser.id),
-        ownedCommunities: accessibleCommunities.filter((c) => c.ownerId === authUser.id),
+        billingTargets: hasAnyOwnedCommunity && pricing ? getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency) : [],
+        ownedCommunities,
         referrals,
         scheduledPosts,
         communityApiKeys,
@@ -1280,7 +1323,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (getUserRoleInCommunity(authUser!.id, targetDisp.communityId) === 'guest') {
           return NextResponse.json({ success: false, error: 'Active membership required.' }, { status: 403 });
         }
-        const proShieldCheck = verifyCommunityEntitlement(targetDisp.communityId, 'community_shield_advanced');
+        const proShieldCheck = verifyCommunityEntitlement(
+          targetDisp.communityId,
+          'community_shield_advanced',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proShieldCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proShieldCheck.reason, upgradeUrl: proShieldCheck.upgradeUrl },
@@ -1313,7 +1361,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proShieldCheck = verifyCommunityEntitlement(dispute.communityId, 'community_shield_advanced');
+        const proShieldCheck = verifyCommunityEntitlement(
+          dispute.communityId,
+          'community_shield_advanced',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proShieldCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proShieldCheck.reason, upgradeUrl: proShieldCheck.upgradeUrl },
@@ -1744,7 +1797,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proAnalyticsCheck = verifyCommunityEntitlement(commId, 'advanced_analytics');
+        const proAnalyticsCheck = verifyCommunityEntitlement(
+          commId,
+          'advanced_analytics',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proAnalyticsCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proAnalyticsCheck.reason, upgradeUrl: proAnalyticsCheck.upgradeUrl },
@@ -1777,7 +1835,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proAnalyticsCheck = verifyCommunityEntitlement(commId, 'advanced_analytics');
+        const proAnalyticsCheck = verifyCommunityEntitlement(
+          commId,
+          'advanced_analytics',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proAnalyticsCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proAnalyticsCheck.reason, upgradeUrl: proAnalyticsCheck.upgradeUrl },
@@ -1843,7 +1906,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proAnalyticsCheck = verifyCommunityEntitlement(commId, 'advanced_analytics');
+        const proAnalyticsCheck = verifyCommunityEntitlement(
+          commId,
+          'advanced_analytics',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proAnalyticsCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proAnalyticsCheck.reason, upgradeUrl: proAnalyticsCheck.upgradeUrl },
@@ -1880,7 +1948,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proExportCheck = verifyCommunityEntitlement(commId, 'api_webhooks');
+        const proExportCheck = verifyCommunityEntitlement(
+          commId,
+          'api_webhooks',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proExportCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proExportCheck.reason, upgradeUrl: proExportCheck.upgradeUrl },
@@ -2930,7 +3003,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
         }
-        const proBrandCheck = verifyCommunityEntitlement(commId, 'custom_branding');
+        const proBrandCheck = verifyCommunityEntitlement(
+          commId,
+          'custom_branding',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proBrandCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proBrandCheck.reason, upgradeUrl: proBrandCheck.upgradeUrl },
@@ -2953,7 +3031,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: staff role required' }, { status: 403 });
         }
-        const proSchedCheck = verifyCommunityEntitlement(commId, 'scheduled_publishing');
+        const proSchedCheck = verifyCommunityEntitlement(
+          commId,
+          'scheduled_publishing',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proSchedCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proSchedCheck.reason, upgradeUrl: proSchedCheck.upgradeUrl },
@@ -3019,7 +3102,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
         }
-        const proApiCheck = verifyCommunityEntitlement(commId, 'api_webhooks');
+        const proApiCheck = verifyCommunityEntitlement(
+          commId,
+          'api_webhooks',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proApiCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proApiCheck.reason, upgradeUrl: proApiCheck.upgradeUrl },
@@ -3060,7 +3148,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
         }
-        const proHookCheck = verifyCommunityEntitlement(commId, 'api_webhooks');
+        const proHookCheck = verifyCommunityEntitlement(
+          commId,
+          'api_webhooks',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proHookCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proHookCheck.reason, upgradeUrl: proHookCheck.upgradeUrl },
@@ -3124,7 +3217,12 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'create_attestation': {
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
-        const proTrustCheck = verifyCommunityEntitlement(guard.communityId, 'advanced_trustgraph');
+        const proTrustCheck = verifyCommunityEntitlement(
+          guard.communityId,
+          'advanced_trustgraph',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proTrustCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proTrustCheck.reason, upgradeUrl: proTrustCheck.upgradeUrl },
@@ -3184,7 +3282,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proTrustCheck = verifyCommunityEntitlement(att.communityId, 'advanced_trustgraph');
+        const proTrustCheck = verifyCommunityEntitlement(
+          att.communityId,
+          'advanced_trustgraph',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proTrustCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proTrustCheck.reason, upgradeUrl: proTrustCheck.upgradeUrl },
@@ -3411,6 +3514,79 @@ export async function POST(req: NextRequest, _context?: any) {
           },
           item: testRes
         });
+      }
+
+      case 'select_primary_connection': {
+        const commId = String(payload.communityId || '').trim();
+        const platform = payload.platform === 'telegram' ? 'telegram' : payload.platform === 'discord' ? 'discord' : null;
+        const targetExtId = String(payload.externalId || '').trim();
+        if (!commId || !platform || !targetExtId) {
+          return NextResponse.json(
+            { success: false, error: 'communityId, platform, and externalId are required' },
+            { status: 400 }
+          );
+        }
+        const role = getUserRoleInCommunity(authUser!.id, commId);
+        if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
+          return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
+        }
+        const comm = db.communities.find((c) => c.id === commId);
+        if (!comm) {
+          return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+        }
+        const nowIso = new Date().toISOString();
+        if (platform === 'discord') {
+          const found =
+            (comm.connectedDiscordServers || []).find((s) => s.serverId === targetExtId) ||
+            (comm.discordConfig?.serverId === targetExtId
+              ? {
+                  serverId: comm.discordConfig.serverId,
+                  serverName: comm.discordConfig.serverName || 'Discord Server',
+                  channelId: comm.discordConfig.channelId,
+                  channelName: comm.discordConfig.channelName,
+                  status: comm.discordConfig.status
+                }
+              : null);
+          if (!found) {
+            return NextResponse.json({ success: false, error: 'Discord server not linked to this community' }, { status: 404 });
+          }
+          comm.discordConfig = {
+            ...comm.discordConfig,
+            connected: true,
+            serverId: found.serverId,
+            serverName: found.serverName,
+            channelId: found.channelId || comm.discordConfig.channelId,
+            channelName: found.channelName || comm.discordConfig.channelName,
+            status: 'connected_and_verified',
+            lastChecked: nowIso
+          };
+        } else {
+          const found =
+            (comm.connectedTelegramGroups || []).find((g) => g.groupId === targetExtId) ||
+            (comm.telegramConfig?.groupId === targetExtId
+              ? {
+                  groupId: comm.telegramConfig.groupId,
+                  groupTitle: comm.telegramConfig.groupTitle || 'Telegram Group',
+                  channelId: comm.telegramConfig.channelId,
+                  status: comm.telegramConfig.status
+                }
+              : null);
+          if (!found) {
+            return NextResponse.json({ success: false, error: 'Telegram group not linked to this community' }, { status: 404 });
+          }
+          comm.telegramConfig = {
+            ...comm.telegramConfig,
+            connected: true,
+            groupId: found.groupId,
+            groupTitle: found.groupTitle,
+            channelId: found.channelId || comm.telegramConfig.channelId,
+            status: 'connected_and_verified',
+            lastChecked: nowIso
+          };
+        }
+        saveDatabase(db);
+        result = { community: comm };
+        break;
       }
 
       default:

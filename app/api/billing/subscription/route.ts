@@ -3,6 +3,8 @@ import {
   getCommunitySubscription,
   getCommunityEntitlements,
   getBillingWorkspaceSummary,
+  getBillingTargetsForOwner,
+  parseBillingScopeKey,
   getWhopPlanPricing,
   createWhopCheckoutSession,
   verifyCommunityEntitlement,
@@ -30,6 +32,7 @@ export async function GET(req: NextRequest, _context?: any) {
   try {
     const url = new URL(req.url);
     const requestedCommunityId = String(url.searchParams.get('communityId') || '').trim();
+    const requestedScopeKey = String(url.searchParams.get('scopeKey') || '').trim();
 
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req, env);
@@ -51,12 +54,14 @@ export async function GET(req: NextRequest, _context?: any) {
       return NextResponse.json({
         success: true,
         communityId: 'comm_preview',
+        scopeKey: null,
         isOwner: false,
         userRole: 'guest',
         subscription: null,
         entitlements: null,
         pricing,
         workspaceSummary: null,
+        targets: [],
         ownedCommunities: [],
         plans: dynamicPlans,
         checkout: {
@@ -87,15 +92,18 @@ export async function GET(req: NextRequest, _context?: any) {
 
     if (!resolvedCommunityId) {
       const workspaceSummary = getBillingWorkspaceSummary(authUser.id);
+      const targets = getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency);
       return NextResponse.json({
         success: true,
         communityId: null,
+        scopeKey: null,
         isOwner: true,
         userRole: 'community_owner',
         subscription: null,
         entitlements: null,
         pricing,
         workspaceSummary,
+        targets,
         ownedCommunities: [],
         plans: dynamicPlans,
         checkout: {
@@ -127,29 +135,89 @@ export async function GET(req: NextRequest, _context?: any) {
     }
 
     const isOwner = ['platform_admin', 'community_owner', 'admin'].includes(userRole);
+    if (!isOwner) {
+      return NextResponse.json({
+        success: true,
+        communityId: resolvedCommunityId,
+        scopeKey: null,
+        isOwner: false,
+        userRole,
+        subscription: null,
+        entitlements: null,
+        pricing: {
+          ...pricing,
+          tier: 'free',
+          priceMonthlyUsd: 0
+        },
+        workspaceSummary: null,
+        targets: [],
+        ownedCommunities: [],
+        plans: dynamicPlans,
+        checkout: null,
+        memberSafeNotice: 'Community membership is always free ($0). Billing and Pro upgrades are restricted to community owners.'
+      });
+    }
+
+    const parsedScope = parseBillingScopeKey(resolvedCommunityId, requestedScopeKey || undefined);
+    if (parsedScope.scopeKey) {
+      const extId = parsedScope.externalId || '';
+      const validOnCommunity =
+        parsedScope.platform === 'discord'
+          ? community.discordConfig?.serverId === extId ||
+            Boolean(community.connectedDiscordServers?.some((s) => s.serverId === extId)) ||
+            Boolean(
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === resolvedCommunityId && cc.platform === 'discord' && cc.externalChatId === extId
+              )
+            )
+          : community.telegramConfig?.groupId === extId ||
+            Boolean(community.connectedTelegramGroups?.some((g) => g.groupId === extId)) ||
+            Boolean(
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === resolvedCommunityId && cc.platform === 'telegram' && cc.externalChatId === extId
+              )
+            );
+      if (!validOnCommunity) {
+        return NextResponse.json(
+          { success: false, error: 'Selected Discord server or Telegram group does not belong to this community' },
+          { status: 403 }
+        );
+      }
+    }
+
     const ownerId = community.ownerId || authUser.id;
-    const subscription = getCommunitySubscription(resolvedCommunityId);
-    const rawEntitlements = getCommunityEntitlements(resolvedCommunityId);
+    const subscription = getCommunitySubscription(resolvedCommunityId, parsedScope.scopeKey);
+    const rawEntitlements = getCommunityEntitlements(resolvedCommunityId, parsedScope.scopeKey);
     const entitlements = {
       ...rawEntitlements,
       priceMonthlyUsd: rawEntitlements.tier === 'pro' ? pricing.priceMonthlyUsd : 0,
       currency: pricing.currency,
       priceSource: rawEntitlements.tier === 'pro' ? pricing.priceSource : ('fixed_free' as const)
     };
-    const workspaceSummary = getBillingWorkspaceSummary(ownerId);
+    const workspaceSummary = getBillingWorkspaceSummary(ownerId, {
+      communityId: resolvedCommunityId,
+      scopeKey: parsedScope.scopeKey
+    });
+    const targets = getBillingTargetsForOwner(ownerId, pricing.priceMonthlyUsd, pricing.currency);
     const ownerCommunities = (db.communities || []).filter((c) => c.ownerId === ownerId);
-    const checkoutUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(resolvedCommunityId)}&custom_owner_id=${encodeURIComponent(ownerId)}&email=${encodeURIComponent(authUser.email || '')}`;
+    const checkoutUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(
+      resolvedCommunityId
+    )}&custom_scope_key=${encodeURIComponent(parsedScope.canonicalKey)}&custom_owner_id=${encodeURIComponent(
+      ownerId
+    )}&email=${encodeURIComponent(authUser.email || '')}`;
 
     return NextResponse.json({
       success: true,
       communityId: resolvedCommunityId,
-      isOwner,
+      scopeKey: parsedScope.canonicalKey,
+      isOwner: true,
       userRole,
       subscription,
       entitlements,
       pricing,
       workspaceSummary,
-      ownedCommunities: isOwner ? ownerCommunities : [],
+      targets,
+      ownedCommunities: ownerCommunities,
       plans: dynamicPlans,
       checkout: {
         provider: 'whop',
@@ -194,6 +262,7 @@ export async function POST(req: NextRequest, _context?: any) {
     const parsedBody = await safeParseJsonBody<{
       action?: string;
       communityId?: string;
+      scopeKey?: string;
       communityMode?: 'unified' | 'separate';
       activeTelegramGroupIds?: string[];
       activeDiscordServerIds?: string[];
@@ -280,9 +349,38 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
+    const parsedScope = parseBillingScopeKey(communityId, body.scopeKey ? String(body.scopeKey).trim() : undefined);
+    if (parsedScope.scopeKey) {
+      const db = getDatabase();
+      const extId = parsedScope.externalId || '';
+      const validOnCommunity =
+        parsedScope.platform === 'discord'
+          ? community.discordConfig?.serverId === extId ||
+            Boolean(community.connectedDiscordServers?.some((s) => s.serverId === extId)) ||
+            Boolean(
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === communityId && cc.platform === 'discord' && cc.externalChatId === extId
+              )
+            )
+          : community.telegramConfig?.groupId === extId ||
+            Boolean(community.connectedTelegramGroups?.some((g) => g.groupId === extId)) ||
+            Boolean(
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === communityId && cc.platform === 'telegram' && cc.externalChatId === extId
+              )
+            );
+      if (!validOnCommunity) {
+        return NextResponse.json(
+          { success: false, error: 'Selected Discord server or Telegram group does not belong to this community' },
+          { status: 403 }
+        );
+      }
+    }
+
     const sessionRes = await createWhopCheckoutSession({
       ownerUserId: community.ownerId || authUser.id,
       communityId,
+      scopeKey: parsedScope.scopeKey,
       email: authUser.email,
       returnUrl: body.returnUrl,
       explicitEnv: env
@@ -297,6 +395,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     return NextResponse.json({
       success: true,
+      scopeKey: parsedScope.canonicalKey,
       checkoutId: sessionRes.checkoutId,
       planId: sessionRes.planId,
       checkoutUrl: sessionRes.checkoutUrl,

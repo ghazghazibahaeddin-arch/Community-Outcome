@@ -827,7 +827,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
         {/* Multi-Role Owner Switcher + Real Member Profile Badge */}
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          {ownedCommunities.length > 0 && onSwitchToOwnedCommunity && (
+          {ownedCommunities.length === 1 && onSwitchToOwnedCommunity && (
             <button
               type="button"
               onClick={() => onSwitchToOwnedCommunity(ownedCommunities[0].id)}
@@ -840,6 +840,38 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   : `Manage My Group (${ownedCommunities[0].name})`}
               </span>
             </button>
+          )}
+          {ownedCommunities.length > 1 && onSwitchToOwnedCommunity && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs">
+              <Crown className="h-4 w-4 text-amber-400 shrink-0" />
+              <select
+                aria-label={isRtl ? 'اختر خادماً أو مجموعة لإدارتها' : 'Select owned server or group to manage'}
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) onSwitchToOwnedCommunity(e.target.value);
+                }}
+                className="bg-transparent text-xs font-bold text-amber-200 focus:outline-none max-w-[230px]"
+              >
+                <option value="" disabled className="bg-slate-950 text-slate-300">
+                  {isRtl
+                    ? `إدارة مجموعاتي (${ownedCommunities.length})...`
+                    : `Manage My Groups (${ownedCommunities.length})...`}
+                </option>
+                {ownedCommunities.map((oc) => {
+                  const tag =
+                    oc.discordConfig?.serverName
+                      ? `DC: ${oc.discordConfig.serverName}`
+                      : oc.telegramConfig?.groupTitle
+                        ? `TG: ${oc.telegramConfig.groupTitle}`
+                        : '';
+                  return (
+                    <option key={oc.id} value={oc.id} className="bg-slate-950 text-white">
+                      {oc.name}{tag ? ` · ${tag}` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
           )}
 
           <div className="flex items-center gap-3 bg-slate-900/80 border border-slate-800 px-3.5 py-2 rounded-xl text-xs shrink-0">
@@ -915,11 +947,19 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   {isRtl ? 'اختر مجتمعاً موثقاً...' : 'Select verified community...'}
                 </option>
               )}
-              {communities.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
+              {communities.map((c) => {
+                const subTag =
+                  c.discordConfig?.serverName
+                    ? `Discord: ${c.discordConfig.serverName}`
+                    : c.telegramConfig?.groupTitle
+                      ? `Telegram: ${c.telegramConfig.groupTitle}`
+                      : '';
+                return (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{subTag ? ` (${subTag})` : ''}
+                  </option>
+                );
+              })}
             </select>
           )}
           <button
@@ -1136,10 +1176,41 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                           </button>
                         )}
                         <button
-                          onClick={() => onSelectTab((notif.linkUrl || '/requests').replace(/^\//, ''))}
+                          type="button"
+                          onClick={() => {
+                            const raw = (notif.linkUrl || '/requests').trim();
+                            const clean = raw.replace(/^\/+/, '').split('?')[0].toLowerCase();
+                            if (clean === 'member/tasks' || clean === 'my-tasks') {
+                              setActiveSubTab('tasks');
+                            } else if (clean === 'member/communities' || clean === 'communities' || clean === 'invites') {
+                              setActiveSubTab('communities');
+                            } else if (clean === 'member/events' || clean === 'events') {
+                              setActiveSubTab('events');
+                            } else if (clean === 'member/commitments' || clean === 'commitments') {
+                              setActiveSubTab('commitments');
+                            } else if (clean === 'member/identity' || clean === 'identity') {
+                              setActiveSubTab('identity');
+                            } else if (clean.includes('task')) {
+                              onSelectTab('tasks');
+                            } else if (clean.includes('poll')) {
+                              onSelectTab('polls');
+                            } else if (clean.includes('expert') || clean.includes('book')) {
+                              onSelectTab('experts');
+                            } else if (clean.includes('trust') || clean.includes('contrib') || clean.includes('review') || clean.includes('dispute')) {
+                              onSelectTab('trust');
+                            } else if (clean.includes('passport')) {
+                              onSelectTab('passport');
+                            } else if (clean.includes('link')) {
+                              onSelectTab('links');
+                            } else if (clean.includes('knowledge')) {
+                              onSelectTab('knowledge');
+                            } else {
+                              onSelectTab('requests');
+                            }
+                          }}
                           className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-white hover:bg-slate-700 whitespace-nowrap"
                         >
-                          <span>Open</span>
+                          <span>{isRtl ? 'فتح' : 'Open'}</span>
                           <ExternalLink className="h-3 w-3" />
                         </button>
                       </div>

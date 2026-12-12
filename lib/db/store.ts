@@ -1546,17 +1546,33 @@ function isWorkspaceProActive(db: DatabaseSchema, ownerUserId: string): boolean 
   return true;
 }
 
-function isCommunityProActive(db: DatabaseSchema, communityId: string): boolean {
-  const comm = (db.communities || []).find((c) => c.id === communityId);
-  if (comm?.ownerId && (db.billingWorkspaces || []).some((w) => w.ownerUserId === comm.ownerId)) {
-    return isWorkspaceProActive(db, comm.ownerId);
+function isCommunityProActive(db: DatabaseSchema, communityId: string, scopeKey?: string): boolean {
+  const cleanScope = scopeKey?.trim();
+  const matchingSub = cleanScope
+    ? (db.subscriptions || []).find((s) => s.scopeKey === cleanScope)
+    : (db.subscriptions || []).find(
+        (s) => s.communityId === communityId && (!s.scopeKey || s.scopeKey === `community:${communityId}`)
+      );
+
+  if (matchingSub) {
+    if (matchingSub.tier !== 'pro') return false;
+    const activeStatus =
+      matchingSub.status === 'active' ||
+      (matchingSub.status === 'canceled' && Boolean(matchingSub.cancelAtPeriodEnd));
+    if (!activeStatus) return false;
+    if (matchingSub.currentPeriodEnd && new Date(matchingSub.currentPeriodEnd) < new Date()) return false;
+    return true;
   }
-  const sub = (db.subscriptions || []).find((s) => s.communityId === communityId);
-  if (!sub || sub.tier !== 'pro') return false;
-  const activeStatus = sub.status === 'active' || (sub.status === 'canceled' && Boolean(sub.cancelAtPeriodEnd));
-  if (!activeStatus) return false;
-  if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) return false;
-  return true;
+
+  // Fallback only if community has no dedicated subscription row and owner only has 1 community
+  const comm = (db.communities || []).find((c) => c.id === communityId);
+  if (!cleanScope && comm?.ownerId) {
+    const ownedCount = (db.communities || []).filter((c) => c.ownerId === comm.ownerId).length;
+    if (ownedCount <= 1 && (db.billingWorkspaces || []).some((w) => w.ownerUserId === comm.ownerId)) {
+      return isWorkspaceProActive(db, comm.ownerId);
+    }
+  }
+  return false;
 }
 
 // In-memory cache + file sync + Supabase hydration state
@@ -5865,6 +5881,9 @@ export const dbOperations = {
 
   createPendingCheckout: (input: {
     communityId: string;
+    scopeKey?: string;
+    scopePlatform?: 'community' | 'discord' | 'telegram';
+    scopeExternalId?: string;
     billingWorkspaceId?: string;
     ownerUserId?: string;
     userId: string;
@@ -5878,6 +5897,9 @@ export const dbOperations = {
     const checkout: PendingCheckout = {
       id: `chk_${now}_${crypto.randomBytes(3).toString('hex')}`,
       communityId: input.communityId,
+      scopeKey: input.scopeKey,
+      scopePlatform: input.scopePlatform,
+      scopeExternalId: input.scopeExternalId,
       billingWorkspaceId: input.billingWorkspaceId,
       ownerUserId: input.ownerUserId,
       userId: input.userId,
@@ -5900,6 +5922,7 @@ export const dbOperations = {
     whopCheckoutConfigId?: string;
     billingWorkspaceId?: string;
     communityId?: string;
+    scopeKey?: string;
     userId?: string;
     planId?: string;
   }): PendingCheckout | null => {
@@ -5918,17 +5941,27 @@ export const dbOperations = {
       );
       if (byId) return byId;
     }
+    if (params.scopeKey) {
+      const byScope = list.find(
+        (c) => c.scopeKey === params.scopeKey && c.status === 'pending' && c.expiresAt > nowIso
+      );
+      if (byScope) return byScope;
+    }
+    if (params.communityId) {
+      const byComm = list.find(
+        (c) =>
+          c.communityId === params.communityId &&
+          (!params.scopeKey || c.scopeKey === params.scopeKey) &&
+          c.status === 'pending' &&
+          c.expiresAt > nowIso
+      );
+      if (byComm) return byComm;
+    }
     if (params.billingWorkspaceId) {
       const byWs = list.find(
         (c) => c.billingWorkspaceId === params.billingWorkspaceId && c.status === 'pending' && c.expiresAt > nowIso
       );
       if (byWs) return byWs;
-    }
-    if (params.communityId) {
-      const byComm = list.find(
-        (c) => c.communityId === params.communityId && c.status === 'pending' && c.expiresAt > nowIso
-      );
-      if (byComm) return byComm;
     }
     if (params.userId) {
       const byUser = list.find(
@@ -5943,15 +5976,16 @@ export const dbOperations = {
     return null;
   },
 
-  completePendingCheckout: (communityId: string, checkoutId?: string, billingWorkspaceId?: string) => {
+  completePendingCheckout: (communityId: string, checkoutId?: string, billingWorkspaceId?: string, scopeKey?: string) => {
     const db = getDatabase();
     if (!db.pendingCheckouts) return;
     const nowIso = new Date().toISOString();
     db.pendingCheckouts.forEach((c) => {
       const matches =
         (checkoutId && c.id === checkoutId) ||
-        (billingWorkspaceId && c.billingWorkspaceId === billingWorkspaceId && c.status === 'pending') ||
-        (!checkoutId && c.communityId === communityId && c.status === 'pending');
+        (scopeKey && c.scopeKey === scopeKey && c.status === 'pending') ||
+        (!checkoutId && !scopeKey && c.communityId === communityId && !c.scopeKey && c.status === 'pending') ||
+        (!checkoutId && !scopeKey && billingWorkspaceId && c.billingWorkspaceId === billingWorkspaceId && c.status === 'pending');
       if (matches) {
         c.status = 'completed';
         c.completedAt = nowIso;

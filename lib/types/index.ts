@@ -795,6 +795,10 @@ export type PaymentProvider = 'whop' | 'gumroad' | 'manual';
 export interface CommunitySubscription {
   id: string;
   communityId: string;
+  scopeKey?: string;
+  scopePlatform?: 'community' | 'discord' | 'telegram';
+  scopeExternalId?: string;
+  scopeLabel?: string;
   tier: PlanTier;
   status: SubscriptionStatus;
   provider: PaymentProvider;
@@ -812,6 +816,25 @@ export interface CommunitySubscription {
   lastPaymentAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface BillingTargetSummary {
+  scopeKey: string;
+  platform: 'community' | 'discord' | 'telegram';
+  communityId: string;
+  communityName: string;
+  externalId?: string;
+  label: string;
+  tier: PlanTier;
+  status: SubscriptionStatus;
+  priceMonthlyUsd: number;
+  currency: string;
+  mamUsed: number;
+  mamLimit: number;
+  cancelAtPeriodEnd: boolean;
+  currentPeriodEnd: string;
+  providerSubscriptionId?: string;
+  paused?: boolean;
 }
 
 export type PriceSource = 'whop_live' | 'fallback_unverified';
@@ -872,6 +895,7 @@ export interface MonthlyActiveMemberEntry {
   platform: 'web' | 'telegram' | 'discord';
   externalUserId?: string;
   communityId?: string;
+  scopeKey?: string;
   firstSeenAt: string;
   lastSeenAt: string;
 }
@@ -989,6 +1013,9 @@ export interface ModerationAction {
 export interface PendingCheckout {
   id: string;
   communityId: string;
+  scopeKey?: string;
+  scopePlatform?: 'community' | 'discord' | 'telegram';
+  scopeExternalId?: string;
   billingWorkspaceId?: string;
   ownerUserId?: string;
   userId: string;

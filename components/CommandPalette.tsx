@@ -91,6 +91,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               subtitle: isRtl ? 'فحص البوتات، مزامنة أوامر /، نشر القوائم' : 'Verify bots, sync / commands & publish menus',
               icon: Bot,
               onSelect: () => onNavigate('owner', { ownerSection: 'connect' })
+            },
+            {
+              id: 'nav_billing',
+              group: isRtl ? 'تنقل سريع' : 'Quick Jump',
+              title: isRtl ? 'الدفع والخطط وحدود الاستهلاك' : 'Plans, Pricing & Quota per Server/Group',
+              subtitle: isRtl ? 'تسعير مستقل لكل خادم ديسكورد وجروب تيليغرام عبر Whop' : 'Independent Free/Pro billing per server & group via Whop',
+              icon: CreditCard,
+              onSelect: () => onNavigate('billing')
             }
           ]
         : []),
@@ -117,14 +125,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: isRtl ? 'احجز جلسة استشارة 1:1 أو انشر ساعاتك المكتبية' : 'Book 1:1 mentorship slots or publish expert availability',
         icon: CalendarClock,
         onSelect: () => onNavigate('modules', { tab: 'experts' })
-      },
-      {
-        id: 'nav_billing',
-        group: isRtl ? 'تنقل سريع' : 'Quick Jump',
-        title: isRtl ? 'الدفع والخطط وحدود الاستهلاك' : 'Plans, Payment Timing & Quota Usage',
-        subtitle: isRtl ? 'الأعضاء $0 للأبد · ترقية المالك عبر Whop' : 'Members $0 forever · Owner Pro via Whop',
-        icon: CreditCard,
-        onSelect: () => onNavigate('billing')
       },
       {
         id: 'nav_devices',

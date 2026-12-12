@@ -1186,6 +1186,7 @@ export async function POST(req: NextRequest, _context?: any) {
       if (['hub', 'help-request', 'contribution', 'poll'].includes(cmdName)) {
         const mamCmd = await trackMonthlyActiveMemberForCommunity({
           communityId: community.id,
+          scopeKey: guildId ? `discord:${guildId}` : undefined,
           userId: linkedUser?.id,
           platform: 'discord',
           externalUserId: discordUserId,
@@ -1824,6 +1825,7 @@ export async function POST(req: NextRequest, _context?: any) {
       if (isParticipationComponent) {
         const mamCompCheck = await trackMonthlyActiveMemberForCommunity({
           communityId: community.id,
+          scopeKey: guildId ? `discord:${guildId}` : undefined,
           userId: linkedUser.id,
           platform: 'discord',
           externalUserId: discordUserId,
@@ -2371,6 +2373,7 @@ export async function POST(req: NextRequest, _context?: any) {
       if (isParticipationModal) {
         const mamModalCheck = await trackMonthlyActiveMemberForCommunity({
           communityId: community.id,
+          scopeKey: guildId ? `discord:${guildId}` : undefined,
           userId: linkedUser.id,
           platform: 'discord',
           externalUserId: discordUserId,

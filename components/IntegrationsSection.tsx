@@ -2,8 +2,18 @@
 
 import React, { useState } from 'react';
 import { translations } from '@/lib/i18n';
-import { DiscordCommandTest, MiniAppTestRun, Community, Language, IntegrationCheckResult, User, UserRole, WorkspaceSummary } from '@/lib/types';
-import { Terminal, Shield, CheckCircle, Smartphone, Send, AlertTriangle, Layers, Play, RefreshCw, Key, ExternalLink, Bot } from 'lucide-react';
+import {
+  DiscordCommandTest,
+  MiniAppTestRun,
+  Community,
+  Language,
+  IntegrationCheckResult,
+  User,
+  UserRole,
+  WorkspaceSummary,
+  BillingTargetSummary
+} from '@/lib/types';
+import { Terminal, Shield, CheckCircle, Smartphone, Send, AlertTriangle, Layers, Play, RefreshCw, Key, ExternalLink, Bot, Lock } from 'lucide-react';
 import { CommunityConnectionCenter } from './CommunityConnectionCenter';
 
 interface IntegrationsSectionProps {
@@ -14,6 +24,9 @@ interface IntegrationsSectionProps {
   currentUserRole?: UserRole;
   workspaceSummary?: WorkspaceSummary;
   ownedCommunities?: Community[];
+  billingTargets?: BillingTargetSummary[];
+  activeScopeKey?: string;
+  onSelectScope?: (communityId: string, scopeKey?: string) => void;
   lang: Language;
   onRefresh: () => void;
 }
@@ -26,10 +39,16 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
   currentUserRole = 'community_owner',
   workspaceSummary,
   ownedCommunities,
+  billingTargets = [],
+  activeScopeKey = '',
+  onSelectScope,
   lang,
   onRefresh
 }) => {
   const t = translations[lang];
+  const isOwnerOrAdmin =
+    ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole) ||
+    Boolean(currentUser && community.ownerId === currentUser.id);
 
   const [activePlatform, setActivePlatform] = useState<'discord' | 'telegram'>('discord');
   const [selectedCommand, setSelectedCommand] = useState<string>('/help-request');
@@ -114,6 +133,22 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
     }
   };
 
+  if (!isOwnerOrAdmin) {
+    return (
+      <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-6 text-center space-y-2">
+        <Lock className="h-6 w-6 text-amber-400 mx-auto" />
+        <h3 className="text-sm font-bold text-amber-300">
+          {lang === 'ar' ? 'إعدادات الربط والبوتات متاحة لصاحب المجموعة فقط' : 'Bot Integrations Restricted to Community Owners'}
+        </h3>
+        <p className="text-xs text-slate-400">
+          {lang === 'ar'
+            ? 'لربط حسابك الشخصي في Discord أو Telegram، انتقل إلى تبويب الهوية في مساحة العضو.'
+            : 'To link your personal Discord or Telegram profile, use the Identity tab in your Member Space.'}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-8">
       {/* 1. Direct Community Connection Center */}
@@ -123,6 +158,9 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
         currentUserRole={currentUserRole}
         workspaceSummary={workspaceSummary}
         ownedCommunities={ownedCommunities}
+        billingTargets={billingTargets}
+        activeScopeKey={activeScopeKey}
+        onSelectScope={onSelectScope}
         lang={lang}
         onRefresh={onRefresh}
       />

@@ -13,6 +13,7 @@ export interface WebhookVerificationResult {
   eventType?: string;
   eventId?: string;
   communityId?: string;
+  scopeKey?: string;
   billingWorkspaceId?: string;
   ownerUserId?: string;
   checkoutId?: string;
@@ -297,6 +298,12 @@ export function verifyWhopWebhook(
     payload.data?.user?.custom_fields?.community_id ||
     payload.communityId ||
     undefined;
+  const explicitScopeKey: string | undefined =
+    customMetadata.scope_key ||
+    customMetadata.scopeKey ||
+    payload.data?.user?.custom_fields?.scope_key ||
+    payload.scopeKey ||
+    undefined;
   const explicitWorkspaceId: string | undefined =
     customMetadata.billing_workspace_id || customMetadata.billingWorkspaceId || undefined;
   const explicitOwnerId: string | undefined =
@@ -315,6 +322,7 @@ export function verifyWhopWebhook(
 
   const db = getDatabase();
   let resolvedCommunityId = explicitCommunityId;
+  let resolvedScopeKey = explicitScopeKey;
   let resolvedWorkspaceId = explicitWorkspaceId;
   let resolvedOwnerId = explicitOwnerId;
   let resolvedCheckoutId = explicitCheckoutId;
@@ -324,7 +332,7 @@ export function verifyWhopWebhook(
     if (ws) resolvedOwnerId = ws.ownerUserId;
   }
 
-  if (!resolvedCommunityId || !resolvedOwnerId) {
+  if (!resolvedCommunityId || !resolvedOwnerId || !resolvedScopeKey) {
     let matchedUserId: string | undefined = resolvedOwnerId;
     if (!matchedUserId && buyerEmail) {
       const buyer = db.users.find((u) => u.email.toLowerCase() === String(buyerEmail).toLowerCase());
@@ -335,11 +343,13 @@ export function verifyWhopWebhook(
       whopCheckoutConfigId,
       billingWorkspaceId: resolvedWorkspaceId,
       communityId: resolvedCommunityId,
+      scopeKey: resolvedScopeKey,
       userId: matchedUserId,
       planId: payloadPlanId || expectedPlanId
     });
     if (pending) {
       resolvedCommunityId = resolvedCommunityId || pending.communityId;
+      resolvedScopeKey = resolvedScopeKey || pending.scopeKey;
       resolvedWorkspaceId = resolvedWorkspaceId || pending.billingWorkspaceId;
       resolvedOwnerId = resolvedOwnerId || pending.ownerUserId || pending.userId;
       resolvedCheckoutId = pending.id;
@@ -347,16 +357,21 @@ export function verifyWhopWebhook(
   }
 
   // Correlate by providerSubscriptionId on renewal/cancel webhooks when metadata is omitted
-  if ((!resolvedCommunityId || !resolvedOwnerId) && providerSubscriptionId) {
-    const wsBySub = (db.billingWorkspaces || []).find((w) => w.providerSubscriptionId === providerSubscriptionId);
-    if (wsBySub) {
-      resolvedWorkspaceId = wsBySub.id;
-      resolvedOwnerId = wsBySub.ownerUserId;
-      const owned = (db.communities || []).find((c) => c.ownerId === wsBySub.ownerUserId);
-      if (owned) resolvedCommunityId = owned.id;
+  if ((!resolvedCommunityId || !resolvedOwnerId || !resolvedScopeKey) && providerSubscriptionId) {
+    const subRow = (db.subscriptions || []).find((s) => s.providerSubscriptionId === providerSubscriptionId);
+    if (subRow) {
+      resolvedCommunityId = resolvedCommunityId || subRow.communityId;
+      resolvedScopeKey = resolvedScopeKey || subRow.scopeKey;
+      const comm = (db.communities || []).find((c) => c.id === subRow.communityId);
+      if (comm?.ownerId) resolvedOwnerId = resolvedOwnerId || comm.ownerId;
     } else {
-      const subRow = (db.subscriptions || []).find((s) => s.providerSubscriptionId === providerSubscriptionId);
-      if (subRow) resolvedCommunityId = subRow.communityId;
+      const wsBySub = (db.billingWorkspaces || []).find((w) => w.providerSubscriptionId === providerSubscriptionId);
+      if (wsBySub) {
+        resolvedWorkspaceId = resolvedWorkspaceId || wsBySub.id;
+        resolvedOwnerId = resolvedOwnerId || wsBySub.ownerUserId;
+        const owned = (db.communities || []).find((c) => c.ownerId === wsBySub.ownerUserId);
+        if (owned && !resolvedCommunityId) resolvedCommunityId = owned.id;
+      }
     }
   }
 
@@ -380,6 +395,7 @@ export function verifyWhopWebhook(
     eventType: action,
     eventId: webhookId || payload.id || `whop_evt_${Date.now()}`,
     communityId: resolvedCommunityId,
+    scopeKey: resolvedScopeKey,
     billingWorkspaceId: resolvedWorkspaceId,
     ownerUserId: resolvedOwnerId,
     checkoutId: resolvedCheckoutId,
@@ -410,6 +426,7 @@ export function verifyGumroadWebhook(formData: Record<string, any>, explicitEnv?
 
   const customFields = formData.url_params || {};
   const communityId = customFields.community_id || formData.custom_community_id;
+  const scopeKey = customFields.scope_key || formData.custom_scope_key || undefined;
   if (!communityId) {
     return { valid: false, provider: 'gumroad', statusCode: 422, error: 'Missing community_id on Gumroad webhook' };
   }
@@ -430,6 +447,7 @@ export function verifyGumroadWebhook(formData: Record<string, any>, explicitEnv?
     eventType: formData.event || (isRefunded ? 'sale.refunded' : 'sale.completed'),
     eventId: formData.sale_id || `gum_${Date.now()}`,
     communityId,
+    scopeKey,
     tier,
     status,
     providerSubscriptionId: formData.subscription_id || formData.sale_id,
@@ -477,11 +495,13 @@ export function processVerifiedPaymentEvent(
     downgradeToFree(targetCommId, `Webhook event: ${verification.eventType}`, {
       cancelAtPeriodEnd: verification.cancelAtPeriodEnd,
       currentPeriodEnd: verification.periodEnd,
-      ownerUserId: verification.ownerUserId
+      ownerUserId: verification.ownerUserId,
+      scopeKey: verification.scopeKey
     });
   } else {
     applySubscriptionUpdate({
       communityId: targetCommId,
+      scopeKey: verification.scopeKey,
       ownerUserId: verification.ownerUserId,
       provider: verification.provider,
       tier: verification.tier || 'pro',
@@ -494,7 +514,12 @@ export function processVerifiedPaymentEvent(
       currentPeriodEnd: verification.periodEnd || nextMonth.toISOString(),
       cancelAtPeriodEnd: verification.cancelAtPeriodEnd ?? false
     });
-    dbOperations.completePendingCheckout(targetCommId, verification.checkoutId, verification.billingWorkspaceId);
+    dbOperations.completePendingCheckout(
+      targetCommId,
+      verification.checkoutId,
+      verification.billingWorkspaceId,
+      verification.scopeKey
+    );
   }
 
   db.webhookEvents.push({

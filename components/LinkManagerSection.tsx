@@ -10,6 +10,7 @@ interface LinkManagerSectionProps {
   links: CommunityLink[];
   community: Community;
   currentUser: User;
+  currentUserRole?: UserRole;
   lang: Language;
   onRefresh: () => void;
 }
@@ -46,11 +47,25 @@ const ALL_LINK_TYPES: { type: LinkType; label: string; labelAr: string; desc: st
 export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
   links,
   community,
+  currentUser,
+  currentUserRole = 'member',
   lang,
   onRefresh
 }) => {
   const t = translations[lang];
   const isRtl = lang === 'ar';
+  const isStaff =
+    ['platform_admin', 'community_owner', 'admin', 'moderator'].includes(currentUserRole) ||
+    community.ownerId === currentUser.id;
+  const visibleLinks = isStaff
+    ? links
+    : links.filter(
+        (l) =>
+          !l.isRevoked &&
+          l.linkType !== 'link_6_owner_dashboard' &&
+          l.linkType !== 'link_26_outcome_report' &&
+          l.audience !== 'role_restricted'
+      );
 
   const [isCreatingLink, setIsCreatingLink] = useState(false);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
@@ -188,18 +203,20 @@ export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
           <p className="text-xs text-slate-400">{t.links.subtitle}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsCreatingLink(true)}
-          className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t.links.createLink}</span>
-        </button>
+        {isStaff && (
+          <button
+            type="button"
+            onClick={() => setIsCreatingLink(true)}
+            className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t.links.createLink}</span>
+          </button>
+        )}
       </div>
 
-      {/* Create Link Drawer */}
-      {isCreatingLink && (
+      {/* Create Link Drawer (Staff Only) */}
+      {isStaff && isCreatingLink && (
         <form onSubmit={handleCreateLink} className="rounded-xl border border-slate-700 bg-slate-800/60 p-5 space-y-4">
           <h4 className="text-xs font-bold text-white">
             {isRtl ? 'إعداد رابط إجراء مجتمعي جديد' : 'Configure New Community Action URL'}
@@ -374,8 +391,13 @@ export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
 
       {/* Link Inventory & Metric Tracking */}
       <div className="space-y-3">
-        {links.map((link) => {
-          const typeDef = ALL_LINK_TYPES.find((item) => item.type === link.linkType);
+        {visibleLinks.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
+            {isRtl ? 'لا توجد روابط إجراءات متاحة حالياً.' : 'No community action links available right now.'}
+          </div>
+        ) : (
+          visibleLinks.map((link) => {
+            const typeDef = ALL_LINK_TYPES.find((item) => item.type === link.linkType);
           const isCopied = copiedSlug === link.slug;
           const isExpired = Boolean(nowMs > 0 && link.expiresAt && new Date(link.expiresAt).getTime() <= nowMs);
           return (
@@ -433,7 +455,8 @@ export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
                     <span>{isCopied ? (isRtl ? 'تم النسخ' : 'Copied') : isRtl ? 'نسخ الرابط' : 'Copy URL'}</span>
                   </button>
 
-                  {!link.isRevoked &&
+                  {isStaff &&
+                    !link.isRevoked &&
                     (confirmRevokeId === link.id ? (
                       <div className="flex items-center gap-1">
                         <button
@@ -489,7 +512,8 @@ export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
               </div>
             </div>
           );
-        })}
+        })
+        )}
       </div>
     </div>
   );

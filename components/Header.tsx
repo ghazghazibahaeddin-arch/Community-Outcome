@@ -3,7 +3,15 @@
 import React from 'react';
 import Link from 'next/link';
 import { translations } from '@/lib/i18n';
-import { Community, CommunityMembership, Language, User, DataMode, UserRole } from '@/lib/types';
+import {
+  Community,
+  CommunityMembership,
+  Language,
+  User,
+  DataMode,
+  UserRole,
+  BillingTargetSummary
+} from '@/lib/types';
 import {
   ShieldCheck,
   Globe,
@@ -13,7 +21,6 @@ import {
   RefreshCw,
   UserCheck,
   Shield,
-  Sparkles,
   Database,
   LogIn,
   LogOut,
@@ -38,6 +45,9 @@ interface HeaderProps {
   communities: Community[];
   currentCommunityId: string;
   onSelectCommunity: (id: string) => void;
+  billingTargets?: BillingTargetSummary[];
+  activeScopeKey?: string;
+  onSelectScope?: (communityId: string, scopeKey?: string) => void;
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onOpenCreateRequest: () => void;
@@ -68,6 +78,9 @@ export const Header: React.FC<HeaderProps> = ({
   communities,
   currentCommunityId,
   onSelectCommunity,
+  billingTargets = [],
+  activeScopeKey = '',
+  onSelectScope,
   activeTab,
   onSelectTab,
   onOpenCreateRequest,
@@ -109,6 +122,7 @@ export const Header: React.FC<HeaderProps> = ({
     : [];
   const hasAnyOwnedCommunity = ownedCommunities.length > 0;
   const canOpenOwnerWorkspace = isOwnerOrAdmin || hasAnyOwnedCommunity;
+  const serverGroupTargets = billingTargets.filter((bt) => bt.platform !== 'community');
 
   const handleOwnerWorkspaceClick = (targetSection?: 'operations' | 'connect' | 'pricing') => {
     if (isOwnerOrAdmin) {
@@ -125,94 +139,120 @@ export const Header: React.FC<HeaderProps> = ({
     onOpenCreateCommunity();
   };
 
+  const handleBillingClick = () => {
+    if (!isOwnerOrAdmin && ownedCommunities.length > 0) {
+      onSelectCommunity(ownedCommunities[0].id);
+    }
+    onSelectWorkspaceMode('billing');
+  };
+
   return (
     <header className="sticky top-0 z-50 border-b border-slate-800 bg-[#090d16]/95 backdrop-blur-md">
-      {/* Top Bar: Workspace Switcher & Auth Status Strip */}
-      <div className="border-b border-slate-800/80 bg-slate-950/80 px-4 py-1.5 text-xs text-slate-400">
+      {/* Top Utility Bar: Scoped Community/Server Switcher & Real Identity Strip */}
+      <div className="border-b border-slate-800/80 bg-slate-950/90 px-4 py-1.5 text-xs text-slate-400">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
-          {/* Workspace Mode Switcher with Smart Multi-Community Role Switch */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar relative">
-            <span className="text-[11px] font-mono text-slate-500 uppercase tracking-wider hidden sm:inline">
-              {isRtl ? 'المساحة:' : 'Workspace:'}
+          {/* Left: Unified Community & Multi-Server / Multi-Group Context Switcher */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar min-w-0">
+            <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider hidden md:inline shrink-0">
+              {isRtl ? 'السياق:' : 'Context:'}
             </span>
 
-            {/* Owner Workspace Button (Auto-switches to owned group or offers creation) */}
-            <button
-              type="button"
-              onClick={() => handleOwnerWorkspaceClick('operations')}
-              title={
-                canOpenOwnerWorkspace
-                  ? isRtl
-                    ? 'إدارة مجموعتك أو خادمك'
-                    : 'Manage your owned group or server'
-                  : isRtl
-                  ? 'إنشاء مجتمعك الخاص لتصبح مالكاً'
-                  : 'Create your own group or server to become an owner'
-              }
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                workspaceMode === 'owner'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
-                  : canOpenOwnerWorkspace
-                  ? 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-                  : 'text-amber-300/90 border border-amber-500/25 bg-amber-500/5 hover:bg-amber-500/15'
-              }`}
-            >
-              {canOpenOwnerWorkspace ? (
-                <Shield className="h-3.5 w-3.5 text-amber-400" />
-              ) : (
-                <Plus className="h-3.5 w-3.5 text-amber-400" />
-              )}
-              <span>
-                {canOpenOwnerWorkspace
-                  ? isRtl
-                    ? 'مساحة صاحب الجروب'
-                    : 'Owner Workspace'
-                  : isRtl
-                  ? '+ أنشئ مجموعتك'
-                  : '+ Create Owner Group'}
-              </span>
-            </button>
-
-            {/* Member Workspace Button */}
-            <button
-              type="button"
-              onClick={() => onSelectWorkspaceMode('member')}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                workspaceMode === 'member'
-                  ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              }`}
-            >
-              <UserCheck className="h-3.5 w-3.5 text-indigo-400" />
-              <span>{isRtl ? 'مساحة العضو' : 'Member Space'}</span>
-            </button>
-
-            {/* All Modules Hub */}
-            <button
-              type="button"
-              onClick={() => {
-                onSelectWorkspaceMode('modules');
-                if (!activeTab) onSelectTab('hub');
+            <select
+              aria-label={isRtl ? 'تبديل المجتمع' : 'Switch community'}
+              value={currentCommunityId}
+              onChange={(e) => {
+                if (onSelectScope) {
+                  onSelectScope(e.target.value, '');
+                } else {
+                  onSelectCommunity(e.target.value);
+                }
               }}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                workspaceMode === 'modules'
-                  ? 'bg-slate-700/60 text-white border border-slate-500'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              }`}
+              className="h-7 rounded-md border border-slate-800 bg-slate-900 px-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-indigo-500 max-w-[190px] truncate shrink-0"
             >
-              <Sparkles className="h-3.5 w-3.5 text-slate-400" />
-              <span>{isRtl ? 'كل الميزات' : 'All Modules'}</span>
+              {!currentCommunityId && (
+                <option value="" disabled>
+                  {ownedCommunities.length + joinedCommunities.length === 0
+                    ? isRtl
+                      ? 'لا توجد مجتمعات موثقة'
+                      : 'No verified communities'
+                    : isRtl
+                      ? 'اختر مجتمعاً...'
+                      : 'Select community...'}
+                </option>
+              )}
+              {ownedCommunities.length > 0 && (
+                <optgroup label={isRtl ? 'المجموعات والخوادم التي أملكها' : 'My Owned Groups & Servers'}>
+                  {ownedCommunities.map((c) => {
+                    const srvTag = c.discordConfig?.connected && c.discordConfig.serverName ? ` · DC:${c.discordConfig.serverName}` : '';
+                    const tgTag = c.telegramConfig?.connected && c.telegramConfig.groupTitle ? ` · TG:${c.telegramConfig.groupTitle}` : '';
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {isRtl ? `[مالك] ${c.name}${srvTag}${tgTag}` : `[Owner] ${c.name}${srvTag}${tgTag}`}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+              {joinedCommunities.length > 0 && (
+                <optgroup label={isRtl ? 'مجتمعات منضم إليها كعضو' : 'Member Communities'}>
+                  {joinedCommunities.map((c) => {
+                    const srvTag = c.discordConfig?.connected && c.discordConfig.serverName ? ` · ${c.discordConfig.serverName}` : '';
+                    const tgTag = c.telegramConfig?.connected && c.telegramConfig.groupTitle ? ` · ${c.telegramConfig.groupTitle}` : '';
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {isRtl ? `[عضو] ${c.name}${srvTag}${tgTag}` : `[Member] ${c.name}${srvTag}${tgTag}`}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+            </select>
+
+            {/* Direct Discord Server / Telegram Group Scope Switcher when owner manages multiple targets */}
+            {canOpenOwnerWorkspace && serverGroupTargets.length > 1 && onSelectScope && (
+              <select
+                aria-label={isRtl ? 'اختر الخادم أو الجروب' : 'Switch Discord server or Telegram group'}
+                value={serverGroupTargets.some((t) => t.scopeKey === activeScopeKey) ? activeScopeKey : ''}
+                onChange={(e) => {
+                  const chosen = serverGroupTargets.find((t) => t.scopeKey === e.target.value);
+                  if (chosen) {
+                    onSelectScope(chosen.communityId, chosen.scopeKey);
+                  } else if (currentCommunityId) {
+                    onSelectScope(currentCommunityId, '');
+                  }
+                }}
+                className="h-7 rounded-md border border-amber-500/40 bg-slate-900 px-2 text-xs font-medium text-amber-200 focus:outline-none focus:border-amber-400 max-w-[195px] truncate shrink-0"
+              >
+                <option value="">
+                  {isRtl ? 'كل نطاقات المجتمع...' : 'All Server / Group Scopes...'}
+                </option>
+                {serverGroupTargets.map((target) => (
+                  <option key={target.scopeKey} value={target.scopeKey}>
+                    {target.platform === 'discord' ? '[Discord]' : '[Telegram]'} {target.label} ({target.tier.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenCreateCommunity}
+              title={isRtl ? 'أنشئ مجتمعاً أو خادماً جديداً' : 'Create a new community and become its founding owner'}
+              className="flex h-7 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] font-medium text-slate-300 hover:text-white hover:border-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Building2 className="h-3 w-3 text-indigo-400" />
+              <span className="hidden sm:inline">{isRtl ? '+ مجتمع جديد' : '+ New Group'}</span>
             </button>
           </div>
 
-          {/* Right Strip: Data Mode (dev/staging only) & Real User Identity */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Right Strip: Data Mode, Platform Identity, Account & Preferences */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {process.env.NODE_ENV !== 'production' && (
               <button
                 type="button"
                 onClick={onToggleDataMode}
-                title="Click to toggle between Demo Fixtures and Zero-Data Clean Production"
-                className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
+                title="Toggle Demo Sandbox / Clean Production"
+                className={`flex h-7 items-center gap-1 rounded px-2 text-[10px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
                   dataMode === 'production'
                     ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/50 hover:bg-emerald-900/40'
                     : 'bg-amber-950/30 text-amber-300 border-amber-500/40 hover:bg-amber-900/40'
@@ -220,36 +260,33 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <Database className="h-3 w-3" />
                 <span className="hidden sm:inline">
-                  {dataMode === 'production' ? 'PROD (Zero-Fabrication)' : 'DEMO SANDBOX'}
-                </span>
-                <span className="sm:hidden font-bold">
                   {dataMode === 'production' ? 'PROD' : 'DEMO'}
                 </span>
               </button>
             )}
 
-            {/* Authenticated Account, Direct Discord/Telegram Linking & Sign Out */}
+            {/* Authenticated Account & Quick Platform Links */}
             {authUser ? (
-              <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="flex items-center gap-1.5">
                 {authUser.identities?.discordId ? (
                   <button
                     type="button"
                     onClick={onOpenAccountSettings}
                     title={`Discord linked: @${authUser.identities.discordUsername || authUser.identities.discordId}`}
-                    className="hidden md:flex items-center gap-1 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/15 px-2 py-0.5 text-[11px] font-medium text-[#a5b2ff] hover:bg-[#5865F2]/25 transition-colors whitespace-nowrap"
+                    className="hidden lg:flex h-7 items-center gap-1 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/15 px-2 text-[11px] font-medium text-[#a5b2ff] hover:bg-[#5865F2]/25 transition-colors whitespace-nowrap"
                   >
                     <Bot className="h-3 w-3" />
-                    <span className="max-w-[90px] truncate">@{authUser.identities.discordUsername || 'Discord'}</span>
+                    <span className="max-w-[85px] truncate">@{authUser.identities.discordUsername || 'Discord'}</span>
                   </button>
                 ) : (
                   <a
                     href={`/api/discord/connect?mode=user&redirect=true&intent=${workspaceMode === 'owner' ? 'owner' : 'member'}&returnTo=${encodeURIComponent('/')}`}
                     target="_top"
-                    title={isRtl ? 'إضافة وربط حساب Discord' : 'Add & Link your Discord account'}
-                    className="flex items-center gap-1 rounded-md border border-[#5865F2]/50 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-2 py-0.5 text-[11px] font-semibold text-[#9aa8ff] transition-colors whitespace-nowrap"
+                    title={isRtl ? 'ربط حساب Discord' : 'Link Discord account'}
+                    className="hidden sm:flex h-7 items-center gap-1 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-2 text-[11px] font-semibold text-[#9aa8ff] transition-colors whitespace-nowrap"
                   >
                     <Bot className="h-3 w-3" />
-                    <span>{isRtl ? '+ ربط Discord' : '+ Discord'}</span>
+                    <span>{isRtl ? '+ Discord' : '+ Discord'}</span>
                   </a>
                 )}
 
@@ -258,20 +295,20 @@ export const Header: React.FC<HeaderProps> = ({
                     type="button"
                     onClick={onOpenAccountSettings}
                     title={`Telegram linked: @${authUser.identities.telegramUsername || authUser.identities.telegramId}`}
-                    className="hidden md:flex items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/15 px-2 py-0.5 text-[11px] font-medium text-[#6ecdf9] hover:bg-[#229ED9]/25 transition-colors whitespace-nowrap"
+                    className="hidden lg:flex h-7 items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/15 px-2 text-[11px] font-medium text-[#6ecdf9] hover:bg-[#229ED9]/25 transition-colors whitespace-nowrap"
                   >
                     <Send className="h-3 w-3" />
-                    <span className="max-w-[90px] truncate">@{authUser.identities.telegramUsername || 'Telegram'}</span>
+                    <span className="max-w-[85px] truncate">@{authUser.identities.telegramUsername || 'Telegram'}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={onOpenAccountSettings}
-                    title={isRtl ? 'إضافة وربط حساب Telegram' : 'Add & Link your Telegram account'}
-                    className="flex items-center gap-1 rounded-md border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2 py-0.5 text-[11px] font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
+                    title={isRtl ? 'ربط حساب Telegram' : 'Link Telegram account'}
+                    className="hidden sm:flex h-7 items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2 text-[11px] font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
                   >
                     <Send className="h-3 w-3" />
-                    <span>{isRtl ? '+ ربط Telegram' : '+ Telegram'}</span>
+                    <span>{isRtl ? '+ Telegram' : '+ Telegram'}</span>
                   </button>
                 )}
 
@@ -279,23 +316,24 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenAccountSettings}
                   title={isRtl ? 'إعدادات الحساب والربط' : 'Account & Linked Profiles Settings'}
-                  className="flex items-center gap-1.5 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 rounded-md px-2 py-0.5 transition-colors cursor-pointer"
+                  className="flex h-7 items-center gap-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-md px-2 transition-colors cursor-pointer"
                 >
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  <span className="font-medium text-slate-200 max-w-[110px] truncate">{authUser.name}</span>
-                  <span className="text-[10px] font-mono uppercase bg-indigo-950/60 text-indigo-300 border border-indigo-700/50 px-1 rounded">
-                    {currentUserRole}
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+                  <span className="font-medium text-slate-200 max-w-[95px] truncate">{authUser.name}</span>
+                  <span className="hidden sm:inline text-[10px] font-mono uppercase bg-indigo-950/60 text-indigo-300 border border-indigo-700/50 px-1 rounded">
+                    {currentUserRole === 'community_owner' ? 'OWNER' : currentUserRole}
                   </span>
-                  <Settings className="h-3 w-3 text-slate-400 ml-0.5" />
+                  <Settings className="h-3 w-3 text-slate-400" />
                 </button>
+
                 <button
                   type="button"
                   onClick={onSignOut}
-                  title={isRtl ? 'تسجيل الخروج' : 'Sign out of your account'}
-                  className="flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-rose-300 transition-colors"
+                  title={isRtl ? 'تسجيل الخروج' : 'Sign out'}
+                  className="flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-400 hover:text-rose-300 hover:bg-slate-900 transition-colors"
                 >
-                  <LogOut className="h-3 w-3" />
-                  <span className="hidden md:inline">{isRtl ? 'خروج' : 'Sign Out'}</span>
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">{isRtl ? 'خروج' : 'Sign Out'}</span>
                 </button>
               </div>
             ) : (
@@ -316,42 +354,76 @@ export const Header: React.FC<HeaderProps> = ({
                 </Link>
               </div>
             )}
+
+            {/* Language & Theme Compact Toggles */}
+            <div className="flex items-center gap-1 border-s border-slate-800 ps-1.5">
+              <button
+                type="button"
+                onClick={onToggleLang}
+                title={isRtl ? 'تغيير اللغة' : 'Switch language'}
+                className="flex h-7 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] font-medium text-slate-300 hover:text-white transition-colors"
+              >
+                <Globe className="h-3 w-3" />
+                <span className="font-mono uppercase">{lang === 'en' ? 'AR' : 'EN'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleDarkMode}
+                title={darkMode ? t.common.light : t.common.dark}
+                className="hidden sm:flex h-7 w-7 items-center justify-center rounded-md border border-slate-800 bg-slate-900 text-slate-300 hover:text-white transition-colors"
+              >
+                {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Main Header Row */}
+      {/* Main Header Row: Brand | Single Clean Navigation | Action Cluster */}
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
         {/* Zone 1: Brand Wordmark */}
-        <div className="flex items-center gap-3 shrink-0">
-          <Link href="/" className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400 border border-indigo-500/30">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-base font-bold tracking-tight text-white whitespace-nowrap block">
-                {t.appName}
-              </span>
-              <span className="text-[11px] text-slate-400 font-mono hidden sm:inline-block">
-                Outcome OS
-              </span>
-            </div>
-          </Link>
-        </div>
+        <Link href="/" className="flex items-center gap-2.5 shrink-0">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400 border border-indigo-500/30">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <div>
+            <span className="text-base font-bold tracking-tight text-white whitespace-nowrap block">
+              {t.appName}
+            </span>
+            <span className="text-[10px] text-slate-400 font-mono hidden sm:block">
+              Outcome OS
+            </span>
+          </div>
+        </Link>
 
-        {/* Zone 2: Clean 5-Destination Navigation */}
-        <nav className="hidden lg:flex items-center gap-2 text-xs font-medium text-slate-400">
+        {/* Zone 2: Clean Single-Row Role-Aware Navigation (Zero Duplication) */}
+        <nav className="hidden lg:flex items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 p-1 text-xs font-medium text-slate-400">
+          {canOpenOwnerWorkspace && (
+            <button
+              type="button"
+              onClick={() => handleOwnerWorkspaceClick('operations')}
+              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+                workspaceMode === 'owner'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shadow-sm'
+                  : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5 text-amber-400" />
+              <span>{isRtl ? 'مساحة المالك' : 'Owner Workspace'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => onSelectWorkspaceMode(canOpenOwnerWorkspace ? 'owner' : 'member')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
-              workspaceMode === 'owner' || workspaceMode === 'member'
-                ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold'
-                : 'hover:text-slate-200 hover:bg-slate-800/50'
+            onClick={() => onSelectWorkspaceMode('member')}
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+              workspaceMode === 'member'
+                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold shadow-sm'
+                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
             }`}
           >
-            <Shield className="h-3.5 w-3.5" />
-            <span>{isRtl ? 'مساحة العمل' : 'Workspace'}</span>
+            <UserCheck className="h-3.5 w-3.5 text-indigo-400" />
+            <span>{isRtl ? 'مساحة العضو' : 'Member Space'}</span>
           </button>
 
           <button
@@ -360,113 +432,66 @@ export const Header: React.FC<HeaderProps> = ({
               onSelectWorkspaceMode('modules');
               onSelectTab(activeTab || 'hub');
             }}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
               workspaceMode === 'modules'
-                ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold'
-                : 'hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold shadow-sm'
+                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
             }`}
           >
             <LayoutGrid className="h-3.5 w-3.5" />
-            <span>{isRtl ? 'الميزات والأقسام' : 'Features & Modules'}</span>
+            <span>{isRtl ? 'الأقسام والميزات' : 'Modules'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectWorkspaceMode('billing')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
-              workspaceMode === 'billing'
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
-                : 'text-amber-300/85 hover:text-amber-200 hover:bg-amber-500/10'
-            }`}
-          >
-            <CreditCard className="h-3.5 w-3.5 text-amber-400" />
-            <span>{isRtl ? 'الدفع والخطط' : 'Plans & Billing'}</span>
-          </button>
+          {canOpenOwnerWorkspace && (
+            <button
+              type="button"
+              onClick={handleBillingClick}
+              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+                workspaceMode === 'billing'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shadow-sm'
+                  : 'text-amber-300/85 hover:text-amber-200 hover:bg-amber-500/10 border border-transparent'
+              }`}
+            >
+              <CreditCard className="h-3.5 w-3.5 text-amber-400" />
+              <span>{isRtl ? 'الخطط والدفع' : 'Plans & Billing'}</span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => onSelectWorkspaceMode('devices')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 whitespace-nowrap shrink-0 transition-all ${
               workspaceMode === 'devices'
-                ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold'
-                : 'hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold shadow-sm'
+                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
             }`}
           >
             <MonitorSmartphone className="h-3.5 w-3.5 text-sky-400" />
-            <span>{isRtl ? 'الكمبيوتر والهاتف' : 'PC & Mobile'}</span>
+            <span>{isRtl ? 'الأجهزة' : 'Devices'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => onSelectWorkspaceMode('privacy')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 whitespace-nowrap shrink-0 transition-all ${
               workspaceMode === 'privacy'
-                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold'
-                : 'hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold shadow-sm'
+                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
             }`}
           >
             <Lock className="h-3.5 w-3.5 text-emerald-400" />
-            <span>{isRtl ? 'الخصوصية والسياسات' : 'Privacy & Policies'}</span>
+            <span>{isRtl ? 'الخصوصية' : 'Privacy'}</span>
           </button>
         </nav>
 
-        {/* Zone 3: Community Selector, Create Community, Lang Toggle, Refresh & Primary CTA */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* Grouped Community Switcher (Owned vs Verified Joined Only) */}
-          <select
-            aria-label={isRtl ? 'تبديل المجتمع' : 'Switch community'}
-            value={currentCommunityId}
-            onChange={(e) => onSelectCommunity(e.target.value)}
-            className="h-8 rounded-md border border-slate-700 bg-slate-900/90 px-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-indigo-500 max-w-[175px] truncate"
-          >
-            {!currentCommunityId && (
-              <option value="" disabled>
-                {ownedCommunities.length + joinedCommunities.length === 0
-                  ? isRtl
-                    ? 'لا توجد مجتمعات موثقة'
-                    : 'No verified communities'
-                  : isRtl
-                    ? 'اختر مجتمعاً...'
-                    : 'Select community...'}
-              </option>
-            )}
-            {ownedCommunities.length > 0 && (
-              <optgroup label={isRtl ? 'المجموعات والخوادم التي أملكها' : 'My Owned Groups & Servers'}>
-                {ownedCommunities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {isRtl ? `[مالك] ${c.name}` : `[Owner] ${c.name}`}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {joinedCommunities.length > 0 && (
-              <optgroup label={isRtl ? 'مجتمعات موثقة منضم إليها' : 'Verified Member Communities'}>
-                {joinedCommunities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-
-          {/* Create Community Button */}
-          <button
-            onClick={onOpenCreateCommunity}
-            title={isRtl ? 'أنشئ مجتمعاً جديداً لتصبح مالكه المؤسس' : 'Create a new community and become its founding owner'}
-            className="flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs font-medium text-slate-300 hover:text-white hover:border-slate-600 transition-colors"
-          >
-            <Building2 className="h-3.5 w-3.5 text-indigo-400" />
-            <span className="hidden xl:inline">{isRtl ? '+ مجتمع جديد' : '+ New Community'}</span>
-          </button>
-
-          {/* Quick Jump Search (Cmd/Ctrl + K) */}
+        {/* Zone 3: Quick Search, Sync & Primary Action */}
+        <div className="flex items-center gap-2 shrink-0">
           {onOpenSearch && (
             <button
               type="button"
               onClick={onOpenSearch}
               title={isRtl ? 'بحث وانتقال سريع (Ctrl+K)' : 'Quick Jump Search (⌘K / Ctrl+K)'}
-              className="flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-300 hover:text-white hover:border-slate-600 transition-colors shrink-0"
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 text-xs font-medium text-slate-300 hover:text-white hover:border-slate-600 transition-colors shrink-0"
             >
               <Search className="h-3.5 w-3.5 text-indigo-400" />
               <span className="hidden xl:inline">{isRtl ? 'بحث' : 'Search'}</span>
@@ -476,40 +501,24 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* Refresh Data */}
           <button
+            type="button"
             onClick={onRefresh}
             title={t.common.refresh}
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-slate-300 hover:text-white hover:border-slate-600 transition-colors"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-900 text-slate-300 hover:text-white hover:border-slate-600 transition-colors"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-indigo-400' : ''}`} />
           </button>
 
-          {/* Language Switch */}
           <button
-            onClick={onToggleLang}
-            className="flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs font-medium text-slate-300 hover:text-white transition-colors"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span className="font-mono uppercase">{lang === 'en' ? 'AR' : 'EN'}</span>
-          </button>
-
-          {/* Theme Toggle */}
-          <button
-            onClick={onToggleDarkMode}
-            title={darkMode ? t.common.light : t.common.dark}
-            className="hidden sm:flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-slate-300 hover:text-white transition-colors"
-          >
-            {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-
-          {/* Primary Action Button */}
-          <button
+            type="button"
             onClick={onOpenCreateRequest}
-            className="flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors whitespace-nowrap shadow-sm"
+            className="flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors whitespace-nowrap shadow-sm"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{t.needSignal.newRequest}</span>
+            <span className="hidden sm:inline">
+              {currentCommunityId ? t.needSignal.newRequest : isRtl ? 'اختر مجتمعاً' : 'Join / Select Group'}
+            </span>
             <span className="sm:hidden">{t.common.create}</span>
           </button>
         </div>

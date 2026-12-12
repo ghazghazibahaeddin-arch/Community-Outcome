@@ -1509,6 +1509,7 @@ async function processTelegramUpdateCore(
     if (isParticipationCallback && (linkedUser || telegramUserId)) {
       const mamCbCheck = await trackMonthlyActiveMemberForCommunity({
         communityId: community.id,
+        scopeKey: isGroupChat && cbChatId !== undefined ? `telegram:${String(cbChatId)}` : community.telegramConfig?.groupId ? `telegram:${community.telegramConfig.groupId}` : undefined,
         userId: linkedUser?.id,
         platform: 'telegram',
         externalUserId: telegramUserId,
@@ -1700,6 +1701,7 @@ async function processTelegramUpdateCore(
       }
       const mamPoll = await trackMonthlyActiveMemberForCommunity({
         communityId: community.id,
+        scopeKey: isGroupChat && cbChatId !== undefined ? `telegram:${String(cbChatId)}` : community.telegramConfig?.groupId ? `telegram:${community.telegramConfig.groupId}` : undefined,
         userId: linkedUser.id,
         platform: 'telegram',
         externalUserId: telegramUserId,
@@ -2635,6 +2637,7 @@ async function processTelegramUpdateCore(
       const targetComm = db.communities.find((c) => c.id === (activeState.communityId || community.id)) || community;
       const mamWizardCheck = await trackMonthlyActiveMemberForCommunity({
         communityId: targetComm.id,
+        scopeKey: isGroupChat ? `telegram:${String(chatId)}` : targetComm.telegramConfig?.groupId ? `telegram:${targetComm.telegramConfig.groupId}` : undefined,
         userId: linkedUser.id,
         platform: 'telegram',
         externalUserId: telegramUserId,
@@ -3399,6 +3402,7 @@ async function processTelegramUpdateCore(
   if ((normalizedCmd === '/hub' || normalizedCmd === '/community') && isGroupChat && community && telegramUserId) {
     const mamGroupHub = await trackMonthlyActiveMemberForCommunity({
       communityId: community.id,
+      scopeKey: `telegram:${String(chatId)}`,
       userId: linkedUser?.id,
       platform: 'telegram',
       externalUserId: telegramUserId,
@@ -3530,6 +3534,7 @@ async function processTelegramUpdateCore(
   if (['/hub', '/community', '/help_request', '/contribution'].includes(normalizedCmd)) {
     const mamCmdCheck = await trackMonthlyActiveMemberForCommunity({
       communityId: community.id,
+      scopeKey: isGroupChat ? `telegram:${String(chatId)}` : community.telegramConfig?.groupId ? `telegram:${community.telegramConfig.groupId}` : undefined,
       userId: linkedUser.id,
       platform: 'telegram',
       externalUserId: telegramUserId,

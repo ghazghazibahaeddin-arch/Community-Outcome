@@ -8,7 +8,8 @@ import {
   Language,
   Community,
   PriceSource,
-  WorkspaceSummary
+  WorkspaceSummary,
+  BillingTargetSummary
 } from '@/lib/types';
 import {
   ShieldCheck,
@@ -27,7 +28,9 @@ import {
   Shield,
   AlertTriangle,
   Layers,
-  PauseCircle
+  PauseCircle,
+  Bot,
+  Send
 } from 'lucide-react';
 import { WHOP_PRO_CHECKOUT_URL, PRO_PLAN_PRICE_USD } from '@/lib/plans';
 
@@ -45,6 +48,9 @@ interface PricingPlansSectionProps {
   };
   billingWorkspace?: BillingWorkspace;
   workspaceSummary?: WorkspaceSummary;
+  billingTargets?: BillingTargetSummary[];
+  activeScopeKey?: string;
+  onSelectTarget?: (communityId: string, scopeKey?: string) => void;
   ownedCommunities?: Community[];
   checkoutNotice?: 'pending' | 'success' | null;
   onDismissCheckoutNotice?: () => void;
@@ -63,6 +69,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   entitlements,
   billingWorkspace,
   workspaceSummary,
+  billingTargets = [],
+  activeScopeKey = '',
+  onSelectTarget,
   ownedCommunities = [],
   checkoutNotice,
   onDismissCheckoutNotice,
@@ -75,11 +84,6 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   previewOutcomeId
 }) => {
   const isRtl = lang === 'ar';
-  const effectiveWorkspace = workspaceSummary?.workspace || billingWorkspace;
-  const effectiveTier = workspaceSummary?.effectiveTier || (subscription?.tier === 'pro' ? 'pro' : 'free');
-  const isPro = effectiveTier === 'pro';
-  const cancelAtPeriodEnd = Boolean(effectiveWorkspace?.cancelAtPeriodEnd ?? subscription?.cancelAtPeriodEnd);
-  const subStatus = effectiveWorkspace?.status || subscription?.status || 'active';
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeTab, setActiveTab] = useState<'plans' | 'growth'>('plans');
@@ -88,6 +92,139 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const [isSavingMode, setIsSavingMode] = useState(false);
   const [isSavingConnections, setIsSavingConnections] = useState(false);
   const [billingStatusNote, setBillingStatusNote] = useState<string | null>(null);
+  const [localSelection, setLocalSelection] = useState<{ communityId: string; scopeKey: string } | null>(null);
+  const [scopedBillingData, setScopedBillingData] = useState<{
+    matchKey: string;
+    targets?: BillingTargetSummary[];
+    subscription?: CommunitySubscription | null;
+    entitlements?: PricingPlansSectionProps['entitlements'] | null;
+    workspaceSummary?: WorkspaceSummary | null;
+  } | null>(null);
+
+  const availableTargets = React.useMemo<BillingTargetSummary[]>(() => {
+    const raw = scopedBillingData?.targets && scopedBillingData.targets.length > 0 ? scopedBillingData.targets : billingTargets;
+    if (raw.length > 0) return raw;
+    // Construct minimal local targets if parent did not pass billingTargets
+    const fallback: BillingTargetSummary[] = [];
+    const seen = new Set<string>();
+    const list = ownedCommunities.length > 0 ? ownedCommunities : [community];
+    const effectiveFallbackTier = subscription?.tier === 'pro' ? 'pro' : 'free';
+    for (const c of list) {
+      if (c.discordConfig?.connected && c.discordConfig.serverId) {
+        const sk = `discord:${c.discordConfig.serverId}`;
+        if (!seen.has(sk)) {
+          seen.add(sk);
+          fallback.push({
+            scopeKey: sk,
+            platform: 'discord',
+            externalId: c.discordConfig.serverId,
+            label: c.discordConfig.serverName || c.discordConfig.serverId,
+            communityId: c.id,
+            communityName: c.name,
+            tier: effectiveFallbackTier,
+            status: subscription?.status || 'active',
+            priceMonthlyUsd: effectiveFallbackTier === 'pro' ? PRO_PLAN_PRICE_USD : 0,
+            currency: 'USD',
+            mamUsed: entitlements?.currentUsage?.membersCount ?? 0,
+            mamLimit: entitlements?.maxMonthlyActiveMembers ?? (effectiveFallbackTier === 'pro' ? 1000 : 100),
+            cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
+            currentPeriodEnd: subscription?.currentPeriodEnd || ''
+          });
+        }
+      }
+      if (c.telegramConfig?.connected && c.telegramConfig.groupId) {
+        const sk = `telegram:${c.telegramConfig.groupId}`;
+        if (!seen.has(sk)) {
+          seen.add(sk);
+          fallback.push({
+            scopeKey: sk,
+            platform: 'telegram',
+            externalId: c.telegramConfig.groupId,
+            label: c.telegramConfig.groupTitle || c.telegramConfig.groupId,
+            communityId: c.id,
+            communityName: c.name,
+            tier: effectiveFallbackTier,
+            status: subscription?.status || 'active',
+            priceMonthlyUsd: effectiveFallbackTier === 'pro' ? PRO_PLAN_PRICE_USD : 0,
+            currency: 'USD',
+            mamUsed: entitlements?.currentUsage?.membersCount ?? 0,
+            mamLimit: entitlements?.maxMonthlyActiveMembers ?? (effectiveFallbackTier === 'pro' ? 1000 : 100),
+            cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
+            currentPeriodEnd: subscription?.currentPeriodEnd || ''
+          });
+        }
+      }
+      const csk = `community:${c.id}`;
+      if (!seen.has(csk)) {
+        seen.add(csk);
+        fallback.push({
+          scopeKey: csk,
+          platform: 'community',
+          externalId: c.id,
+          label: c.name,
+          communityId: c.id,
+          communityName: c.name,
+          tier: effectiveFallbackTier,
+          status: subscription?.status || 'active',
+          priceMonthlyUsd: effectiveFallbackTier === 'pro' ? PRO_PLAN_PRICE_USD : 0,
+          currency: 'USD',
+          mamUsed: entitlements?.currentUsage?.membersCount ?? 0,
+          mamLimit: entitlements?.maxMonthlyActiveMembers ?? (effectiveFallbackTier === 'pro' ? 1000 : 100),
+          cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
+          currentPeriodEnd: subscription?.currentPeriodEnd || ''
+        });
+      }
+    }
+    return fallback;
+  }, [
+    scopedBillingData?.targets,
+    billingTargets,
+    ownedCommunities,
+    community,
+    subscription?.tier,
+    subscription?.status,
+    subscription?.cancelAtPeriodEnd,
+    subscription?.currentPeriodEnd,
+    entitlements?.currentUsage?.membersCount,
+    entitlements?.maxMonthlyActiveMembers
+  ]);
+
+  const selectedTarget = React.useMemo<BillingTargetSummary | null>(() => {
+    if (activeScopeKey) {
+      const fromActive = availableTargets.find((t) => t.scopeKey === activeScopeKey);
+      if (fromActive) return fromActive;
+    }
+    if (localSelection) {
+      const fromLocal = availableTargets.find(
+        (t) => t.scopeKey === localSelection.scopeKey && t.communityId === localSelection.communityId
+      );
+      if (fromLocal) return fromLocal;
+    }
+    return (
+      availableTargets.find((t) => t.communityId === community.id && t.platform !== 'community') ||
+      availableTargets.find((t) => t.communityId === community.id) ||
+      availableTargets[0] ||
+      null
+    );
+  }, [activeScopeKey, localSelection, availableTargets, community.id]);
+
+  const selectedCommId = selectedTarget?.communityId || community.id;
+  const selectedScopeKey = selectedTarget?.scopeKey || activeScopeKey || `community:${community.id}`;
+  const selectedMatchKey = `${selectedCommId}::${selectedScopeKey}`;
+
+  const matchedScoped = scopedBillingData?.matchKey === selectedMatchKey ? scopedBillingData : null;
+  const activeSubscription = matchedScoped?.subscription || (selectedCommId === community.id && (!activeScopeKey || activeScopeKey === selectedScopeKey) ? subscription : undefined);
+  const activeEntitlements = matchedScoped?.entitlements || (selectedCommId === community.id ? entitlements : undefined);
+  const activeWorkspaceSummary = matchedScoped?.workspaceSummary || workspaceSummary;
+
+  const effectiveWorkspace = activeWorkspaceSummary?.workspace || billingWorkspace;
+  const effectiveTier =
+    activeWorkspaceSummary?.effectiveTier ||
+    (activeSubscription?.tier === 'pro' ? 'pro' : selectedTarget?.tier === 'pro' ? 'pro' : 'free');
+  const isPro = effectiveTier === 'pro';
+  const cancelAtPeriodEnd = Boolean(effectiveWorkspace?.cancelAtPeriodEnd ?? activeSubscription?.cancelAtPeriodEnd);
+  const subStatus = effectiveWorkspace?.status || activeSubscription?.status || selectedTarget?.status || 'active';
+
   const [livePricing, setLivePricing] = useState<{
     priceMonthlyUsd: number;
     formattedPrice: string;
@@ -97,7 +234,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     priceMonthlyUsd: PRO_PLAN_PRICE_USD,
     formattedPrice: `$${PRO_PLAN_PRICE_USD}/mo`,
     priceSource: entitlements?.priceSource || 'fallback_unverified',
-    checkoutUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(community.id)}`
+    checkoutUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(selectedCommId)}&custom_scope_key=${encodeURIComponent(selectedScopeKey)}`
   });
 
   // Collect all owned Telegram groups & Discord servers for active connection switching
@@ -167,13 +304,21 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/billing/subscription?communityId=${encodeURIComponent(community.id)}`, {
+    const scopeParam = selectedScopeKey ? `&scopeKey=${encodeURIComponent(selectedScopeKey)}` : '';
+    fetch(`/api/billing/subscription?communityId=${encodeURIComponent(selectedCommId)}${scopeParam}`, {
       credentials: 'include',
       cache: 'no-store'
     })
       .then((r) => r.json())
       .then((data) => {
         if (!active || !data?.success) return;
+        setScopedBillingData({
+          matchKey: `${selectedCommId}::${selectedScopeKey}`,
+          targets: Array.isArray(data.targets) ? data.targets : undefined,
+          subscription: data.subscription || null,
+          entitlements: data.entitlements || null,
+          workspaceSummary: data.workspaceSummary || null
+        });
         if (data.pricing) {
           setLivePricing({
             priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
@@ -187,25 +332,31 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     return () => {
       active = false;
     };
-  }, [community.id]);
+  }, [selectedCommId, selectedScopeKey]);
 
-  const membersUsed = workspaceSummary?.mamUsed ?? entitlements?.currentUsage?.membersCount ?? 0;
-  const membersMax = workspaceSummary?.mamLimit ?? entitlements?.maxMonthlyActiveMembers ?? (isPro ? 1000 : 100);
-  const discordUsed = workspaceSummary?.discordServersUsed ?? entitlements?.currentUsage?.discordServersCount ?? (community.discordConfig?.connected ? 1 : 0);
-  const discordMax = workspaceSummary?.discordServersLimit ?? entitlements?.maxDiscordServers ?? (isPro ? 5 : 1);
-  const telegramUsed = workspaceSummary?.telegramGroupsUsed ?? entitlements?.currentUsage?.telegramGroupsCount ?? (community.telegramConfig?.connected ? 1 : 0);
-  const telegramMax = workspaceSummary?.telegramGroupsLimit ?? entitlements?.maxTelegramGroups ?? (isPro ? 5 : 1);
-  const communitiesUsed = workspaceSummary?.communitiesUsed ?? entitlements?.currentUsage?.communitiesCount ?? (ownedCommunities.length || 1);
-  const communitiesMax = workspaceSummary?.communitiesLimit ?? entitlements?.maxCommunities ?? (isPro ? 10 : 1);
+  const membersUsed = activeWorkspaceSummary?.mamUsed ?? activeEntitlements?.currentUsage?.membersCount ?? selectedTarget?.mamUsed ?? 0;
+  const membersMax = activeWorkspaceSummary?.mamLimit ?? activeEntitlements?.maxMonthlyActiveMembers ?? selectedTarget?.mamLimit ?? (isPro ? 1000 : 100);
+  const discordUsed = activeWorkspaceSummary?.discordServersUsed ?? activeEntitlements?.currentUsage?.discordServersCount ?? (community.discordConfig?.connected ? 1 : 0);
+  const discordMax = activeWorkspaceSummary?.discordServersLimit ?? activeEntitlements?.maxDiscordServers ?? (isPro ? 5 : 1);
+  const telegramUsed = activeWorkspaceSummary?.telegramGroupsUsed ?? activeEntitlements?.currentUsage?.telegramGroupsCount ?? (community.telegramConfig?.connected ? 1 : 0);
+  const telegramMax = activeWorkspaceSummary?.telegramGroupsLimit ?? activeEntitlements?.maxTelegramGroups ?? (isPro ? 5 : 1);
+  const communitiesUsed = activeWorkspaceSummary?.communitiesUsed ?? activeEntitlements?.currentUsage?.communitiesCount ?? (ownedCommunities.length || 1);
+  const communitiesMax = activeWorkspaceSummary?.communitiesLimit ?? activeEntitlements?.maxCommunities ?? (isPro ? 10 : 1);
 
   const proPriceLabel =
     livePricing.priceSource === 'whop_live'
       ? livePricing.formattedPrice
       : `${livePricing.formattedPrice} (unverified fallback)`;
 
+  const handleSelectScopeTarget = (target: BillingTargetSummary) => {
+    setLocalSelection({ communityId: target.communityId, scopeKey: target.scopeKey });
+    setBillingStatusNote(null);
+    onSelectTarget?.(target.communityId, target.scopeKey);
+  };
+
   const handleCopyInvite = async () => {
     if (typeof window !== 'undefined') {
-      const inviteUrl = `${window.location.origin}/?ref=comm_${community.slug}&communityId=${community.id}`;
+      const inviteUrl = `${window.location.origin}/?ref=comm_${community.slug}&communityId=${selectedCommId}`;
       try {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(inviteUrl);
@@ -222,12 +373,20 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     setIsVerifyingBilling(true);
     setBillingStatusNote(null);
     try {
-      const res = await fetch(`/api/billing/subscription?communityId=${encodeURIComponent(community.id)}`, {
+      const scopeParam = selectedScopeKey ? `&scopeKey=${encodeURIComponent(selectedScopeKey)}` : '';
+      const res = await fetch(`/api/billing/subscription?communityId=${encodeURIComponent(selectedCommId)}${scopeParam}`, {
         credentials: 'include',
         cache: 'no-store'
       });
       const data = await res.json();
       if (data.success && data.subscription) {
+        setScopedBillingData({
+          matchKey: `${selectedCommId}::${selectedScopeKey}`,
+          targets: Array.isArray(data.targets) ? data.targets : undefined,
+          subscription: data.subscription || null,
+          entitlements: data.entitlements || null,
+          workspaceSummary: data.workspaceSummary || null
+        });
         if (data.pricing) {
           setLivePricing({
             priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
@@ -237,11 +396,12 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           });
         }
         const effectiveT = data.workspaceSummary?.effectiveTier || data.subscription.tier;
+        const targetLabel = selectedTarget?.label || community.name;
         const tierLabel = effectiveT === 'pro' ? `Community Pro (${data.pricing?.formattedPrice || livePricing.formattedPrice})` : 'Free Starter ($0)';
         setBillingStatusNote(
           isRtl
-            ? `تم التحقق من حالة الدفع لـ ${community.name}: الخطة الحالية ${tierLabel} (${data.subscription.status}).`
-            : `Verified live billing state for workspace: ${tierLabel} (${data.subscription.status}).`
+            ? `تم التحقق من حالة الدفع لـ ${targetLabel}: الخطة الحالية ${tierLabel} (${data.subscription.status}).`
+            : `Verified live billing state for ${targetLabel}: ${tierLabel} (${data.subscription.status}).`
         );
         onRefresh?.();
       } else {
@@ -262,7 +422,11 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ action: 'create_checkout', communityId: community.id })
+        body: JSON.stringify({
+          action: 'create_checkout',
+          communityId: selectedCommId,
+          scopeKey: selectedScopeKey
+        })
       });
       const data = await res.json();
       if (res.ok && data?.success && data.checkoutUrl) {
@@ -459,15 +623,104 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         </div>
       )}
 
+      {/* Per-Server & Per-Telegram-Group Pricing Scope Switcher (Owner Only) */}
+      {isOwner && availableTargets.length > 0 && (
+        <section className="rounded-2xl border border-indigo-500/30 bg-slate-900/60 p-5 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Layers className="h-4 w-4 text-indigo-400" />
+                <span>
+                  {isRtl
+                    ? 'اختر الخادم أو مجموعة تيلغرام أو المجتمع (تسعير مستقل لكل خادم وجروب)'
+                    : 'Select Discord Server, Telegram Group, or Community (Independent Plan Per Target)'}
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {isRtl
+                  ? 'كل خادم ديسكورد وكل جروب تيلغرام له خطته المستقلة (Free $0 أو Pro) وحدود الأعضاء والمزايا الخاصة به دون اختلاط.'
+                  : 'Every Discord server and Telegram group keeps its own separate Free ($0) or Pro plan, MAM counter, and entitlements.'}
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-indigo-300 shrink-0">
+              {availableTargets.length} {isRtl ? 'نطاق مملوك' : 'Owned Targets'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {availableTargets.map((target) => {
+              const isSelected = target.scopeKey === selectedScopeKey;
+              const targetIsPro = target.tier === 'pro';
+              const PlatformIcon =
+                target.platform === 'discord' ? Bot : target.platform === 'telegram' ? Send : Layers;
+              const platformLabel =
+                target.platform === 'discord'
+                  ? isRtl ? 'خادم Discord' : 'Discord Server'
+                  : target.platform === 'telegram'
+                    ? isRtl ? 'جروب Telegram' : 'Telegram Group'
+                    : isRtl ? 'المجتمع' : 'Community';
+
+              return (
+                <button
+                  key={target.scopeKey}
+                  type="button"
+                  onClick={() => handleSelectScopeTarget(target)}
+                  className={`text-start rounded-xl border p-3.5 transition-all space-y-2 ${
+                    isSelected
+                      ? 'border-indigo-500 bg-indigo-950/50 ring-1 ring-indigo-500/40'
+                      : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <PlatformIcon
+                        className={`h-4 w-4 shrink-0 ${
+                          target.platform === 'discord'
+                            ? 'text-[#9aa8ff]'
+                            : target.platform === 'telegram'
+                              ? 'text-[#5dc5f7]'
+                              : 'text-emerald-400'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                          {platformLabel}
+                        </span>
+                        <span className="text-xs font-bold text-white truncate block">{target.label}</span>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-mono font-bold ${
+                        targetIsPro
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      }`}
+                    >
+                      {targetIsPro ? 'PRO' : 'FREE $0'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 border-t border-slate-800/80 pt-2">
+                    <span className="truncate">{target.communityName}</span>
+                    <span className="shrink-0 tabular-nums">
+                      {target.mamUsed}/{target.mamLimit} MAM
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Header Banner */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-6 sm:p-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span>{isRtl ? 'نموذج التسعير ومساحة عمل المالك' : 'Workspace Billing & Plan Enforcement'}</span>
+              <span>{isRtl ? 'نموذج التسعير المستقل لكل خادم ومجموعة' : 'Independent Per-Server & Per-Group Billing'}</span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-400 font-medium">
-                {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك فقط يدفع عند التوسع' : 'Members Always Free ($0) · Workspace Owner Plan'}
+                {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك فقط يدفع عند التوسع' : 'Members Always Free ($0) · Owner Plan'}
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -477,15 +730,15 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               {isRtl
-                ? 'تشمل جميع حدود الخطة مجموعات تيليغرام وخوادم ديسكورد والمجتمعات والأعضاء النشطين شهرياً عبر مساحة عمل المالك، مع عدم احتساب العضو الواحد مرتين عند ربط تيليغرام وديسكورد.'
-                : 'Workspace limits apply across your owned Telegram groups, Discord servers, communities, and deduplicated Monthly Active Members (a member with linked Telegram + Discord counts once).'}
+                ? `النطاق المحدد حالياً: ${selectedTarget?.label || community.name}. كل خادم ديسكورد أو جروب تيلغرام يحتفظ باشتراكه وحدوده المستقلة.`
+                : `Active billing target: ${selectedTarget?.label || community.name}. Upgrading one Discord server or Telegram group applies strictly to that target without altering others.`}
             </p>
           </div>
 
-          {/* Current Workspace Status & Live Refresh */}
-          <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-4 shrink-0 text-center space-y-2 sm:min-w-[245px]">
-            <span className="text-[11px] font-mono text-slate-400 block">
-              {isRtl ? 'خطة مساحة عمل المالك' : 'Owner Workspace Plan'}
+          {/* Current Scoped Target Status & Live Refresh */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-4 shrink-0 text-center space-y-2 sm:min-w-[260px]">
+            <span className="text-[11px] font-mono text-slate-400 block truncate max-w-[240px] mx-auto">
+              {selectedTarget ? `${selectedTarget.platform.toUpperCase()} · ${selectedTarget.label}` : community.name}
             </span>
             <div className="flex items-center justify-center gap-1.5">
               {isPro ? (
@@ -503,8 +756,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             <div className="text-[11px] font-mono text-slate-400 tabular-nums">
               {isPro
                 ? `${cancelAtPeriodEnd ? 'Ends' : 'Renews'} ${
-                    effectiveWorkspace?.currentPeriodEnd
-                      ? new Date(effectiveWorkspace.currentPeriodEnd).toLocaleDateString()
+                    activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd
+                      ? new Date(activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd || '').toLocaleDateString()
                       : 'Monthly'
                   }`
                 : '100 MAM · 1 TG · 1 DC · 1 Comm'}
@@ -908,7 +1161,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 ) : isPro ? (
                   <div className="space-y-2">
                     <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-2.5 text-center text-xs text-amber-300 font-mono">
-                      ✓ Community Pro ({livePricing.formattedPrice}) is active for your workspace
+                      ✓ Community Pro ({livePricing.formattedPrice}) is active for {selectedTarget?.label || community.name}
                     </div>
                     <a
                       href="https://whop.com/hub"
@@ -926,22 +1179,22 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       type="button"
                       disabled={isStartingCheckout}
                       onClick={handleStartProCheckout}
-                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center disabled:opacity-60"
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center disabled:opacity-60 px-3"
                     >
-                      <Sparkles className="h-4 w-4" />
-                      <span>
+                      <Sparkles className="h-4 w-4 shrink-0" />
+                      <span className="truncate">
                         {isStartingCheckout
                           ? 'Preparing Whop Checkout...'
                           : isRtl
-                            ? `الترقية عبر Whop — ${livePricing.formattedPrice}`
-                            : `Upgrade via Whop Checkout — ${livePricing.formattedPrice}`}
+                            ? `ترقية "${selectedTarget?.label || community.name}" عبر Whop — ${livePricing.formattedPrice}`
+                            : `Upgrade "${selectedTarget?.label || community.name}" — ${livePricing.formattedPrice}`}
                       </span>
-                      <ArrowRight className="h-4 w-4" />
+                      <ArrowRight className="h-4 w-4 shrink-0" />
                     </button>
                     <p className="text-[11px] text-center text-slate-400">
                       {isRtl
-                        ? 'دفع آمن عبر Whop · إلغاء في أي وقت · تفعيل فوري عبر Webhook'
-                        : 'Server-verified Whop Checkout · Cancel anytime · Automatic webhook sync'}
+                        ? 'دفع آمن عبر Whop · يسري على هذا النطاق فقط · تفعيل فوري عبر Webhook'
+                        : 'Server-verified Whop Checkout · Scoped cleanly to this target · Automatic webhook sync'}
                     </p>
                   </div>
                 )}

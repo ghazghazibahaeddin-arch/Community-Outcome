@@ -14,6 +14,7 @@ interface QuestLoopSectionProps {
   users: User[];
   lang: Language;
   onRefresh: () => void;
+  onNavigateTab?: (tab: string) => void;
 }
 
 export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
@@ -24,7 +25,8 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
   currentUser,
   users,
   lang,
-  onRefresh
+  onRefresh,
+  onNavigateTab
 }) => {
   const t = translations[lang];
   const isAr = lang === 'ar';
@@ -417,14 +419,27 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                     <span>{isAr ? 'بدء تسليم المهمة (MoveSure)' : 'Initiate MoveSure Handoff'}</span>
                   </button>
 
-                  {selectedTask.status !== 'completed' && (
+                  {selectedTask.status !== 'completed' ? (
                     <button
+                      type="button"
                       onClick={() => setIsSubmittingEvidence(!isSubmittingEvidence)}
                       className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
                     >
                       <UploadCloud className="h-3.5 w-3.5" />
                       <span>{isAr ? 'تسليم المخرج مع الدليل' : 'Submit Deliverable with Evidence'}</span>
                     </button>
+                  ) : (
+                    onNavigateTab && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab('trust')}
+                        className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+                      >
+                        <Shield className="h-3.5 w-3.5" />
+                        <span>{isAr ? 'عرض في سجل المساهمات والثقة' : 'View in Contribution Ledger'}</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    )
                   )}
                 </div>
 

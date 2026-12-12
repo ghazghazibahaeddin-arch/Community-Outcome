@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { translations } from '@/lib/i18n';
 import { CommunityOutcomeAnalytics } from '@/lib/services/analytics';
-import { AgentKitWorkflow, Community, User, Language, PlanEntitlements } from '@/lib/types';
+import { AgentKitWorkflow, Community, User, Language, PlanEntitlements, UserRole } from '@/lib/types';
 import Image from 'next/image';
 import { BarChart3, Bot, Users, HeartHandshake, Play, Shield, Clock, TrendingUp, Lock } from 'lucide-react';
 
@@ -14,6 +14,7 @@ interface OwnerAnalyticsSectionProps {
   agentKits: AgentKitWorkflow[];
   community: Community;
   currentUser: User;
+  currentUserRole?: UserRole;
   entitlements?: PlanEntitlements | null;
   lang: Language;
   onRefresh: () => void;
@@ -26,12 +27,16 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
   agentKits,
   community,
   currentUser,
+  currentUserRole = 'member',
   entitlements,
   lang,
   onRefresh
 }) => {
   const t = translations[lang];
   const isAr = lang === 'ar';
+  const isStaffOrOwner =
+    ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(currentUserRole) ||
+    community.ownerId === currentUser.id;
   const hasAdvancedAnalytics = entitlements ? Boolean(entitlements.advancedAnalytics) : !analyticsRestricted;
   const hasAdvancedAutomations = entitlements ? Boolean(entitlements.advancedAutomations) : true;
 
@@ -39,6 +44,22 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
   const [executingAgentId, setExecutingAgentId] = useState<string | null>(null);
   const [sendingRecoveryId, setSendingRecoveryId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  if (!isStaffOrOwner) {
+    return (
+      <div dir={isAr ? 'rtl' : 'ltr'} className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-6 text-center space-y-2">
+        <Lock className="h-6 w-6 text-amber-400 mx-auto" />
+        <h3 className="text-sm font-bold text-amber-300">
+          {isAr ? 'لوحة التحليلات متاحة لصاحب المجموعة والمشرفين فقط' : 'Owner & Staff Analytics Only'}
+        </h3>
+        <p className="text-xs text-slate-400">
+          {isAr
+            ? 'يمكنك متابعة مهامك وطلباتك ومساهماتك الموثقة من مساحة العضو.'
+            : 'Track your personal requests, tasks, and verified outcomes from your Member Space.'}
+        </p>
+      </div>
+    );
+  }
 
   const handleRunAgentKit = async (agentKitId: string) => {
     setExecutingAgentId(agentKitId);

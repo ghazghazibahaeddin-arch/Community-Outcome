@@ -13,6 +13,7 @@ interface NeedSignalSectionProps {
   lang: Language;
   onRefresh: () => void;
   onRequestCreated: (req: any) => void;
+  onNavigateTab?: (tab: string) => void;
 }
 
 export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
@@ -22,7 +23,8 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
   currentUser,
   lang,
   onRefresh,
-  onRequestCreated
+  onRequestCreated,
+  onNavigateTab
 }) => {
   const t = translations[lang];
   const isAr = lang === 'ar';
@@ -626,6 +628,22 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                         )}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {onNavigateTab && (selectedRequest.status === 'matched' || selectedRequest.status === 'in_progress' || selectedRequest.status === 'completed') && (
+                  <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
+                    <span className="text-[11px] text-emerald-300">
+                      {isAr ? 'تم تحويل الطلب إلى مهمة تنفيذية في QuestLoop.' : 'This request is active in QuestLoop execution.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('tasks')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 transition-colors whitespace-nowrap"
+                    >
+                      <span>{isAr ? 'فتح المهام (QuestLoop)' : 'Open QuestLoop Tasks'}</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 )}
               </div>

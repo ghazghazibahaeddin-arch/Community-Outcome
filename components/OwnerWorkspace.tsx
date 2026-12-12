@@ -29,7 +29,8 @@ import {
   CommunityApiKey,
   OutboundWebhook,
   WebhookDelivery,
-  WorkspaceSummary
+  WorkspaceSummary,
+  BillingTargetSummary
 } from '@/lib/types';
 import {
   ShieldAlert,
@@ -64,7 +65,9 @@ import {
   Palette,
   Clock,
   Play,
-  RefreshCw
+  RefreshCw,
+  Layers,
+  Crown
 } from 'lucide-react';
 import { CommunityConnectionCenter } from './CommunityConnectionCenter';
 import { PricingPlansSection } from './PricingPlansSection';
@@ -105,6 +108,10 @@ interface OwnerWorkspaceProps {
   };
   billingWorkspace?: BillingWorkspace;
   workspaceSummary?: WorkspaceSummary;
+  billingTargets?: BillingTargetSummary[];
+  activeScopeKey?: string;
+  onSelectScope?: (communityId: string, scopeKey?: string) => void;
+  onSelectCommunity?: (id: string) => void;
   ownedCommunities?: Community[];
   checkoutNotice?: 'pending' | 'success' | null;
   onDismissCheckoutNotice?: () => void;
@@ -157,6 +164,10 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   entitlements,
   billingWorkspace,
   workspaceSummary,
+  billingTargets = [],
+  activeScopeKey = '',
+  onSelectScope,
+  onSelectCommunity,
   ownedCommunities = [],
   checkoutNotice,
   onDismissCheckoutNotice,
@@ -321,32 +332,69 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   const isOwnerOrAdmin = ['platform_admin', 'community_owner', 'admin'].includes(currentUserRole);
 
   if (!isOwnerOrAdmin) {
+    const ar = lang === 'ar';
     return (
       <div className="mx-auto max-w-4xl px-4 py-16 sm:px-6">
-        <div className="rounded-2xl border border-amber-800/80 bg-amber-950/30 p-8 text-center space-y-4">
+        <div className="rounded-2xl border border-amber-800/80 bg-amber-950/30 p-8 text-center space-y-5">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-900/40 border border-amber-600/40 text-amber-400">
             <ShieldAlert className="h-7 w-7" />
           </div>
-          <h2 className="text-xl font-bold text-white">Owner Workspace Restricted</h2>
+          <h2 className="text-xl font-bold text-white">
+            {ar ? 'مساحة المالك غير متاحة لهذا المجتمع' : 'Owner Workspace Restricted'}
+          </h2>
           <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
             Your role in <span className="text-amber-300 font-semibold">{community.name}</span> is{' '}
             <span className="font-mono uppercase font-bold text-white">{currentUserRole}</span>. Owner operations,
-            triage queue, dispute adjudication, and bot configuration require Community Owner or Administrator privileges.
+            bot setup, and billing belong exclusively to Community Owners &amp; Admins.
           </p>
-          <div className="pt-4 flex items-center justify-center gap-3">
+
+          {ownedCommunities.length > 0 && (onSelectScope || onSelectCommunity) && (
+            <div className="mx-auto max-w-lg rounded-xl border border-amber-500/30 bg-slate-950/70 p-4 space-y-2.5 text-start">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                <Crown className="h-4 w-4 text-amber-400 shrink-0" />
+                <span>
+                  {ar
+                    ? 'اختر أحد خوادمك أو مجموعاتك للانتقال إلى لوحة المالك الخاصة به:'
+                    : 'Jump directly to one of your owned servers or groups:'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {ownedCommunities.map((oc) => (
+                  <button
+                    key={oc.id}
+                    type="button"
+                    onClick={() => {
+                      if (onSelectScope) onSelectScope(oc.id, '');
+                      else onSelectCommunity?.(oc.id);
+                    }}
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-colors"
+                  >
+                    {oc.name}
+                    {oc.discordConfig?.serverName
+                      ? ` · DC: ${oc.discordConfig.serverName}`
+                      : oc.telegramConfig?.groupTitle
+                        ? ` · TG: ${oc.telegramConfig.groupTitle}`
+                        : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
             {onSwitchToMemberSpace && (
               <button
                 onClick={onSwitchToMemberSpace}
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
               >
-                Go to Member Space
+                {ar ? 'الانتقال لمساحة العضو' : 'Go to Member Space'}
               </button>
             )}
             <button
               onClick={() => onSelectTab('hub')}
               className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white transition-colors"
             >
-              Browse Community Hub
+              {ar ? 'تصفح مركز المجتمع' : 'Browse Community Hub'}
             </button>
           </div>
         </div>
@@ -1001,18 +1049,66 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
 
   const openBountiesCount = tasks.filter((t) => !t.assigneeId && t.status === 'todo').length;
 
+  const activeTargetSummary =
+    billingTargets.find((t) => t.scopeKey === activeScopeKey) ||
+    billingTargets.find((t) => t.communityId === community.id && t.platform !== 'community') ||
+    billingTargets.find((t) => t.communityId === community.id);
+  const currentScopeTier = activeTargetSummary?.tier || workspaceSummary?.effectiveTier || subscription?.tier || 'free';
+
+  const ownerTabGroups: Array<{
+    groupLabel: string;
+    items: Array<{ id: string; label: string; icon?: any; highlight?: 'indigo' | 'amber' }>;
+  }> = [
+    {
+      groupLabel: lang === 'ar' ? 'العمليات والمهام' : 'Core Operations',
+      items: [
+        { id: 'operations', label: `Priority Queue (${ownerActionItems.length})` },
+        { id: 'requests', label: `Requests & Bounties (${requests.length}/${openBountiesCount})` },
+        { id: 'reviews', label: `Reviews (${pendingContributions.length})` },
+        { id: 'announcements', label: `Broadcasts (${announcements.length})`, icon: Megaphone }
+      ]
+    },
+    {
+      groupLabel: lang === 'ar' ? 'الحوكمة والأعضاء' : 'Safety, Members & Rules',
+      items: [
+        { id: 'disputes', label: `Shield Disputes (${openDisputes.length})` },
+        { id: 'events', label: `Events (${events.length})`, icon: Calendar },
+        { id: 'roles', label: `Members & Invites (${communityMembersCount})` },
+        { id: 'config', label: 'Rules & Taxonomy' }
+      ]
+    },
+    {
+      groupLabel: lang === 'ar' ? 'البوتات والتسعير' : 'Bots, Studio & Billing',
+      items: [
+        { id: 'connect', label: lang === 'ar' ? 'بوتات Discord و Telegram' : 'Discord & Telegram Bots', icon: Bot, highlight: 'indigo' },
+        { id: 'audit', label: 'Audit & Export' },
+        { id: 'pro_studio', label: lang === 'ar' ? 'استوديو Pro' : 'Pro Studio', icon: Sparkles, highlight: 'indigo' },
+        { id: 'pricing', label: currentScopeTier === 'pro' ? 'Plans (PRO)' : 'Plans & Billing', icon: Sparkles, highlight: 'amber' }
+      ]
+    }
+  ];
+
   return (
     <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="mx-auto max-w-7xl px-4 py-6 sm:px-6 space-y-6">
-      {/* Workspace Header & Zero-Fabrication Status */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      {/* Workspace Header & Multi-Server / Multi-Group Switcher */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-mono font-bold uppercase tracking-wider text-amber-400">
-              {lang === 'ar' ? 'مساحة مدير المجموعة' : 'Community Owner Workspace'}
+              {lang === 'ar' ? 'مساحة مدير المجموعة والخادم' : 'Community & Server Owner Workspace'}
             </span>
             <span className="text-slate-600">·</span>
-            <span className="text-xs text-slate-400 font-mono">
-              Managing: {community.name}
+            <span className="text-xs text-slate-300 font-mono">
+              {activeTargetSummary ? `${activeTargetSummary.platform.toUpperCase()}: ${activeTargetSummary.label}` : community.name}
+            </span>
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                currentScopeTier === 'pro'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              }`}
+            >
+              {currentScopeTier === 'pro' ? 'PRO' : 'FREE $0'}
             </span>
           </div>
           <h2 className="text-xl font-bold tracking-tight text-white mt-1">
@@ -1020,8 +1116,43 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           </h2>
         </div>
 
-        {/* Quick Role Switch + Zero-Fabrication Mode Switcher */}
+        {/* Owner Scope Switcher + Quick Role Switch */}
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {(billingTargets.length > 1 || ownedCommunities.length > 1) && (onSelectScope || onSelectCommunity) && (
+            <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs">
+              <Layers className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+              <select
+                aria-label={lang === 'ar' ? 'تبديل الخادم أو المجموعة المملوكة' : 'Switch owned server or group'}
+                value={activeScopeKey || (activeTargetSummary ? activeTargetSummary.scopeKey : `community:${community.id}`)}
+                onChange={(e) => {
+                  const sk = e.target.value;
+                  const target = billingTargets.find((t) => t.scopeKey === sk);
+                  if (target && onSelectScope) {
+                    onSelectScope(target.communityId, target.scopeKey);
+                  } else {
+                    const commId = sk.startsWith('community:') ? sk.slice('community:'.length) : community.id;
+                    if (onSelectScope) onSelectScope(commId, '');
+                    else onSelectCommunity?.(commId);
+                  }
+                }}
+                className="bg-transparent text-xs font-medium text-white focus:outline-none max-w-[220px]"
+              >
+                {billingTargets.length > 0
+                  ? billingTargets.map((t) => (
+                      <option key={t.scopeKey} value={t.scopeKey} className="bg-slate-950 text-white">
+                        {t.platform === 'discord' ? 'Discord: ' : t.platform === 'telegram' ? 'Telegram: ' : 'Community: '}
+                        {t.label} ({t.tier === 'pro' ? 'PRO' : 'FREE'})
+                      </option>
+                    ))
+                  : ownedCommunities.map((oc) => (
+                      <option key={oc.id} value={`community:${oc.id}`} className="bg-slate-950 text-white">
+                        {oc.name}
+                      </option>
+                    ))}
+              </select>
+            </div>
+          )}
+
           {onSwitchToMemberSpace && (
             <button
               type="button"
@@ -1057,41 +1188,41 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Owner Workspace Sub-Navigation */}
-      <div className="flex overflow-x-auto gap-1.5 border-b border-slate-800/80 pb-2.5 text-xs font-medium text-slate-400 no-scrollbar">
-        {[
-          { id: 'operations', label: `Priority Queue (${ownerActionItems.length})` },
-          { id: 'connect', label: lang === 'ar' ? 'بوتات Discord و Telegram' : 'Discord & Telegram Bots', icon: Bot, highlight: 'indigo' },
-          { id: 'announcements', label: `Broadcasts (${announcements.length})`, icon: Megaphone },
-          { id: 'requests', label: `Requests & Bounties (${requests.length}/${openBountiesCount})` },
-          { id: 'reviews', label: `Reviews (${pendingContributions.length})` },
-          { id: 'disputes', label: `Shield Disputes (${openDisputes.length})` },
-          { id: 'events', label: `Events (${events.length})`, icon: Calendar },
-          { id: 'roles', label: `Members & Invites (${communityMembersCount})` },
-          { id: 'config', label: 'Rules & Taxonomy' },
-          { id: 'audit', label: 'Audit & Export' },
-          { id: 'pro_studio', label: lang === 'ar' ? 'استوديو Pro' : 'Pro Studio', icon: Sparkles, highlight: 'indigo' },
-          { id: 'pricing', label: (workspaceSummary?.effectiveTier || subscription?.tier) === 'pro' ? 'Plans (PRO)' : 'Plans & Billing', icon: Sparkles, highlight: 'amber' }
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeSection === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveSection(tab.id as any)}
-              className={`px-3 py-1.5 rounded-md whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
-                active
-                  ? tab.highlight === 'amber'
-                    ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40'
-                    : 'bg-indigo-600/25 text-indigo-300 font-bold border border-indigo-500/40'
-                  : 'hover:text-slate-200 hover:bg-slate-800/40'
-              }`}
-            >
-              {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
+      {/* Organized Owner Workspace Sub-Navigation Groups */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 border-b border-slate-800/80 pb-3">
+        {ownerTabGroups.map((group) => (
+          <div
+            key={group.groupLabel}
+            className="rounded-xl border border-slate-800/80 bg-slate-900/40 p-2 space-y-1.5"
+          >
+            <div className="px-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+              {group.groupLabel}
+            </div>
+            <div className="flex flex-wrap gap-1 text-xs font-medium text-slate-400">
+              {group.items.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeSection === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveSection(tab.id as any)}
+                    className={`px-2.5 py-1.5 rounded-md whitespace-nowrap transition-colors flex items-center gap-1.5 ${
+                      active
+                        ? tab.highlight === 'amber'
+                          ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40'
+                          : 'bg-indigo-600/25 text-indigo-300 font-bold border border-indigo-500/40'
+                        : 'hover:text-slate-200 hover:bg-slate-800/60'
+                    }`}
+                  >
+                    {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
 
       {actionFeedback && (
@@ -1140,6 +1271,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           currentUser={currentUser}
           currentUserRole={currentUserRole}
           workspaceSummary={workspaceSummary}
+          billingTargets={billingTargets}
+          activeScopeKey={activeScopeKey}
+          onSelectScope={onSelectScope}
           ownedCommunities={ownedCommunities}
           lang={lang}
           onRefresh={onRefresh}
@@ -1154,6 +1288,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           entitlements={entitlements}
           billingWorkspace={billingWorkspace}
           workspaceSummary={workspaceSummary}
+          billingTargets={billingTargets}
+          activeScopeKey={activeScopeKey}
+          onSelectTarget={onSelectScope}
           ownedCommunities={ownedCommunities}
           checkoutNotice={checkoutNotice}
           onDismissCheckoutNotice={onDismissCheckoutNotice}
@@ -1170,34 +1307,39 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       {/* SECTION 1: OPERATIONS CENTER PRIORITY QUEUE */}
       {activeSection === 'operations' && (
         <div className="space-y-6">
-          {/* KPI Strip */}
+          {/* Interactive KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {[
-              { label: 'Active Members', value: communityMembersCount, tone: 'text-white' },
-              { label: 'Pending Offers', value: pendingOffers.length, tone: pendingOffers.length > 0 ? 'text-amber-300' : 'text-white' },
-              { label: 'Review Backlog', value: pendingContributions.length, tone: pendingContributions.length > 0 ? 'text-indigo-300' : 'text-white' },
-              { label: 'Open Disputes', value: openDisputes.length, tone: openDisputes.length > 0 ? 'text-rose-400' : 'text-emerald-400' },
-              { label: 'Active Links', value: links.filter(l => !l.isRevoked).length, tone: 'text-emerald-300' }
+              { label: lang === 'ar' ? 'الأعضاء النشطون' : 'Active Members', value: communityMembersCount, tone: 'text-white', onClick: () => setActiveSection('roles') },
+              { label: lang === 'ar' ? 'عروض معلقة' : 'Pending Offers', value: pendingOffers.length, tone: pendingOffers.length > 0 ? 'text-amber-300' : 'text-white', onClick: () => setActiveSection('requests') },
+              { label: lang === 'ar' ? 'بانتظار المراجعة' : 'Review Backlog', value: pendingContributions.length, tone: pendingContributions.length > 0 ? 'text-indigo-300' : 'text-white', onClick: () => setActiveSection('reviews') },
+              { label: lang === 'ar' ? 'النزاعات المفتوحة' : 'Open Disputes', value: openDisputes.length, tone: openDisputes.length > 0 ? 'text-rose-400' : 'text-emerald-400', onClick: () => setActiveSection('disputes') },
+              { label: lang === 'ar' ? 'الروابط النشطة' : 'Active Links', value: links.filter(l => !l.isRevoked).length, tone: 'text-emerald-300', onClick: () => onSelectTab('links') }
             ].map((stat, idx) => (
-              <div key={idx} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
+              <button
+                key={idx}
+                type="button"
+                onClick={stat.onClick}
+                className="text-start rounded-xl border border-slate-800 bg-slate-900/50 hover:border-indigo-500/40 hover:bg-slate-900/80 p-3.5 transition-colors cursor-pointer"
+              >
                 <div className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">{stat.label}</div>
                 <div className={`text-xl font-bold tabular-nums mt-1 ${stat.tone}`}>{stat.value}</div>
-              </div>
+              </button>
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/35 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-800 bg-slate-900/35 px-3.5 py-2.5 text-xs">
             <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
               {lang === 'ar' ? 'وحدات المجتمع المتقدمة:' : 'Community Modules:'}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               {[
-                { tab: 'tasks', label: 'QuestLoop Tasks' },
-                { tab: 'trust', label: 'Contribution Ledger & TrustGraph' },
-                { tab: 'polls', label: 'Polls & Decisions' },
-                { tab: 'knowledge', label: 'Knowledge Base' },
-                { tab: 'analytics', label: 'Analytics' },
-                { tab: 'requests', label: 'NeedSignal & Offers' }
+                { tab: 'tasks', label: lang === 'ar' ? 'مهام QuestLoop' : 'QuestLoop Tasks' },
+                { tab: 'trust', label: lang === 'ar' ? 'سجل المساهمات والثقة' : 'Ledger & TrustGraph' },
+                { tab: 'polls', label: lang === 'ar' ? 'التصويت والوعود' : 'Polls & Decisions' },
+                { tab: 'knowledge', label: lang === 'ar' ? 'قاعدة المعرفة' : 'Knowledge Base' },
+                { tab: 'analytics', label: lang === 'ar' ? 'التحليلات' : 'Analytics' },
+                { tab: 'requests', label: lang === 'ar' ? 'الطلبات والعروض' : 'NeedSignal & Offers' }
               ].map((m) => (
                 <button
                   key={m.tab}
@@ -1211,24 +1353,28 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-slate-400">
-              Urgent community actions requiring owner decision, review, or dispute resolution.
+              {lang === 'ar'
+                ? 'إجراءات عاجلة تتطلب قرار المالك أو المراجعة أو فض النزاعات.'
+                : 'Urgent community actions requiring owner decision, review, or dispute resolution.'}
             </p>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={() => setActiveSection('announcements')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap transition-colors"
               >
                 <Megaphone className="h-3.5 w-3.5" />
-                <span>Send Announcement</span>
+                <span>{lang === 'ar' ? 'إرسال إعلان' : 'Send Announcement'}</span>
               </button>
               <button
+                type="button"
                 onClick={() => { setActiveSection('requests'); setShowTaskForm(true); }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>New Task / Bounty</span>
+                <span>{lang === 'ar' ? 'مهمة / مكافأة جديدة' : 'New Task / Bounty'}</span>
               </button>
             </div>
           </div>

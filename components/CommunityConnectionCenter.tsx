@@ -10,7 +10,8 @@ import {
   BotReadinessChecklist,
   BotServiceSettings,
   BotInteractionLog,
-  WorkspaceSummary
+  WorkspaceSummary,
+  BillingTargetSummary
 } from '@/lib/types';
 import {
   Bot,
@@ -30,7 +31,8 @@ import {
   Activity,
   Sliders,
   MessageSquare,
-  XCircle
+  XCircle,
+  Layers
 } from 'lucide-react';
 
 interface CommunityConnectionCenterProps {
@@ -38,6 +40,9 @@ interface CommunityConnectionCenterProps {
   currentUser: User;
   currentUserRole?: UserRole;
   workspaceSummary?: WorkspaceSummary;
+  billingTargets?: BillingTargetSummary[];
+  activeScopeKey?: string;
+  onSelectScope?: (communityId: string, scopeKey?: string) => void;
   ownedCommunities?: Community[];
   lang: Language;
   onRefresh: () => void;
@@ -59,6 +64,9 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   currentUser,
   currentUserRole = 'community_owner',
   workspaceSummary,
+  billingTargets = [],
+  activeScopeKey = '',
+  onSelectScope,
   ownedCommunities = [],
   lang,
   onRefresh
@@ -177,6 +185,90 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       workspaceSummary?.pausedTelegramGroupIds?.includes(community.telegramConfig.groupId)
   );
   const movableTargets = ownedCommunities.filter((c) => c.id !== community.id);
+  const [isSwitchingTarget, setIsSwitchingTarget] = useState<string | null>(null);
+
+  const discordTargetChoices = React.useMemo(() => {
+    const fromBilling = billingTargets.filter((t) => t.platform === 'discord');
+    if (fromBilling.length > 0) return fromBilling;
+    const list: BillingTargetSummary[] = [];
+    for (const s of community.connectedDiscordServers || []) {
+      if (s.serverId && s.status !== 'disconnected') {
+        list.push({
+          scopeKey: `discord:${s.serverId}`,
+          platform: 'discord',
+          externalId: s.serverId,
+          label: s.serverName || s.serverId,
+          communityId: community.id,
+          communityName: community.name,
+          tier: 'free',
+          status: 'active',
+          priceMonthlyUsd: 0,
+          currency: 'USD',
+          mamUsed: 0,
+          mamLimit: 100,
+          cancelAtPeriodEnd: false,
+          currentPeriodEnd: ''
+        });
+      }
+    }
+    return list;
+  }, [billingTargets, community.connectedDiscordServers, community.id, community.name]);
+
+  const telegramTargetChoices = React.useMemo(() => {
+    const fromBilling = billingTargets.filter((t) => t.platform === 'telegram');
+    if (fromBilling.length > 0) return fromBilling;
+    const list: BillingTargetSummary[] = [];
+    for (const g of community.connectedTelegramGroups || []) {
+      if (g.groupId && g.status !== 'disconnected') {
+        list.push({
+          scopeKey: `telegram:${g.groupId}`,
+          platform: 'telegram',
+          externalId: g.groupId,
+          label: g.groupTitle || g.groupId,
+          communityId: community.id,
+          communityName: community.name,
+          tier: 'free',
+          status: 'active',
+          priceMonthlyUsd: 0,
+          currency: 'USD',
+          mamUsed: 0,
+          mamLimit: 100,
+          cancelAtPeriodEnd: false,
+          currentPeriodEnd: ''
+        });
+      }
+    }
+    return list;
+  }, [billingTargets, community.connectedTelegramGroups, community.id, community.name]);
+
+  const handleSelectPlatformTarget = async (target: BillingTargetSummary) => {
+    setIsSwitchingTarget(target.scopeKey);
+    try {
+      const currentExtId =
+        target.platform === 'discord' ? community.discordConfig?.serverId : community.telegramConfig?.groupId;
+      if (target.communityId === community.id && target.externalId && target.externalId !== currentExtId) {
+        await fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            action: 'select_primary_connection',
+            payload: {
+              communityId: community.id,
+              platform: target.platform,
+              externalId: target.externalId
+            }
+          })
+        });
+      }
+      onSelectScope?.(target.communityId, target.scopeKey);
+      onRefresh();
+    } catch {
+      // ignore switch network warning
+    } finally {
+      setIsSwitchingTarget(null);
+    }
+  };
 
   const handleMoveConnection = async (platform: 'discord' | 'telegram', externalId?: string) => {
     const targetId = moveTargetCommId || movableTargets[0]?.id;
@@ -1375,6 +1467,51 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       {/* ========================================================================= */}
       {activeHub === 'discord' && (
         <div className="space-y-6">
+          {/* Multi-Discord Server Switcher */}
+          {discordTargetChoices.length > 1 && (
+            <div className="rounded-xl border border-[#5865F2]/30 bg-[#5865F2]/10 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#c1c9ff]">
+                  <Layers className="h-4 w-4 shrink-0" />
+                  <span>
+                    {isRtl
+                      ? `خوادم Discord المملوكة لك (${discordTargetChoices.length}) — اختر خادماً لإدارته وتسعيره`
+                      : `Your Discord Servers (${discordTargetChoices.length}) — Switch Active Server & Plan`}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {discordTargetChoices.map((srv) => {
+                  const isActive =
+                    activeScopeKey === srv.scopeKey ||
+                    (!activeScopeKey && srv.communityId === community.id && srv.externalId === community.discordConfig?.serverId);
+                  return (
+                    <button
+                      key={srv.scopeKey}
+                      type="button"
+                      disabled={isSwitchingTarget === srv.scopeKey}
+                      onClick={() => handleSelectPlatformTarget(srv)}
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        isActive
+                          ? 'border-[#5865F2] bg-[#5865F2]/30 text-white'
+                          : 'border-slate-700 bg-slate-900/80 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span>{srv.label}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                          srv.tier === 'pro' ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {srv.tier === 'pro' ? 'PRO' : 'FREE'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Status Diagnostic Strip */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1">
@@ -2141,6 +2278,51 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       {/* ========================================================================= */}
       {activeHub === 'telegram' && (
         <div className="space-y-6">
+          {/* Multi-Telegram Group Switcher */}
+          {telegramTargetChoices.length > 1 && (
+            <div className="rounded-xl border border-[#229ED9]/30 bg-[#229ED9]/10 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#8fd9fb]">
+                  <Layers className="h-4 w-4 shrink-0" />
+                  <span>
+                    {isRtl
+                      ? `مجموعات Telegram المملوكة لك (${telegramTargetChoices.length}) — اختر مجموعة لإدارتها وتسعيرها`
+                      : `Your Telegram Groups (${telegramTargetChoices.length}) — Switch Active Group & Plan`}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {telegramTargetChoices.map((grp) => {
+                  const isActive =
+                    activeScopeKey === grp.scopeKey ||
+                    (!activeScopeKey && grp.communityId === community.id && grp.externalId === community.telegramConfig?.groupId);
+                  return (
+                    <button
+                      key={grp.scopeKey}
+                      type="button"
+                      disabled={isSwitchingTarget === grp.scopeKey}
+                      onClick={() => handleSelectPlatformTarget(grp)}
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        isActive
+                          ? 'border-[#229ED9] bg-[#229ED9]/30 text-white'
+                          : 'border-slate-700 bg-slate-900/80 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span>{grp.label}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                          grp.tier === 'pro' ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {grp.tier === 'pro' ? 'PRO' : 'FREE'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Status Diagnostic Strip */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1">
