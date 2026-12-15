@@ -52,26 +52,21 @@ export interface LivePlanPricing {
   fetchedAt?: string;
 }
 
-const pricingCache = new Map<string, { value: LivePlanPricing; expiresAt: number }>();
+const inFlightPricingFetches = new Map<string, Promise<LivePlanPricing>>();
 
 export function getCurrentMonthKey(now: Date = new Date()): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 /**
- * Fetch live plan pricing from Whop via @whop/sdk when WHOP_COMPANY_API_KEY / WHOP_API_KEY is configured.
- * Explicitly labels unverified fallback when credentials are missing or unreachable.
+ * Fetch live plan pricing directly from Whop via @whop/sdk when WHOP_COMPANY_API_KEY / WHOP_API_KEY is configured.
+ * Zero TTL caching so plan/price edits in Whop dashboard reflect immediately; only same-tick in-flight calls coalesce.
  */
 export async function getWhopPlanPricing(explicitEnv?: CloudflareEnv): Promise<LivePlanPricing> {
   const env = getRuntimeEnv(explicitEnv);
   const planId = getWhopProPlanId(env);
   const fallbackCheckoutUrl = getWhopCheckoutUrl(env);
   const apiKey = getWhopApiKey(env);
-
-  const cached = pricingCache.get(`${planId}:${Boolean(apiKey)}`);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.value;
-  }
 
   const fallbackResult: LivePlanPricing = {
     planId,
@@ -87,27 +82,46 @@ export async function getWhopPlanPricing(explicitEnv?: CloudflareEnv): Promise<L
     return fallbackResult;
   }
 
-  try {
-    const client = new WhopClient({ token: apiKey });
-    const plan = await client.plans.retrieve({ id: planId });
-    const rawRenewal = Number((plan as any)?.renewal_price ?? (plan as any)?.initial_price);
-    const priceUsd = Number.isFinite(rawRenewal) && rawRenewal > 0 ? rawRenewal : PRO_PLAN_PRICE_USD;
-    const currency = String((plan as any)?.currency || 'usd').toUpperCase();
-    const liveResult: LivePlanPricing = {
-      planId: String((plan as any)?.id || planId),
-      priceMonthlyUsd: priceUsd,
-      currency,
-      formattedPrice: String((plan as any)?.formatted_price || `$${priceUsd}/mo`),
-      priceSource: 'whop_live',
-      checkoutUrl: String((plan as any)?.purchase_url || fallbackCheckoutUrl),
-      productUrl: WHOP_PRO_PRODUCT_URL,
-      fetchedAt: new Date().toISOString()
-    };
-    pricingCache.set(`${planId}:true`, { value: liveResult, expiresAt: Date.now() + 10 * 60 * 1000 });
-    return liveResult;
-  } catch {
-    return fallbackResult;
+  const inflightKey = `${planId}:${apiKey.slice(-6)}`;
+  const existingFlight = inFlightPricingFetches.get(inflightKey);
+  if (existingFlight) {
+    return existingFlight;
   }
+
+  const fetchPromise = (async (): Promise<LivePlanPricing> => {
+    try {
+      const client = new WhopClient({ token: apiKey });
+      const plan = await client.plans.retrieve({ id: planId });
+      const billingType = String((plan as any)?.billing_type || 'renewal');
+      const rawAmount =
+        billingType === 'one_time'
+          ? Number((plan as any)?.initial_price ?? (plan as any)?.renewal_price)
+          : Number((plan as any)?.renewal_price ?? (plan as any)?.initial_price);
+      const priceUsd = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : PRO_PLAN_PRICE_USD;
+      const currency = String((plan as any)?.currency || 'usd').toUpperCase();
+      const formattedPrice = String(
+        (plan as any)?.formatted_price ||
+          (currency === 'USD' ? `$${priceUsd}/mo` : `${priceUsd} ${currency}/mo`)
+      );
+      return {
+        planId: String((plan as any)?.id || planId),
+        priceMonthlyUsd: priceUsd,
+        currency,
+        formattedPrice,
+        priceSource: 'whop_live',
+        checkoutUrl: String((plan as any)?.purchase_url || fallbackCheckoutUrl),
+        productUrl: WHOP_PRO_PRODUCT_URL,
+        fetchedAt: new Date().toISOString()
+      };
+    } catch {
+      return fallbackResult;
+    } finally {
+      inFlightPricingFetches.delete(inflightKey);
+    }
+  })();
+
+  inFlightPricingFetches.set(inflightKey, fetchPromise);
+  return fetchPromise;
 }
 
 export function isWorkspaceProEffective(ws: BillingWorkspace | undefined | null): boolean {
@@ -274,12 +288,15 @@ function refreshWorkspaceAggregateTier(ownerUserId: string): void {
     ws.amountUsd = primaryPro.amountUsd;
     ws.currency = primaryPro.currency;
     ws.updatedAt = new Date().toISOString();
-  } else if (ws.tier === 'pro' && (db.subscriptions || []).some((s) => ownedCommIds.has(s.communityId))) {
-    ws.tier = 'free';
-    ws.status = 'canceled';
-    ws.cancelAtPeriodEnd = false;
-    ws.amountUsd = 0;
-    ws.updatedAt = new Date().toISOString();
+  } else if (ws.tier === 'pro') {
+    const hasOwnerSubs = (db.subscriptions || []).some((s) => ownedCommIds.has(s.communityId));
+    if (hasOwnerSubs || !isWorkspaceProEffective(ws)) {
+      ws.tier = 'free';
+      ws.status = 'canceled';
+      ws.cancelAtPeriodEnd = false;
+      ws.amountUsd = 0;
+      ws.updatedAt = new Date().toISOString();
+    }
   }
 }
 

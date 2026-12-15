@@ -409,22 +409,37 @@ export async function GET(req: NextRequest, _context?: any) {
       );
     }
 
-    const ownsAnyCommunity = (db.communities || []).some((c) => c.ownerId === user!.id);
+    const ownedComms = (db.communities || []).filter((c) => c.ownerId === user!.id);
+    const ownsAnyCommunity = ownedComms.length > 0;
+    const hasUnlinkedManageableGuild = sync.manageableGuilds.some(
+      (g) =>
+        !db.communities.some(
+          (c) =>
+            c.ownerId === user!.id &&
+            (c.discordConfig?.serverId === g.id || (c.connectedDiscordServers || []).some((s) => s.serverId === g.id))
+        )
+    );
+    const memberDiscoveryCtx = dbOperations.getMemberDiscoveryContext(user.id);
+    const totalVerifiedCount = memberDiscoveryCtx.verifiedCommunities.length;
     const safeReturnTo = storedStateObj?.returnTo ? sanitizeReturnTo(storedStateObj.returnTo, '') : '';
 
     let destination: string;
     if (safeReturnTo) {
       destination = `${appUrl}${safeReturnTo}`;
-    } else if (intent === 'owner' && ownsAnyCommunity) {
-      destination = `${appUrl}/?tab=owner&connected_platform=discord&login_success=true`;
     } else if (intent === 'owner' && !ownsAnyCommunity) {
-      destination = `${appUrl}/?tab=member&discovery=none&onboarding=owner&connected_platform=discord&login_success=true`;
+      destination = `${appUrl}/?tab=owner&onboarding=owner&provider=discord&connected_platform=discord&login_success=true`;
+    } else if (intent === 'owner' && (ownedComms.length > 1 || hasUnlinkedManageableGuild || sync.manageableGuilds.length > 1)) {
+      destination = `${appUrl}/?tab=owner&onboarding=pick_owned&provider=discord&connected_platform=discord&login_success=true`;
+    } else if (intent === 'owner' && ownedComms.length === 1) {
+      destination = `${appUrl}/?tab=owner&communityId=${encodeURIComponent(ownedComms[0].id)}&provider=discord&connected_platform=discord&login_success=true`;
+    } else if (totalVerifiedCount > 1) {
+      destination = `${appUrl}/?tab=member&discovery=select&provider=discord&connected_platform=discord&login_success=true`;
     } else if (sync.eligibleCommunities.length === 1) {
-      destination = `${appUrl}/?tab=member&communityId=${encodeURIComponent(sync.eligibleCommunities[0].id)}&discovery=auto&connected_platform=discord&login_success=true`;
-    } else if (sync.eligibleCommunities.length > 1) {
-      destination = `${appUrl}/?tab=member&discovery=select&connected_platform=discord&login_success=true`;
+      destination = `${appUrl}/?tab=member&communityId=${encodeURIComponent(sync.eligibleCommunities[0].id)}&discovery=auto&provider=discord&connected_platform=discord&login_success=true`;
+    } else if (totalVerifiedCount === 1) {
+      destination = `${appUrl}/?tab=member&communityId=${encodeURIComponent(memberDiscoveryCtx.verifiedCommunities[0].community.id)}&discovery=auto&provider=discord&connected_platform=discord&login_success=true`;
     } else {
-      destination = `${appUrl}/?tab=member&discovery=none&connected_platform=discord&login_success=true`;
+      destination = `${appUrl}/?tab=member&discovery=none&provider=discord&connected_platform=discord&login_success=true`;
     }
 
     const res = NextResponse.redirect(destination);

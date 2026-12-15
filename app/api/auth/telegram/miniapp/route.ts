@@ -1,4 +1,4 @@
-// Community OS — Telegram Mini App (WebApp) InitData Cryptographic Auth & Session Bridge
+// Community OS — Telegram Mini App (WebApp) InitData Cryptographic Auth & Group Membership Bridge
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { setSessionCookie } from '@/lib/services/auth';
@@ -6,7 +6,8 @@ import { completeVerifiedTelegramAuth } from '@/lib/services/telegramAuthSession
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { trackMonthlyActiveMemberForCommunity } from '@/lib/services/subscriptionService';
-import { persistDatabaseNow } from '@/lib/db/store';
+import { dbOperations, getDatabase, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
+import { findCommunityForExternalChat } from '@/lib/services/botDomainService';
 
 function toHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
@@ -21,6 +22,36 @@ function constantTimeEqualHex(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+function decodeMiniAppStartParam(rawParam?: string): { communityId?: string; groupId?: string } {
+  const clean = String(rawParam || '').trim();
+  if (!clean || clean === 'hub') return {};
+  const tgDual = clean.match(/^tg_(n?\d+)__([A-Za-z0-9_-]+)$/);
+  if (tgDual) {
+    const rawChat = tgDual[1];
+    const groupId = rawChat.startsWith('n') ? `-${rawChat.slice(1)}` : rawChat;
+    return { groupId, communityId: tgDual[2] };
+  }
+  if (clean.startsWith('comm_')) {
+    const rest = clean.slice('comm_'.length).trim();
+    if (rest.startsWith('comm_')) {
+      // Double-prefixed safety fallback
+      return { communityId: rest };
+    }
+    // Check if the underlying community id literally begins with "comm_" (common in Community OS!)
+    const db = getDatabase();
+    if (db.communities.some((c) => c.id === clean)) {
+      return { communityId: clean };
+    }
+    return { communityId: rest || clean };
+  }
+  const groupOnly = clean.match(/^g_(n?\d+)$/);
+  if (groupOnly) {
+    const rawChat = groupOnly[1];
+    return { groupId: rawChat.startsWith('n') ? `-${rawChat.slice(1)}` : rawChat };
+  }
+  return { communityId: clean };
 }
 
 async function verifyTelegramMiniAppInitData(
@@ -40,6 +71,12 @@ async function verifyTelegramMiniAppInitData(
       };
       authDate: number;
       startParam?: string;
+      chat?: {
+        id: string;
+        type?: string;
+        title?: string;
+      };
+      chatType?: string;
     }
   | { ok: false; error: string; status: number }
 > {
@@ -124,10 +161,30 @@ async function verifyTelegramMiniAppInitData(
     return { ok: false, error: 'Missing numeric Telegram user ID in initData.', status: 400 };
   }
 
+  let signedChat: { id: string; type?: string; title?: string } | undefined;
+  const rawChat = params.get('chat');
+  if (rawChat) {
+    try {
+      const parsedChat = JSON.parse(rawChat);
+      const cId = String(parsedChat?.id || '').trim();
+      if (/^-?\d+$/.test(cId)) {
+        signedChat = {
+          id: cId,
+          type: parsedChat?.type ? String(parsedChat.type) : undefined,
+          title: parsedChat?.title ? String(parsedChat.title) : undefined
+        };
+      }
+    } catch {
+      signedChat = undefined;
+    }
+  }
+
   return {
     ok: true,
     authDate,
     startParam: params.get('start_param') || undefined,
+    chat: signedChat,
+    chatType: params.get('chat_type') || signedChat?.type || undefined,
     user: {
       id: tgId,
       username: parsedUser?.username ? String(parsedUser.username) : undefined,
@@ -153,6 +210,7 @@ export async function POST(req: NextRequest, _context?: any) {
   const parsed = await safeParseJsonBody<{
     initData?: string;
     communityId?: string;
+    startParam?: string;
     inviteCode?: string;
   }>(req);
 
@@ -193,14 +251,163 @@ export async function POST(req: NextRequest, _context?: any) {
     return NextResponse.json({ success: false, error: outcome.error }, { status: outcome.status });
   }
 
-  const requestedCommunityId =
-    String(parsed.data?.communityId || verification.startParam || '').trim() ||
+  const db = getDatabase();
+  const decodedStart = decodeMiniAppStartParam(verification.startParam || parsed.data?.startParam);
+  const signedChatId = verification.chat?.id || '';
+  const requestedCidCandidate = String(parsed.data?.communityId || decodedStart.communityId || '').trim();
+
+  const targetCommunity =
+    (requestedCidCandidate ? db.communities.find((c) => c.id === requestedCidCandidate) : undefined) ||
+    (signedChatId ? findCommunityForExternalChat(db, 'telegram', signedChatId) : undefined) ||
+    (decodedStart.groupId ? findCommunityForExternalChat(db, 'telegram', decodedStart.groupId) : undefined) ||
+    null;
+
+  const launchedGroupChatId =
+    signedChatId ||
+    decodedStart.groupId ||
+    (targetCommunity?.telegramConfig?.connected ? targetCommunity.telegramConfig.groupId : '') ||
+    '';
+  const launchedFromGroup = Boolean(
+    signedChatId ||
+      decodedStart.groupId ||
+      verification.chatType === 'group' ||
+      verification.chatType === 'supergroup'
+  );
+
+  // If opened from or bound to a Telegram group and user isn't yet an active verified member, verify live via getChatMember
+  if (targetCommunity) {
+    const existingMem = db.memberships.find(
+      (m) => m.communityId === targetCommunity.id && m.userId === outcome.user.id
+    );
+    const isOwnerOrAdmin =
+      targetCommunity.ownerId === outcome.user.id || outcome.user.platformRole === 'platform_admin';
+
+    if (
+      existingMem &&
+      (existingMem.moderationStatus === 'suspended' ||
+        existingMem.status === 'suspended' ||
+        existingMem.status === 'removed')
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Your membership in this community is suspended or removed.'
+        },
+        { status: 403 }
+      );
+    }
+
+    const alreadyActive = isOwnerOrAdmin || Boolean(existingMem && isMembershipActive(existingMem));
+    const linkedGroupId = String(launchedGroupChatId || targetCommunity.telegramConfig?.groupId || '').trim();
+
+    if (!alreadyActive && linkedGroupId && /^-?\d+$/.test(linkedGroupId)) {
+      const botToken = (env.TELEGRAM_BOT_TOKEN || '').trim();
+      const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+      try {
+        const probeRes = await fetch(
+          `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(linkedGroupId)}&user_id=${encodeURIComponent(verification.user.id)}`
+        );
+        const probeJson = (await probeRes.json().catch(() => null)) as any;
+        const memberStatus = String(probeJson?.result?.status || '');
+        const isActiveGroupMember =
+          probeRes.ok &&
+          probeJson?.ok &&
+          ['creator', 'administrator', 'member', 'restricted'].includes(memberStatus) &&
+          probeJson?.result?.is_member !== false;
+
+        if (!isActiveGroupMember) {
+          if (memberStatus === 'left' || memberStatus === 'kicked') {
+            dbOperations.revokeExternalMembershipByChatUser(
+              'telegram',
+              linkedGroupId,
+              verification.user.id,
+              memberStatus === 'kicked' ? 'removed' : 'left',
+              memberStatus === 'kicked' ? 'Removed from Telegram group' : 'Not an active member of Telegram group'
+            );
+            await persistDatabaseNow(env, { scope: 'auth' });
+          }
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Live Telegram check confirms you are not currently a member of "${targetCommunity.telegramConfig?.groupTitle || targetCommunity.name}". Join the group first and reopen the Mini App.`
+            },
+            { status: 403 }
+          );
+        }
+
+        const mamCheck = await trackMonthlyActiveMemberForCommunity({
+          communityId: targetCommunity.id,
+          scopeKey: `telegram:${linkedGroupId}`,
+          userId: outcome.user.id,
+          platform: 'telegram',
+          externalUserId: verification.user.id,
+          explicitEnv: env
+        });
+        if (!mamCheck.allowed) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: mamCheck.memberMessage || 'Community active member limit reached.'
+            },
+            { status: 403 }
+          );
+        }
+
+        dbOperations.upsertVerifiedGroupMembership({
+          userId: outcome.user.id,
+          communityId: targetCommunity.id,
+          platform: 'telegram',
+          externalChatId: linkedGroupId,
+          externalUserId: verification.user.id,
+          status: 'verified',
+          verificationMethod: 'telegram_group_check'
+        });
+      } catch {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Could not verify live Telegram group membership right now. Please try again.'
+          },
+          { status: 403 }
+        );
+      }
+    }
+  }
+
+  const freshDiscovery = dbOperations.getMemberDiscoveryContext(outcome.user.id);
+  const authorizedTargetId =
+    targetCommunity &&
+    (targetCommunity.ownerId === outcome.user.id ||
+      outcome.user.platformRole === 'platform_admin' ||
+      freshDiscovery.verifiedCommunities.some((v) => v.community.id === targetCommunity.id))
+      ? targetCommunity.id
+      : '';
+
+  const resolvedCommunityId =
+    authorizedTargetId ||
+    freshDiscovery.verifiedCommunities[0]?.community.id ||
     outcome.discovery.activeCommunityId ||
     '';
 
-  if (requestedCommunityId) {
+  if (resolvedCommunityId) {
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: outcome.user.id,
+      chatId: `pref_miniapp_${outcome.user.id}`,
+      communityId: resolvedCommunityId,
+      flow: 'active_community',
+      step: 'selected',
+      payload: {
+        communityId: resolvedCommunityId,
+        groupChatId: launchedGroupChatId || undefined,
+        launchedFromGroup
+      },
+      ttlMinutes: 60 * 24 * 30
+    });
+
     await trackMonthlyActiveMemberForCommunity({
-      communityId: requestedCommunityId,
+      communityId: resolvedCommunityId,
+      scopeKey: launchedGroupChatId ? `telegram:${launchedGroupChatId}` : undefined,
       userId: outcome.user.id,
       platform: 'telegram',
       externalUserId: verification.user.id,
@@ -215,8 +422,12 @@ export async function POST(req: NextRequest, _context?: any) {
     authMethod: 'telegram_miniapp_initdata',
     user: outcome.user,
     languageCode: verification.user.languageCode || 'en',
-    communityId: requestedCommunityId || outcome.discovery.activeCommunityId,
-    discovery: outcome.discovery
+    communityId: resolvedCommunityId,
+    groupChatId: launchedGroupChatId || null,
+    groupTitle: verification.chat?.title || targetCommunity?.telegramConfig?.groupTitle || null,
+    launchedFromGroup,
+    chatType: verification.chatType || (launchedFromGroup ? 'supergroup' : 'private'),
+    discovery: freshDiscovery
   });
   setSessionCookie(res, outcome.rawToken, { req, expiresAt: outcome.expiresAt });
   return res;

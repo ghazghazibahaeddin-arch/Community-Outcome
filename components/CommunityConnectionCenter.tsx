@@ -74,7 +74,45 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const isRtl = lang === 'ar';
 
   // Two completely non-overlapping platform hubs: 'discord' | 'telegram'
-  const [activeHub, setActiveHub] = useState<'discord' | 'telegram'>('discord');
+  const initialPlatformHub: 'discord' | 'telegram' =
+    community.telegramConfig?.connected &&
+    community.telegramConfig?.status !== 'disconnected' &&
+    !(community.discordConfig?.connected && community.discordConfig?.status !== 'disconnected')
+      ? 'telegram'
+      : community.discordConfig?.connected &&
+          community.discordConfig?.status !== 'disconnected' &&
+          !(community.telegramConfig?.connected && community.telegramConfig?.status !== 'disconnected')
+        ? 'discord'
+        : currentUser.identities?.telegramId && !currentUser.identities?.discordId
+          ? 'telegram'
+          : 'discord';
+  const [activeHub, setActiveHub] = useState<'discord' | 'telegram'>(initialPlatformHub);
+
+  useEffect(() => {
+    const dcOn = Boolean(community.discordConfig?.connected && community.discordConfig?.status !== 'disconnected');
+    const tgOn = Boolean(community.telegramConfig?.connected && community.telegramConfig?.status !== 'disconnected');
+    const nextHub: 'discord' | 'telegram' | null =
+      tgOn && !dcOn
+        ? 'telegram'
+        : dcOn && !tgOn
+          ? 'discord'
+          : !dcOn && !tgOn && currentUser.identities?.telegramId && !currentUser.identities?.discordId
+            ? 'telegram'
+            : !dcOn && !tgOn && currentUser.identities?.discordId && !currentUser.identities?.telegramId
+              ? 'discord'
+              : null;
+    if (!nextHub) return;
+    const t = setTimeout(() => setActiveHub(nextHub), 0);
+    return () => clearTimeout(t);
+  }, [
+    community.id,
+    community.discordConfig?.connected,
+    community.discordConfig?.status,
+    community.telegramConfig?.connected,
+    community.telegramConfig?.status,
+    currentUser.identities?.discordId,
+    currentUser.identities?.telegramId
+  ]);
 
   // Discord Hub State
   const [isVerifyingDiscord, setIsVerifyingDiscord] = useState(false);
@@ -1382,85 +1420,159 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             </p>
           </div>
 
-          {/* Crisp Non-Pulsing Status Chips */}
+          {/* Passive Platform Status Indicators (No Duplicate Switcher Buttons) */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveHub('discord')}
-              className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-start transition-colors ${
-                activeHub === 'discord'
-                  ? 'border-[#5865F2] bg-[#5865F2]/15'
-                  : 'border-slate-800 bg-slate-900/80 hover:border-slate-700'
-              }`}
-            >
-              <Bot className="h-4 w-4 text-[#9aa8ff] shrink-0" />
-              <div>
-                <span className="text-[10px] font-mono uppercase text-slate-400 block">Discord Server</span>
-                <span className="text-xs font-bold text-white block max-w-[140px] truncate">
-                  {isDiscordConnected ? community.discordConfig.serverName || 'Connected' : isRtl ? 'غير مربوط' : 'Not Connected'}
-                </span>
+            {(isDiscordConnected || (!isTelegramConnected && Boolean(currentUser.identities?.discordId))) && (
+              <div
+                className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-start ${
+                  activeHub === 'discord'
+                    ? 'border-[#5865F2]/50 bg-[#5865F2]/10'
+                    : 'border-slate-800 bg-slate-900/70'
+                }`}
+              >
+                <Bot className="h-4 w-4 text-[#9aa8ff] shrink-0" />
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-slate-400 block">Discord Server</span>
+                  <span className="text-xs font-bold text-white block max-w-[140px] truncate">
+                    {isDiscordConnected ? community.discordConfig.serverName || 'Connected' : isRtl ? 'غير مربوط' : 'Not Connected'}
+                  </span>
+                </div>
               </div>
-            </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setActiveHub('telegram')}
-              className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-start transition-colors ${
-                activeHub === 'telegram'
-                  ? 'border-[#229ED9] bg-[#229ED9]/15'
-                  : 'border-slate-800 bg-slate-900/80 hover:border-slate-700'
-              }`}
-            >
-              <Send className="h-4 w-4 text-[#5dc5f7] shrink-0" />
-              <div>
-                <span className="text-[10px] font-mono uppercase text-slate-400 block">Telegram Group</span>
-                <span className="text-xs font-bold text-white block max-w-[140px] truncate">
-                  {isTelegramConnected ? community.telegramConfig.groupTitle || 'Connected' : isRtl ? 'غير مربوط' : 'Not Connected'}
-                </span>
+            {(isTelegramConnected || (!isDiscordConnected && Boolean(currentUser.identities?.telegramId))) && (
+              <div
+                className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-start ${
+                  activeHub === 'telegram'
+                    ? 'border-[#229ED9]/50 bg-[#229ED9]/10'
+                    : 'border-slate-800 bg-slate-900/70'
+                }`}
+              >
+                <Send className="h-4 w-4 text-[#5dc5f7] shrink-0" />
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-slate-400 block">Telegram Group</span>
+                  <span className="text-xs font-bold text-white block max-w-[140px] truncate">
+                    {isTelegramConnected ? community.telegramConfig.groupTitle || 'Connected' : isRtl ? 'غير مربوط' : 'Not Connected'}
+                  </span>
+                </div>
               </div>
-            </button>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Non-Overlapping Hub Switcher (Discord vs Telegram) */}
-      <div className="grid grid-cols-2 gap-3 p-1.5 rounded-xl bg-slate-950 border border-slate-800">
-        <button
-          type="button"
-          onClick={() => setActiveHub('discord')}
-          className={`flex items-center justify-center gap-2 rounded-lg py-2.5 px-4 text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-            activeHub === 'discord'
-              ? 'bg-[#5865F2]/25 text-[#a5b2ff] border border-[#5865F2]/50 shadow-sm'
-              : 'text-slate-400 hover:text-white hover:bg-slate-900/60'
-          }`}
-        >
-          <Bot className="h-4 w-4 shrink-0" />
-          <span>{isRtl ? 'مركز ديسكورد (خادم & بوت)' : 'Discord Server Hub'}</span>
-          {isDiscordConnected && (
-            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
-              ON
+      {/* Single Clean Hub Switcher (Respects Single-Platform vs Dual-Platform Communities) */}
+      {isDiscordConnected && !isTelegramConnected ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950 p-2">
+          <button
+            type="button"
+            onClick={() => setActiveHub('discord')}
+            className={`flex items-center gap-2 rounded-lg py-2 px-4 text-xs sm:text-sm font-bold transition-all ${
+              activeHub === 'discord'
+                ? 'bg-[#5865F2]/25 text-[#a5b2ff] border border-[#5865F2]/50'
+                : 'text-slate-300 hover:bg-slate-900'
+            }`}
+          >
+            <Bot className="h-4 w-4 shrink-0" />
+            <span>{isRtl ? 'مركز ديسكورد الأساسي' : 'Discord Server Hub'}</span>
+            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">ON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveHub(activeHub === 'telegram' ? 'discord' : 'telegram')}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+              activeHub === 'telegram'
+                ? 'border border-[#229ED9]/50 bg-[#229ED9]/15 text-[#6ecdf9]'
+                : 'border border-slate-800 bg-slate-900 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Send className="h-3.5 w-3.5 text-[#5dc5f7]" />
+            <span>
+              {activeHub === 'telegram'
+                ? isRtl
+                  ? 'العودة لمركز ديسكورد'
+                  : 'Back to Discord Hub'
+                : isRtl
+                  ? '+ ربط تيلغرام أيضاً (اختياري)'
+                  : '+ Connect Telegram (Optional)'}
             </span>
-          )}
-        </button>
+          </button>
+        </div>
+      ) : isTelegramConnected && !isDiscordConnected ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950 p-2">
+          <button
+            type="button"
+            onClick={() => setActiveHub('telegram')}
+            className={`flex items-center gap-2 rounded-lg py-2 px-4 text-xs sm:text-sm font-bold transition-all ${
+              activeHub === 'telegram'
+                ? 'bg-[#229ED9]/25 text-[#6ecdf9] border border-[#229ED9]/50'
+                : 'text-slate-300 hover:bg-slate-900'
+            }`}
+          >
+            <Send className="h-4 w-4 shrink-0" />
+            <span>{isRtl ? 'مركز تيلغرام الأساسي' : 'Telegram Group Hub'}</span>
+            <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-mono text-sky-300">ON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveHub(activeHub === 'discord' ? 'telegram' : 'discord')}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+              activeHub === 'discord'
+                ? 'border border-[#5865F2]/50 bg-[#5865F2]/15 text-[#a5b2ff]'
+                : 'border border-slate-800 bg-slate-900 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5 text-[#9aa8ff]" />
+            <span>
+              {activeHub === 'discord'
+                ? isRtl
+                  ? 'العودة لمركز تيلغرام'
+                  : 'Back to Telegram Hub'
+                : isRtl
+                  ? '+ ربط ديسكورد أيضاً (اختياري)'
+                  : '+ Connect Discord (Optional)'}
+            </span>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 p-1.5 rounded-xl bg-slate-950 border border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveHub('discord')}
+            className={`flex items-center justify-center gap-2 rounded-lg py-2.5 px-4 text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
+              activeHub === 'discord'
+                ? 'bg-[#5865F2]/25 text-[#a5b2ff] border border-[#5865F2]/50 shadow-sm'
+                : 'text-slate-400 hover:text-white hover:bg-slate-900/60'
+            }`}
+          >
+            <Bot className="h-4 w-4 shrink-0" />
+            <span>{isRtl ? 'مركز ديسكورد (خادم & بوت)' : 'Discord Server Hub'}</span>
+            {isDiscordConnected && (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
+                ON
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveHub('telegram')}
-          className={`flex items-center justify-center gap-2 rounded-lg py-2.5 px-4 text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-            activeHub === 'telegram'
-              ? 'bg-[#229ED9]/25 text-[#6ecdf9] border border-[#229ED9]/50 shadow-sm'
-              : 'text-slate-400 hover:text-white hover:bg-slate-900/60'
-          }`}
-        >
-          <Send className="h-4 w-4 shrink-0" />
-          <span>{isRtl ? 'مركز تيلغرام (مجموعة & بوت)' : 'Telegram Group Hub'}</span>
-          {isTelegramConnected && (
-            <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-mono text-sky-300">
-              ON
-            </span>
-          )}
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setActiveHub('telegram')}
+            className={`flex items-center justify-center gap-2 rounded-lg py-2.5 px-4 text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
+              activeHub === 'telegram'
+                ? 'bg-[#229ED9]/25 text-[#6ecdf9] border border-[#229ED9]/50 shadow-sm'
+                : 'text-slate-400 hover:text-white hover:bg-slate-900/60'
+            }`}
+          >
+            <Send className="h-4 w-4 shrink-0" />
+            <span>{isRtl ? 'مركز تيلغرام (مجموعة & بوت)' : 'Telegram Group Hub'}</span>
+            {isTelegramConnected && (
+              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-mono text-sky-300">
+                ON
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* HUB 1: DISCORD SERVER & BOT (100% SELF-CONTAINED)                         */}

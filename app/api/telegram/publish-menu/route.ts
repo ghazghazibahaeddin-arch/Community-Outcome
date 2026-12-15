@@ -72,7 +72,12 @@ export async function POST(req: NextRequest, _context?: any) {
       `Welcome to our decentralized community hub! Turn group messages into verified deliverables, collaborative tasks, and portable peer recognition.\n\n` +
       `Tap any interactive button below to access features directly:`;
 
-    const inlineKeyboard = buildMainMenuKeyboard(community, hubLink, false, 0, { allowWebApp: false });
+    const botUsername = (env.TELEGRAM_BOT_USERNAME || 'CommunityOutcomeBot').replace(/^@/, '');
+    const inlineKeyboard = buildMainMenuKeyboard(community, hubLink, false, 0, {
+      allowWebApp: false,
+      botUsername,
+      groupChatId: targetGroupId
+    });
 
     let messageId = '';
     try {

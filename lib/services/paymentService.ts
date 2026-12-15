@@ -326,13 +326,14 @@ export function verifyWhopWebhook(
   let resolvedWorkspaceId = explicitWorkspaceId;
   let resolvedOwnerId = explicitOwnerId;
   let resolvedCheckoutId = explicitCheckoutId;
+  let matchedPendingCheckout: ReturnType<typeof dbOperations.findPendingCheckoutForWebhook> = null;
 
   if (!resolvedOwnerId && resolvedWorkspaceId) {
     const ws = (db.billingWorkspaces || []).find((w) => w.id === resolvedWorkspaceId);
     if (ws) resolvedOwnerId = ws.ownerUserId;
   }
 
-  if (!resolvedCommunityId || !resolvedOwnerId || !resolvedScopeKey) {
+  if (!resolvedCommunityId || !resolvedOwnerId || !resolvedScopeKey || !payloadPlanId) {
     let matchedUserId: string | undefined = resolvedOwnerId;
     if (!matchedUserId && buyerEmail) {
       const buyer = db.users.find((u) => u.email.toLowerCase() === String(buyerEmail).toLowerCase());
@@ -348,6 +349,7 @@ export function verifyWhopWebhook(
       planId: payloadPlanId || expectedPlanId
     });
     if (pending) {
+      matchedPendingCheckout = pending;
       resolvedCommunityId = resolvedCommunityId || pending.communityId;
       resolvedScopeKey = resolvedScopeKey || pending.scopeKey;
       resolvedWorkspaceId = resolvedWorkspaceId || pending.billingWorkspaceId;
@@ -389,17 +391,84 @@ export function verifyWhopWebhook(
     };
   }
 
+  // Strict Plan ID fail-closed guard on Pro activation events
+  const effectivePlanId = payloadPlanId || matchedPendingCheckout?.planId;
+  if (PRO_ACTIVE_ACTIONS.has(action) && expectedPlanId) {
+    if (!effectivePlanId) {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 422,
+        error: `Missing Whop plan_id on activation event (expected ${expectedPlanId})`
+      };
+    }
+    if (effectivePlanId !== expectedPlanId) {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 422,
+        error: `Plan mismatch: expected ${expectedPlanId}, received ${effectivePlanId}`
+      };
+    }
+  }
+
+  // Strict Owner verification: only the true community owner (or platform_admin) may activate/alter Pro billing
+  const targetComm = resolvedCommunityId
+    ? (db.communities || []).find((c) => c.id === resolvedCommunityId)
+    : undefined;
+  if (targetComm?.ownerId) {
+    if (explicitOwnerId && explicitOwnerId !== targetComm.ownerId) {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 403,
+        error: 'Owner mismatch: only the community owner can activate Pro billing'
+      };
+    }
+    if (
+      matchedPendingCheckout?.ownerUserId &&
+      matchedPendingCheckout.ownerUserId !== targetComm.ownerId
+    ) {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 403,
+        error: 'Pending checkout owner mismatch with community owner'
+      };
+    }
+    if (buyerEmail) {
+      const buyerUser = db.users.find((u) => u.email.toLowerCase() === String(buyerEmail).toLowerCase());
+      if (buyerUser && buyerUser.id !== targetComm.ownerId && buyerUser.platformRole !== 'platform_admin') {
+        return {
+          valid: false,
+          provider: 'whop',
+          statusCode: 403,
+          error: 'Member account cannot activate Pro billing for another owner community'
+        };
+      }
+    }
+    if (!resolvedOwnerId) {
+      resolvedOwnerId = targetComm.ownerId;
+    }
+  }
+
+  const deterministicFallbackId = `whop_body_${crypto
+    .createHash('sha256')
+    .update(rawBody)
+    .digest('hex')
+    .slice(0, 24)}`;
+
   return {
     valid: true,
     provider: 'whop',
     eventType: action,
-    eventId: webhookId || payload.id || `whop_evt_${Date.now()}`,
+    eventId: webhookId || payload.id || deterministicFallbackId,
     communityId: resolvedCommunityId,
     scopeKey: resolvedScopeKey,
     billingWorkspaceId: resolvedWorkspaceId,
     ownerUserId: resolvedOwnerId,
     checkoutId: resolvedCheckoutId,
-    planId: payloadPlanId || expectedPlanId,
+    planId: effectivePlanId || expectedPlanId,
     tier,
     status,
     cancelAtPeriodEnd,

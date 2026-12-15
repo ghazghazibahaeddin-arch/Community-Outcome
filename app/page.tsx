@@ -2,29 +2,102 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { Header, WorkspaceMode } from '@/components/Header';
-import { CommunityHero } from '@/components/CommunityHero';
-import { OwnerWorkspace } from '@/components/OwnerWorkspace';
-import { MemberWorkspace, MemberDiscoveryData } from '@/components/MemberWorkspace';
-import { CreateCommunityModal } from '@/components/CreateCommunityModal';
-import { NeedSignalSection } from '@/components/NeedSignalSection';
-import { QuestLoopSection } from '@/components/QuestLoopSection';
-import { Poll2PlanSection } from '@/components/Poll2PlanSection';
-import { ExpertsBookingSection } from '@/components/ExpertsBookingSection';
-import { TrustGraphSection } from '@/components/TrustGraphSection';
-import { PassportPortfolioSection } from '@/components/PassportPortfolioSection';
-import { LinkManagerSection } from '@/components/LinkManagerSection';
-import { KnowledgeSection } from '@/components/KnowledgeSection';
-import { OwnerAnalyticsSection } from '@/components/OwnerAnalyticsSection';
-import { IntegrationsSection } from '@/components/IntegrationsSection';
-import { TestingSuiteSection } from '@/components/TestingSuiteSection';
 import { AuthPortal } from '@/components/AuthPortal';
-import { AccountSettingsModal } from '@/components/AccountSettingsModal';
-import { OnboardingChoiceModal } from '@/components/OnboardingChoiceModal';
-import { PricingPlansSection } from '@/components/PricingPlansSection';
-import { DeviceAccessCenter, DeviceExperienceMode } from '@/components/DeviceAccessCenter';
-import { PrivacyPoliciesSection } from '@/components/PrivacyPoliciesSection';
-import { CommandPalette } from '@/components/CommandPalette';
+import type { MemberDiscoveryData } from '@/components/MemberWorkspace';
+import type { DeviceExperienceMode } from '@/components/DeviceAccessCenter';
+
+const SectionSkeleton = () => (
+  <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+    <div className="h-32 rounded-xl border border-slate-800 bg-slate-900/40 animate-pulse" />
+  </div>
+);
+
+const CommunityHero = dynamic(
+  () => import('@/components/CommunityHero').then((m) => m.CommunityHero),
+  { ssr: false }
+);
+const OwnerWorkspace = dynamic(
+  () => import('@/components/OwnerWorkspace').then((m) => m.OwnerWorkspace),
+  { ssr: false, loading: SectionSkeleton }
+);
+const MemberWorkspace = dynamic(
+  () => import('@/components/MemberWorkspace').then((m) => m.MemberWorkspace),
+  { ssr: false, loading: SectionSkeleton }
+);
+const CreateCommunityModal = dynamic(
+  () => import('@/components/CreateCommunityModal').then((m) => m.CreateCommunityModal),
+  { ssr: false }
+);
+const NeedSignalSection = dynamic(
+  () => import('@/components/NeedSignalSection').then((m) => m.NeedSignalSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const QuestLoopSection = dynamic(
+  () => import('@/components/QuestLoopSection').then((m) => m.QuestLoopSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const Poll2PlanSection = dynamic(
+  () => import('@/components/Poll2PlanSection').then((m) => m.Poll2PlanSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const ExpertsBookingSection = dynamic(
+  () => import('@/components/ExpertsBookingSection').then((m) => m.ExpertsBookingSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const TrustGraphSection = dynamic(
+  () => import('@/components/TrustGraphSection').then((m) => m.TrustGraphSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const PassportPortfolioSection = dynamic(
+  () => import('@/components/PassportPortfolioSection').then((m) => m.PassportPortfolioSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const LinkManagerSection = dynamic(
+  () => import('@/components/LinkManagerSection').then((m) => m.LinkManagerSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const KnowledgeSection = dynamic(
+  () => import('@/components/KnowledgeSection').then((m) => m.KnowledgeSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const OwnerAnalyticsSection = dynamic(
+  () => import('@/components/OwnerAnalyticsSection').then((m) => m.OwnerAnalyticsSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const IntegrationsSection = dynamic(
+  () => import('@/components/IntegrationsSection').then((m) => m.IntegrationsSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const TestingSuiteSection = dynamic(
+  () => import('@/components/TestingSuiteSection').then((m) => m.TestingSuiteSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const AccountSettingsModal = dynamic(
+  () => import('@/components/AccountSettingsModal').then((m) => m.AccountSettingsModal),
+  { ssr: false }
+);
+const OnboardingChoiceModal = dynamic(
+  () => import('@/components/OnboardingChoiceModal').then((m) => m.OnboardingChoiceModal),
+  { ssr: false }
+);
+const PricingPlansSection = dynamic(
+  () => import('@/components/PricingPlansSection').then((m) => m.PricingPlansSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const DeviceAccessCenter = dynamic(
+  () => import('@/components/DeviceAccessCenter').then((m) => m.DeviceAccessCenter),
+  { ssr: false, loading: SectionSkeleton }
+);
+const PrivacyPoliciesSection = dynamic(
+  () => import('@/components/PrivacyPoliciesSection').then((m) => m.PrivacyPoliciesSection),
+  { ssr: false, loading: SectionSkeleton }
+);
+const CommandPalette = dynamic(
+  () => import('@/components/CommandPalette').then((m) => m.CommandPalette),
+  { ssr: false }
+);
 
 import { translations } from '@/lib/i18n';
 import {
@@ -108,6 +181,8 @@ export default function HomePage() {
   const explicitTabRef = React.useRef<boolean>(false);
   const explicitWorkspaceIntentRef = React.useRef<'owner' | 'member' | null>(null);
   const explicitDiscoveryRef = React.useRef<'auto' | 'select' | 'none' | null>(null);
+  const explicitOnboardingModeRef = React.useRef<'auto' | 'select_target' | 'pick_owned' | 'pick_member' | null>(null);
+  const explicitOnboardingProviderRef = React.useRef<'telegram' | 'discord' | 'email' | undefined>(undefined);
   const hasAppliedInitialRoleRef = React.useRef<boolean>(false);
   const fetchSeqRef = React.useRef<number>(0);
   const [dataMode, setDataMode] = useState<DataMode>('demo');
@@ -131,6 +206,8 @@ export default function HomePage() {
   const [isAccountSettingsOpen, setIsAccountSettingsOpen] = useState<boolean>(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
   const [onboardingInitialPath, setOnboardingInitialPath] = useState<'owner' | 'member' | undefined>(undefined);
+  const [onboardingMode, setOnboardingMode] = useState<'auto' | 'select_target' | 'pick_owned' | 'pick_member'>('auto');
+  const [onboardingProviderHint, setOnboardingProviderHint] = useState<'telegram' | 'discord' | 'email' | undefined>(undefined);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   // App Data States
@@ -308,20 +385,31 @@ export default function HomePage() {
         tab === 'privacy' ||
         isModuleTab;
 
+      if (provider === 'telegram' || provider === 'discord' || provider === 'email') {
+        explicitOnboardingProviderRef.current = provider;
+      }
+      if (onboarding === 'owner' || onboarding === 'pick_owned' || onboarding === 'select_target') {
+        explicitOnboardingModeRef.current = onboarding === 'owner' ? 'select_target' : onboarding;
+      } else if (onboarding === 'pick_member') {
+        explicitOnboardingModeRef.current = 'pick_member';
+      }
+
       if (
         isKnownTab ||
         isDiscordGuildConnected ||
         isIdentityLinkedRedirect ||
+        Boolean(onboarding) ||
         Boolean(effectiveInvite) ||
         Boolean(discoveryParam) ||
         Boolean(entryStatusParam) ||
         Boolean(entryTicketParam)
       ) {
         explicitTabRef.current = true;
-        if (tab === 'owner' || isDiscordGuildConnected) {
+        if (tab === 'owner' || isDiscordGuildConnected || onboarding === 'owner' || onboarding === 'pick_owned' || onboarding === 'select_target') {
           explicitWorkspaceIntentRef.current = 'owner';
         } else if (
           tab === 'member' ||
+          onboarding === 'pick_member' ||
           Boolean(effectiveInvite) ||
           Boolean(discoveryParam) ||
           Boolean(entryStatusParam) ||
@@ -466,8 +554,17 @@ export default function HomePage() {
             });
           }
 
-          if (onboarding === 'owner') {
+          if (provider === 'telegram' || provider === 'discord' || provider === 'email') {
+            setOnboardingProviderHint(provider);
+          }
+
+          if (onboarding === 'owner' || onboarding === 'pick_owned' || onboarding === 'select_target') {
             setOnboardingInitialPath('owner');
+            setOnboardingMode(onboarding === 'owner' ? 'select_target' : onboarding);
+            setIsOnboardingOpen(true);
+          } else if (onboarding === 'pick_member' || discoveryParam === 'select') {
+            setOnboardingInitialPath('member');
+            setOnboardingMode('pick_member');
             setIsOnboardingOpen(true);
           }
 
@@ -640,30 +737,67 @@ export default function HomePage() {
           setCurrentUserRole(resolvedRole);
           if (!hasAppliedInitialRoleRef.current) {
             hasAppliedInitialRoleRef.current = true;
-            const firstOwned = accessibleComms.find((c: Community) => c.ownerId === d.authUser.id);
+            const ownedByAuthUser = accessibleComms.filter((c: Community) => c.ownerId === d.authUser.id);
+            const firstOwned = ownedByAuthUser[0];
             const wantsOwner = explicitWorkspaceIntentRef.current === 'owner';
             const routingHint = discoveryJson?.discovery?.routingHint;
+            const explicitModalMode = explicitOnboardingModeRef.current;
 
-            if (
-              (wantsOwner || (!explicitTabRef.current && d.authUser.platformRole === 'community_owner')) &&
-              firstOwned &&
-              !['platform_admin', 'community_owner', 'admin'].includes(resolvedRole)
-            ) {
-              setCurrentCommunityId(firstOwned.id);
-              setCurrentUserRole('community_owner');
-              setWorkspaceMode('owner');
-              setIsOnboardingOpen(false);
-            } else if (wantsOwner && !firstOwned && accessibleComms.length === 0) {
+            if (explicitModalMode === 'pick_owned' || explicitModalMode === 'select_target') {
               setWorkspaceMode('owner');
               setOnboardingInitialPath('owner');
+              setOnboardingMode(explicitModalMode);
+              if (explicitOnboardingProviderRef.current) {
+                setOnboardingProviderHint(explicitOnboardingProviderRef.current);
+              }
               setIsOnboardingOpen(true);
-            } else if (!explicitTabRef.current && !['platform_admin', 'community_owner', 'admin'].includes(resolvedRole)) {
+            } else if (explicitModalMode === 'pick_member') {
               setWorkspaceMode('member');
-              if (routingHint === 'select_community' || routingHint === 'no_community') {
+              setMemberSubTab('communities');
+              setOnboardingInitialPath('member');
+              setOnboardingMode('pick_member');
+              setIsOnboardingOpen(true);
+            } else if (
+              (wantsOwner || (!explicitTabRef.current && d.authUser.platformRole === 'community_owner')) &&
+              firstOwned
+            ) {
+              if (ownedByAuthUser.length > 1 && wantsOwner && !commId) {
+                setWorkspaceMode('owner');
+                setOnboardingInitialPath('owner');
+                setOnboardingMode('pick_owned');
+                setIsOnboardingOpen(true);
+              } else {
+                setCurrentCommunityId(firstOwned.id);
+                setCurrentUserRole('community_owner');
+                setWorkspaceMode('owner');
+                setIsOnboardingOpen(false);
+              }
+            } else if (wantsOwner && ownedByAuthUser.length === 0) {
+              setWorkspaceMode('owner');
+              setOnboardingInitialPath('owner');
+              setOnboardingMode('select_target');
+              setIsOnboardingOpen(true);
+            } else if (
+              explicitWorkspaceIntentRef.current === 'member' ||
+              (!explicitTabRef.current && !['platform_admin', 'community_owner', 'admin'].includes(resolvedRole))
+            ) {
+              setWorkspaceMode('member');
+              if (routingHint === 'select_community') {
+                setCurrentCommunityId('');
+                setMemberSubTab('communities');
+                setOnboardingInitialPath('member');
+                setOnboardingMode('pick_member');
+                setIsOnboardingOpen(true);
+              } else if (routingHint === 'no_community') {
                 setCurrentCommunityId('');
                 setMemberSubTab('communities');
               } else if (!foundComm && (accessibleComms.length === 0 || accessibleComms.length > 1)) {
                 setMemberSubTab('communities');
+                if (accessibleComms.length > 1) {
+                  setOnboardingInitialPath('member');
+                  setOnboardingMode('pick_member');
+                  setIsOnboardingOpen(true);
+                }
               }
             }
           }
@@ -820,6 +954,8 @@ export default function HomePage() {
       explicitTabRef.current = false;
       explicitWorkspaceIntentRef.current = null;
       explicitDiscoveryRef.current = null;
+      explicitOnboardingModeRef.current = null;
+      explicitOnboardingProviderRef.current = undefined;
       setWorkspaceMode('member');
       await fetchData('');
     } catch (err: any) {
@@ -978,32 +1114,60 @@ export default function HomePage() {
         inviteCode={initialInviteCode || undefined}
         externalError={statusBanner?.type === 'error' ? statusBanner.text : null}
         onDismissExternalError={() => setStatusBanner(null)}
-        onAuthenticated={(user, defaultWorkspace, isNewSignup) => {
+        onAuthenticated={(user, defaultWorkspace, isNewSignup, details) => {
           if (safeReturnTo && typeof window !== 'undefined') {
             window.location.assign(safeReturnTo);
             return;
           }
           explicitTabRef.current = true;
           explicitWorkspaceIntentRef.current = defaultWorkspace;
+          explicitOnboardingProviderRef.current = details?.provider;
+          setOnboardingProviderHint(details?.provider);
           hasAppliedInitialRoleRef.current = false;
           setAuthUser(user);
           setWorkspaceMode(defaultWorkspace);
           const ownedByUser = communities.filter((c) => c.ownerId === user.id);
 
-          if (defaultWorkspace === 'owner' && ownedByUser.length > 0) {
+          if (defaultWorkspace === 'owner' && ownedByUser.length === 1) {
+            explicitOnboardingModeRef.current = null;
             setCurrentCommunityId(ownedByUser[0].id);
             setCurrentUserRole('community_owner');
             setOnboardingInitialPath(undefined);
-            setIsOnboardingOpen(Boolean(isNewSignup));
-          } else if (isNewSignup) {
+            setOnboardingMode('auto');
+            setIsOnboardingOpen(false);
+            fetchData(ownedByUser[0].id);
+            return;
+          }
+          if (defaultWorkspace === 'owner') {
+            if (ownedByUser.length > 1) {
+              explicitOnboardingModeRef.current = 'pick_owned';
+              setOnboardingInitialPath('owner');
+              setOnboardingMode('pick_owned');
+              setIsOnboardingOpen(true);
+            } else {
+              // Wait for hydrated fetchData() to check owned communities before forcing target selector
+              explicitOnboardingModeRef.current = null;
+              setOnboardingInitialPath('owner');
+              setOnboardingMode('auto');
+              setIsOnboardingOpen(false);
+            }
+            setCurrentCommunityId('');
+            fetchData('');
+            return;
+          }
+          if (isNewSignup) {
+            explicitOnboardingModeRef.current = 'auto';
             setOnboardingInitialPath(defaultWorkspace);
+            setOnboardingMode('auto');
             setIsOnboardingOpen(true);
           } else {
+            explicitOnboardingModeRef.current = null;
             setOnboardingInitialPath(undefined);
+            setOnboardingMode('auto');
             setIsOnboardingOpen(false);
             setCurrentCommunityId('');
           }
-          fetchData(ownedByUser[0]?.id && defaultWorkspace === 'owner' ? ownedByUser[0].id : '');
+          fetchData('');
         }}
       />
     );
@@ -1057,6 +1221,12 @@ export default function HomePage() {
         dataMode={dataMode}
         onToggleDataMode={handleToggleDataMode}
         onOpenSearch={() => setIsCommandPaletteOpen(true)}
+        onOpenTargetPicker={(targetMode) => {
+          setOnboardingInitialPath(targetMode === 'pick_owned' ? 'owner' : 'member');
+          setOnboardingMode(targetMode);
+          setIsOnboardingOpen(true);
+        }}
+        deviceMode={deviceMode}
       />
 
       {/* Main Content Viewport (Adapts to Desktop / Auto / Mobile Preview) */}
@@ -1067,7 +1237,7 @@ export default function HomePage() {
             ? 'max-w-md mx-auto border-x border-slate-800/80 shadow-2xl pb-24'
             : deviceMode === 'desktop'
             ? 'min-w-[960px] pb-16 lg:pb-8'
-            : 'pb-20 md:pb-8'
+            : 'pb-24 lg:pb-8'
         }`}
       >
         {statusBanner && (
@@ -1105,18 +1275,35 @@ export default function HomePage() {
             {/* WORKSPACE MODE 1: OWNER WORKSPACE */}
             {workspaceMode === 'owner' && !currentCommunity && (
               <div className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
-                <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-8 space-y-4">
-                  <h2 className="text-lg font-bold text-white">No Community Selected Yet</h2>
+                <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-6 sm:p-8 space-y-4">
+                  <h2 className="text-lg font-bold text-white">
+                    {lang === 'ar' ? 'اختر خادماً أو مجموعة لبدء الإدارة' : 'No Community Selected Yet'}
+                  </h2>
                   <p className="text-xs text-slate-400">
-                    Create your first community workspace to connect Discord servers, Telegram groups, and manage deliverables.
+                    {lang === 'ar'
+                      ? 'حدّد مجموعات تيلغرام أو خوادم ديسكورد التي تديرها وقرّر توحيدها أو فصلها، أو أنشئ مساحة عمل جديدة.'
+                      : 'Select the Discord servers and Telegram groups you manage (unified or separate), or create a standalone workspace.'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setIsCreateCommunityOpen(true)}
-                    className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
-                  >
-                    + Create Your Community
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOnboardingInitialPath('owner');
+                        setOnboardingMode('select_target');
+                        setIsOnboardingOpen(true);
+                      }}
+                      className="min-h-[42px] rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                    >
+                      {lang === 'ar' ? 'اختيار مجموعات تيلغرام / خوادم ديسكورد' : 'Select Discord Servers / Telegram Groups'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCreateCommunityOpen(true)}
+                      className="min-h-[42px] rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                    >
+                      {lang === 'ar' ? '+ إنشاء مجتمع يدوياً' : '+ Create Community Manually'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1216,6 +1403,11 @@ export default function HomePage() {
                 discoveryData={discoveryData}
                 discoveryNotice={discoveryNotice}
                 onDismissDiscoveryNotice={() => setDiscoveryNotice(null)}
+                onOpenMemberTargetPicker={() => {
+                  setOnboardingInitialPath('member');
+                  setOnboardingMode('pick_member');
+                  setIsOnboardingOpen(true);
+                }}
                 entryTicket={pendingEntryTicket || undefined}
                 onSelectTab={(tab) => {
                   setWorkspaceMode('modules');
@@ -1263,36 +1455,13 @@ export default function HomePage() {
                             ? 'Organized Feature Directory — Collaboration, Trust & Ops'
                             : 'Member Modules — Collaboration, Outcomes & Passport'}
                       </span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {isActiveOwnerOrAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOwnerSection('operations');
-                              setWorkspaceMode('owner');
-                            }}
-                            className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 transition-colors"
-                          >
-                            {lang === 'ar' ? 'لوحة المالك' : 'Owner Ops'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setWorkspaceMode('member')}
-                          className="rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
-                        >
-                          {lang === 'ar' ? 'مساحة العضو' : 'Member Space'}
-                        </button>
-                        {canViewBilling && (
-                          <button
-                            type="button"
-                            onClick={() => setWorkspaceMode('billing')}
-                            className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-amber-500/40 transition-colors"
-                          >
-                            {lang === 'ar' ? 'الخطط والدفع' : 'Plans & Billing'}
-                          </button>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setWorkspaceMode(isActiveOwnerOrAdmin ? 'owner' : 'member')}
+                        className="rounded-md border border-indigo-500/35 bg-indigo-500/10 px-3 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+                      >
+                        {lang === 'ar' ? 'العودة لمساحة العمل' : 'Back to Workspace'}
+                      </button>
                     </div>
                     <div className={`grid grid-cols-1 ${isActiveOwnerOrAdmin ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-2.5`}>
                       {[
@@ -1824,14 +1993,41 @@ export default function HomePage() {
         />
       )}
 
-      {/* Post-Registration & Onboarding Role Path Selection */}
+      {/* Post-Registration & Direct Server/Group Onboarding Selector */}
       <OnboardingChoiceModal
         isOpen={isOnboardingOpen}
         user={authUser}
         lang={lang}
         initialPath={onboardingInitialPath}
+        mode={onboardingMode}
+        providerHint={onboardingProviderHint}
         onSelectRole={handleOnboardingSelect}
+        onTargetEntered={async (enteredComm, scopeKey) => {
+          explicitOnboardingModeRef.current = null;
+          handleCommunityCreated(enteredComm);
+          if (scopeKey) {
+            setActiveScopeKey(scopeKey);
+          }
+          setStatusBanner({
+            type: 'success',
+            text:
+              lang === 'ar'
+                ? `تم الدخول إلى "${enteredComm.name}" مباشرة.`
+                : `Entered "${enteredComm.name}" workspace.`
+          });
+          await fetchData(enteredComm.id, false, scopeKey || '');
+        }}
+        onMemberCommunitySelected={async (chosenCommunityId) => {
+          explicitOnboardingModeRef.current = null;
+          explicitDiscoveryRef.current = null;
+          handleSelectCommunity(chosenCommunityId, '');
+          setWorkspaceMode('member');
+          setMemberSubTab('feed');
+          setIsOnboardingOpen(false);
+          await fetchData(chosenCommunityId, false, '');
+        }}
         onClose={() => {
+          explicitOnboardingModeRef.current = null;
           setIsOnboardingOpen(false);
           if (workspaceMode === 'owner') {
             const hasGovernance =

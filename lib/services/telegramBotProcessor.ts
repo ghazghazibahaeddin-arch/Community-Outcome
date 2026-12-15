@@ -7,18 +7,29 @@ import { dbOperations, ensureDatabaseHydrated, getCommunityHubSlug, getDatabase,
 import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
 import {
   claimBotTask,
+  confirmBotTrustAttestation,
+  createBotEvent,
+  createBotPortfolioItem,
+  createBotTrustAttestation,
   decideBotOffer,
+  fileBotDispute,
   findCommunityForExternalChat,
   getUserCommunitiesForBot,
   isBotServiceEnabled,
+  listBotPortfolioItems,
+  moderateBotMember,
+  publishBotKnowledgeArticle,
+  resolveBotDispute,
   resolveCommunityAccessForBot,
   resolveLinkedBotUser,
   reviewBotContribution,
+  searchBotKnowledge,
   sendTelegramDirectMessage,
   submitBotContribution,
   submitBotHelpRequest,
   submitBotOfferForRequest,
   toggleBotEventRsvp,
+  toggleBotPortfolioVisibility,
   volunteerBotTask
 } from '@/lib/services/botDomainService';
 import { Community, NeedSignalRequest, User } from '@/lib/types';
@@ -34,6 +45,9 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'start', description: 'Open Community OS hub menu' },
   { command: 'help', description: 'View available commands & usage' },
   { command: 'hub', description: 'Open linked community action hub' },
+  { command: 'miniapp', description: 'Launch interactive group Mini App agent' },
+  { command: 'agent', description: 'Open Mini App bot agent for this group' },
+  { command: 'switch', description: 'Switch active server or Telegram group' },
   { command: 'requests', description: 'Browse & offer help on requests' },
   { command: 'help_request', description: 'Create a help request wizard' },
   { command: 'offers', description: 'Review & respond to assistance offers' },
@@ -42,10 +56,16 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'mycontributions', description: 'Private view of your contributions' },
   { command: 'commitments', description: 'View & confirm your PromiseGraph commitments' },
   { command: 'passport', description: 'Private view of your Member Passport' },
+  { command: 'portfolio', description: 'View & manage Outcome Portfolio' },
   { command: 'contribution', description: 'Submit deliverable evidence wizard' },
+  { command: 'trust', description: 'Mutual attestations & TrustGraph' },
+  { command: 'disputes', description: 'File, review & resolve disputes' },
+  { command: 'shield', description: 'Community Shield moderation controls' },
+  { command: 'knowledge', description: 'Search or publish knowledge guides' },
   { command: 'polls', description: 'Vote & inspect community polls' },
   { command: 'poll', description: 'Launch a community decision poll' },
   { command: 'events', description: 'View upcoming events & toggle RSVP' },
+  { command: 'event_create', description: 'Schedule a new community event' },
   { command: 'notifications', description: 'Private view of unread notifications' },
   { command: 'info', description: 'Community rules, stats & overview' },
   { command: 'connect', description: 'Link account (/connect OS-XXXX) or group' },
@@ -265,12 +285,34 @@ async function answerCallback(
   }
 }
 
+export function encodeMiniAppStartParam(communityId: string, groupChatId?: string | number): string {
+  const safeCid = String(communityId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  if (groupChatId !== undefined && String(groupChatId).trim()) {
+    const safeChat = String(groupChatId).trim().replace(/^-/, 'n').replace(/[^A-Za-z0-9_]/g, '');
+    if (safeChat && safeCid) {
+      return `tg_${safeChat}__${safeCid}`.slice(0, 200);
+    }
+    if (safeChat) return `g_${safeChat}`.slice(0, 200);
+  }
+  return safeCid ? `comm_${safeCid}` : 'hub';
+}
+
+export function buildMiniAppDirectUrl(
+  botUsername: string | undefined,
+  communityId: string,
+  groupChatId?: string | number
+): string {
+  const cleanBot = String(botUsername || 'CommunityOutcomeBot').replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '');
+  const startApp = encodeMiniAppStartParam(communityId, groupChatId);
+  return `https://t.me/${cleanBot || 'CommunityOutcomeBot'}?startapp=${encodeURIComponent(startApp)}`;
+}
+
 export function buildMainMenuKeyboard(
   community: Community,
   hubLink: string,
   isAr = false,
   multiCommCount = 0,
-  options?: { allowWebApp?: boolean }
+  options?: { allowWebApp?: boolean; botUsername?: string; groupChatId?: string | number }
 ) {
   const allowHubUrl = hubLink.startsWith('https://') || hubLink.includes('/api/auth/telegram/entry?ticket=');
   const cid = community.id;
@@ -282,12 +324,18 @@ export function buildMainMenuKeyboard(
     webAppOrigin = '';
   }
   const allowWebAppButton = Boolean(options?.allowWebApp && webAppOrigin);
+  const groupMiniAppDirectUrl =
+    !allowWebAppButton && (options?.botUsername || options?.groupChatId)
+      ? buildMiniAppDirectUrl(options?.botUsername, cid, options?.groupChatId)
+      : '';
 
   return {
     inline_keyboard: [
       ...(allowWebAppButton
         ? [[{ text: isAr ? '📱 فتح التطبيق المصغر (Mini App)' : '📱 Open Mini App', web_app: { url: `${webAppOrigin}/miniapp?comm=${encodeURIComponent(cid)}` } }]]
-        : []),
+        : groupMiniAppDirectUrl
+          ? [[{ text: isAr ? '📱 فتح وكيل التطبيق المصغر للمجموعة' : '📱 Open Group Mini App Agent', url: groupMiniAppDirectUrl }]]
+          : []),
       ...(allowHubUrl
         ? [[{ text: isAr ? `🚀 فتح مركز ${shortLabel(community.name, 18)}` : `🚀 Open ${shortLabel(community.name, 20)} Hub`, url: hubLink }]]
         : []),
@@ -313,6 +361,14 @@ export function buildMainMenuKeyboard(
       ],
       [
         { text: isAr ? '🎖️ جوازي (خاص)' : '🎖️ My Passport', callback_data: 'menu_passport' },
+        { text: isAr ? '📁 سجل المخرجات' : '📁 Portfolio', callback_data: 'menu_portfolio' }
+      ],
+      [
+        { text: isAr ? '🛡️ الثقة والحماية' : '🛡️ Trust & Shield', callback_data: safeCallbackData(`menu_trust:${cid}`) },
+        { text: isAr ? '⚖️ النزاعات' : '⚖️ Disputes', callback_data: safeCallbackData(`menu_disputes:${cid}`) }
+      ],
+      [
+        { text: isAr ? '📚 المعرفة' : '📚 Knowledge', callback_data: safeCallbackData(`menu_knowledge:${cid}`) },
         { text: isAr ? 'ℹ️ معلومات المجتمع' : 'ℹ️ Community Info', callback_data: safeCallbackData(`menu_info:${cid}`) }
       ],
       [
@@ -409,7 +465,8 @@ function renderHubView(
   isAr: boolean,
   editMessageId?: number,
   isGroupChat = false,
-  telegramUserId?: string
+  telegramUserId?: string,
+  botUsername?: string
 ): TelegramReplyPayload {
   const db = getDatabase();
   let hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
@@ -458,7 +515,11 @@ function renderHubView(
         (entryTicketGenerated ? `• <b>Verified Entry Ticket</b>: Single-use 10m link bound to your Telegram group membership.\n\n` : '\n') +
         `Use the interactive controls below:`,
     parse_mode: 'HTML',
-    reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount, { allowWebApp: !isGroupChat })
+    reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount, {
+      allowWebApp: !isGroupChat,
+      botUsername: botUsername || 'CommunityOutcomeBot',
+      groupChatId: isGroupChat ? String(chatId) : undefined
+    })
   };
 }
 
@@ -999,6 +1060,249 @@ function renderPrivateCommitmentsText(user: User, community: Community, isAr = f
   };
 }
 
+function renderPortfolioView(
+  community: Community,
+  actor: User,
+  appUrl: string,
+  chatId: number | string,
+  isAr = false,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const { items } = listBotPortfolioItems(community, actor);
+  const topItems = items.slice(0, 5);
+  const lines = topItems.map(
+    (p, i) =>
+      `${i + 1}. <b>${escapeHtml(p.title)}</b>\n   ${escapeHtml(p.roleDescription)} • ${p.isPublic ? (isAr ? '🌐 عام' : '🌐 Public') : isAr ? '🔒 خاص' : '🔒 Private'}${p.featured ? ' · ⭐' : ''}`
+  );
+  const actionRows: any[][] = topItems.slice(0, 3).map((p) => [
+    {
+      text: p.isPublic ? `🔒 ${shortLabel(p.title, 18)}` : `🌐 ${shortLabel(p.title, 18)}`,
+      callback_data: safeCallbackData(`port_tog_pub:${p.id}`)
+    },
+    {
+      text: p.featured ? '⭐ Unfeature' : '☆ Feature',
+      callback_data: safeCallbackData(`port_tog_feat:${p.id}`)
+    }
+  ]);
+  actionRows.push([{ text: isAr ? '➕ إضافة مخرج للملف' : '➕ Add Portfolio Outcome', callback_data: 'port_add' }]);
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      topItems.length > 0
+        ? isAr
+          ? `📁 <b>سجل المخرجات (Portfolio) — ${escapeHtml(actor.name)}</b>\n\n${lines.join('\n\n')}`
+          : `📁 <b>Outcome Portfolio — ${escapeHtml(actor.name)}</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `📁 <b>سجل المخرجات — ${escapeHtml(community.name)}</b>\n\nلا توجد مخرجات منشورة في ملفك بعد. اضغط <b>➕ إضافة مخرج</b> أو أرسل <code>/portfolio العنوان | النتيجة</code>.`
+        : `📁 <b>Outcome Portfolio — ${escapeHtml(community.name)}</b>\n\nNo published portfolio outcomes yet. Tap <b>➕ Add Portfolio Outcome</b> or run <code>/portfolio Title | Result</code>.`,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_portfolio`, isAr)] }
+  };
+}
+
+function renderTrustView(
+  community: Community,
+  actor: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr = false,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const atts = (db.attestations || []).filter((a) => a.communityId === community.id).slice(0, 5);
+  const lines = atts.map((a, i) => {
+    const p1 = db.users.find((u) => u.id === a.partyOneId)?.name || a.partyOneId;
+    const p2 = db.users.find((u) => u.id === a.partyTwoId)?.name || a.partyTwoId;
+    return `${i + 1}. <b>${escapeHtml(a.relatedObjective)}</b> [<code>${escapeHtml(a.status)}</code>]\n   ${escapeHtml(p1)} ↔ ${escapeHtml(p2)}`;
+  });
+
+  const actionRows: any[][] = [];
+  if (actor) {
+    atts
+      .filter((a) => a.status === 'pending' && (a.partyTwoId === actor.id || actor.id === community.ownerId))
+      .slice(0, 3)
+      .forEach((a) => {
+        actionRows.push([
+          { text: `✅ ${isAr ? 'توقيع وتأكيد' : 'Co-Sign'}: ${shortLabel(a.relatedObjective, 16)}`, callback_data: safeCallbackData(`att_sign:${a.id}`) },
+          { text: isAr ? '⚠️ اعتراض' : '⚠️ Dispute', callback_data: safeCallbackData(`att_disp:${a.id}`) }
+        ]);
+      });
+    actionRows.push([
+      { text: isAr ? '➕ طلب شهادة ثقة متبادلة' : '➕ New Mutual Attestation', callback_data: 'trust_new' },
+      { text: isAr ? '🛡️ درع الحماية (Shield)' : '🛡️ Shield Queue', callback_data: safeCallbackData(`menu_shield:${community.id}`) }
+    ]);
+  }
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      atts.length > 0
+        ? isAr
+          ? `🛡️ <b>سجل الثقة المتبادل (TrustGraph) — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+          : `🛡️ <b>TrustGraph Mutual Attestations — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `🛡️ <b>TrustGraph — ${escapeHtml(community.name)}</b>\n\nلا توجد شهادات ثقة متبادلة مسجلة بعد.`
+        : `🛡️ <b>TrustGraph — ${escapeHtml(community.name)}</b>\n\nNo mutual attestations logged yet.`,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_trust:${community.id}`, isAr)] }
+  };
+}
+
+function renderDisputesView(
+  community: Community,
+  actor: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr = false,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const disputes = (db.disputes || []).filter((d) => d.communityId === community.id).slice(0, 5);
+  const access = actor ? resolveCommunityAccessForBot(db, actor, community) : null;
+  const isStaff = Boolean(access?.ok && (access.isReviewer || access.isStaff));
+
+  const lines = disputes.map((d, i) => {
+    const filer = db.users.find((u) => u.id === d.filedById)?.name || d.filedById;
+    return `${i + 1}. [<code>${escapeHtml(d.status)}</code>] <b>${escapeHtml(shortLabel(d.reason, 70))}</b>\n   ${isAr ? 'مقدم من' : 'Filed by'}: ${escapeHtml(filer)}`;
+  });
+
+  const actionRows: any[][] = [];
+  if (actor) {
+    disputes
+      .filter((d) => d.status === 'open' || d.status === 'investigating' || d.status === 'appealed')
+      .slice(0, 3)
+      .forEach((d) => {
+        const row: any[] = [];
+        if (isStaff) {
+          row.push({ text: `✅ ${isAr ? 'حل النزاع' : 'Resolve'}`, callback_data: safeCallbackData(`disp_res:${d.id}`) });
+        }
+        if (d.status !== 'appealed' && (d.filedById === actor.id || isStaff)) {
+          row.push({ text: `📣 ${isAr ? 'استئناف' : 'Appeal'}`, callback_data: safeCallbackData(`disp_app:${d.id}`) });
+        }
+        if (row.length > 0) actionRows.push(row);
+      });
+    actionRows.push([
+      { text: isAr ? '⚖️ فتح نزاع جديد' : '⚖️ File Dispute', callback_data: 'disp_new' },
+      { text: isAr ? '🛡️ درع الحماية' : '🛡️ Shield', callback_data: safeCallbackData(`menu_shield:${community.id}`) }
+    ]);
+  }
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      disputes.length > 0
+        ? isAr
+          ? `⚖️ <b>النزاعات والحوكمة — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+          : `⚖️ <b>Community Disputes — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `⚖️ <b>النزاعات — ${escapeHtml(community.name)}</b>\n\nلا توجد نزاعات مفتوحة أو مسجلة حالياً.`
+        : `⚖️ <b>Community Disputes — ${escapeHtml(community.name)}</b>\n\nNo disputes filed in this community.`,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_disputes:${community.id}`, isAr)] }
+  };
+}
+
+function renderShieldView(
+  community: Community,
+  actor: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr = false,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const logs = (db.moderationActions || []).filter((m) => m.communityId === community.id).slice(0, 6);
+  const access = actor ? resolveCommunityAccessForBot(db, actor, community) : null;
+  const isMod = Boolean(access?.ok && ['platform_admin', 'community_owner', 'admin', 'moderator'].includes(access.role));
+
+  const lines = logs.map((m, i) => {
+    const target = db.users.find((u) => u.id === m.targetUserId)?.name || m.targetUserId;
+    return `${i + 1}. [<code>${escapeHtml(m.action.toUpperCase())}</code>] <b>${escapeHtml(target)}</b>\n   ${escapeHtml(shortLabel(m.reason, 80))}`;
+  });
+
+  const actionRows: any[][] = [];
+  if (isMod) {
+    actionRows.push([
+      { text: isAr ? '⚠️ تحذير عضو' : '⚠️ Warn Member', callback_data: 'shield_mod:warn' },
+      { text: isAr ? '🚫 تعليق عضو' : '🚫 Suspend', callback_data: 'shield_mod:suspend' },
+      { text: isAr ? '✅ إعادة تفعيل' : '✅ Reinstate', callback_data: 'shield_mod:reinstate' }
+    ]);
+  }
+  actionRows.push([{ text: isAr ? '⚖️ عرض النزاعات' : '⚖️ View Disputes', callback_data: safeCallbackData(`menu_disputes:${community.id}`) }]);
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      logs.length > 0
+        ? isAr
+          ? `🛡️ <b>درع الحماية (Shield) — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+          : `🛡️ <b>Community Shield Moderation — ${escapeHtml(community.name)}</b>\n\n${lines.join('\n\n')}`
+        : isAr
+        ? `🛡️ <b>درع الحماية — ${escapeHtml(community.name)}</b>\n\nسجل الحماية نظيف ولا توجد إجراءات رقابية مسجلة.`
+        : `🛡️ <b>Community Shield — ${escapeHtml(community.name)}</b>\n\nClean safety ledger with no moderation actions yet.`,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_shield:${community.id}`, isAr)] }
+  };
+}
+
+function renderKnowledgeView(
+  community: Community,
+  actor: User | null,
+  appUrl: string,
+  chatId: number | string,
+  isAr = false,
+  query?: string,
+  editMessageId?: number
+): TelegramReplyPayload {
+  const db = getDatabase();
+  const hubLink = `${appUrl}/l/${getCommunityHubSlug(community, db.links)}`;
+  const { articles, sourceCards } = searchBotKnowledge(community, query);
+  const topArticles = articles.slice(0, 4);
+  const topSources = sourceCards.slice(0, 3);
+
+  const artLines = topArticles.map(
+    (a, i) => `${i + 1}. <b>${escapeHtml(isAr && a.titleAr ? a.titleAr : a.title)}</b> [<code>${escapeHtml(a.category)}</code>]\n   ${escapeHtml(shortLabel(a.content, 90))}`
+  );
+  const srcLines = topSources.map((s) => `• 🔗 <b>${escapeHtml(shortLabel(s.factualClaim, 55))}</b>\n  ${escapeHtml(s.primarySource)}`);
+
+  const actionRows: any[][] = [];
+  if (actor) {
+    actionRows.push([{ text: isAr ? '📝 نشر مقال معرفي جديد' : '📝 Publish Knowledge Article', callback_data: 'knw_new' }]);
+  }
+
+  return {
+    method: editMessageId ? 'editMessageText' : 'sendMessage',
+    chat_id: chatId,
+    message_id: editMessageId,
+    text:
+      topArticles.length > 0 || topSources.length > 0
+        ? (isAr
+            ? `📚 <b>قاعدة المعرفة ومصادر الثقة — ${escapeHtml(community.name)}</b>${query ? ` (بحث: ${escapeHtml(query)})` : ''}\n\n`
+            : `📚 <b>Knowledge & Source Cards — ${escapeHtml(community.name)}</b>${query ? ` (Query: ${escapeHtml(query)})` : ''}\n\n`) +
+          (artLines.length > 0 ? `${artLines.join('\n\n')}\n\n` : '') +
+          (srcLines.length > 0 ? `<b>${isAr ? 'المصادر الموثوقة:' : 'Trusted Sources:'}</b>\n${srcLines.join('\n')}` : '')
+        : isAr
+        ? `📚 <b>قاعدة المعرفة — ${escapeHtml(community.name)}</b>\n\nلا توجد مقالات مطابقة. أرسل <code>/knowledge العنوان | المحتوى</code> لنشر دليل جديد.`
+        : `📚 <b>Knowledge Base — ${escapeHtml(community.name)}</b>\n\nNo matching guides yet. Run <code>/knowledge Title | Content</code> or tap below to publish.`,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [...actionRows, ...buildNavFooter(hubLink, `menu_knowledge:${community.id}`, isAr)] }
+  };
+}
+
 export function resolveMiniAppAgentInput(params: {
   rawText: string;
   actorKey: string;
@@ -1045,6 +1349,10 @@ export function resolveMiniAppAgentInput(params: {
 
   if (/^(hub|home|main|main menu|overview|المركز|الرئيسية|المركز الرئيسي|الرئيسيه)$/i.test(normalized)) {
     return { effectiveText: '/hub', matchedIntent: 'hub' };
+  }
+
+  if (/^(switch|switch community|switch group|switch server|تبديل|تبديل المجموعة|تبديل المجتمع|تغيير المجموعة|غير الخادم)$/i.test(normalized)) {
+    return { effectiveText: '/switch', matchedIntent: 'switch' };
   }
 
   // Inline create help request with title (e.g. "new request Fix login bug" or "طلب مساعدة مراجعة العقد")
@@ -1121,6 +1429,35 @@ export function resolveMiniAppAgentInput(params: {
     return { effectiveText: '/passport', matchedIntent: 'passport' };
   }
 
+  if (/^(portfolio|outcomes|my\s+portfolio|سجل\s+المخرجات|المخرجات|اعمالي|أعمالي|ملفي)$/i.test(normalized)) {
+    return { effectiveText: '/portfolio', matchedIntent: 'portfolio' };
+  }
+
+  if (/^(trust|trustgraph|attestations|الشهادات|الثقة|شهادات\s+الثقة)$/i.test(normalized)) {
+    return { effectiveText: '/trust', matchedIntent: 'trust' };
+  }
+
+  if (/^(disputes|open\s+dispute|file\s+dispute|النزاعات|نزاع|الشكاوى|رفع\s+نزاع)$/i.test(normalized)) {
+    return { effectiveText: '/disputes', matchedIntent: 'disputes' };
+  }
+
+  if (/^(shield|moderation|safety|الحماية|درع\s+الحماية|الرقابة)$/i.test(normalized)) {
+    return { effectiveText: '/shield', matchedIntent: 'shield' };
+  }
+
+  const inlineKnwMatch = trimmed.match(/^(?:knowledge|search\s+knowledge|kb|المعرفة|ابحث\s+في\s+المعرفة)\s+(.+)$/i);
+  if (inlineKnwMatch && inlineKnwMatch[1]) {
+    return { effectiveText: `/knowledge ${inlineKnwMatch[1].trim()}`, matchedIntent: 'knowledge' };
+  }
+
+  if (/^(knowledge|kb|docs|guides|source\s+cards|المعرفة|قاعدة\s+المعرفة|المصادر|الادلة|الأدلة)$/i.test(normalized)) {
+    return { effectiveText: '/knowledge', matchedIntent: 'knowledge' };
+  }
+
+  if (/^(new\s+event|create\s+event|schedule\s+event|فعالية\s+جديدة|انشاء\s+فعالية|إنشاء\s+فعالية|حدث\s+جديد)$/i.test(normalized)) {
+    return { effectiveText: '/event_create', matchedIntent: 'wizard_event_create' };
+  }
+
   if (/^(info|community\s+info|about|rules|معلومات|معلومات\s+المجتمع|عن\s+المجتمع|القوانين)$/i.test(normalized)) {
     return { effectiveText: '/info', matchedIntent: 'info' };
   }
@@ -1190,7 +1527,8 @@ async function processTelegramUpdateCore(
       inGroup,
       isAdmin,
       permissions: perms,
-      missingPermissions: inGroup && !isAdmin ? ['administrator_status'] : []
+      missingPermissions: inGroup && !isAdmin ? ['administrator_status'] : [],
+      actorExternalUserId: memberEvt.from?.id ? String(memberEvt.from.id) : undefined
     });
 
     dbOperations.addBotInteractionLog({
@@ -1386,6 +1724,7 @@ async function processTelegramUpdateCore(
       !cbData.startsWith('menu_tasks') &&
       !cbData.startsWith('menu_events') &&
       !cbData.startsWith('menu_polls') &&
+      !cbData.startsWith('menu_knowledge') &&
       !cbData.startsWith('menu_info') &&
       !cbData.startsWith('req_view:') &&
       !cbData.startsWith('tsk_view:') &&
@@ -1504,7 +1843,14 @@ async function processTelegramUpdateCore(
       cbData.startsWith('claim_task:') ||
       cbData.startsWith('offer_req:') ||
       cbData.startsWith('offer_quick:') ||
-      cbData.startsWith('rsvp_evt:');
+      cbData.startsWith('rsvp_evt:') ||
+      cbData === 'port_add' ||
+      cbData === 'trust_new' ||
+      cbData.startsWith('att_sign:') ||
+      cbData.startsWith('att_disp:') ||
+      cbData === 'disp_new' ||
+      cbData === 'knw_new' ||
+      cbData === 'evt_new';
 
     if (isParticipationCallback && (linkedUser || telegramUserId)) {
       const mamCbCheck = await trackMonthlyActiveMemberForCommunity({
@@ -1531,7 +1877,7 @@ async function processTelegramUpdateCore(
     if (cbData === 'menu_home') {
       await answerCallback(token, cb.id, isAr ? 'تم تحديث المركز' : 'Hub updated', false, env);
       logCallback('ok');
-      return renderHubView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId, isGroupChat, telegramUserId);
+      return renderHubView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId, isGroupChat, telegramUserId, botUsername);
     }
 
     if (cbData === 'menu_switch_comm' && linkedUser) {
@@ -1543,17 +1889,24 @@ async function processTelegramUpdateCore(
         chat_id: cbChatId,
         message_id: cbMsgId,
         text: isAr
-          ? `🔄 <b>اختر المجتمع النشط</b>\nالحالي: <b>${escapeHtml(community.name)}</b>`
-          : `🔄 <b>Select Active Community</b>\nCurrent: <b>${escapeHtml(community.name)}</b>`,
+          ? `🔄 <b>اختر المجتمع أو المجموعة النشطة (${userComms.length})</b>\nالحالي: <b>${escapeHtml(community.name)}</b>`
+          : `🔄 <b>Select Active Community / Group (${userComms.length})</b>\nCurrent: <b>${escapeHtml(community.name)}</b>`,
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
-            ...userComms.slice(0, 6).map((c) => [
-              {
-                text: `${c.id === community.id ? '✅ ' : ''}${shortLabel(c.name, 26)}`,
-                callback_data: safeCallbackData(`switch_comm:${c.id}`)
-              }
-            ]),
+            ...userComms.slice(0, 8).map((c) => {
+              const tag = c.telegramConfig?.groupTitle
+                ? `TG: ${c.telegramConfig.groupTitle}`
+                : c.discordConfig?.serverName
+                  ? `DC: ${c.discordConfig.serverName}`
+                  : '';
+              return [
+                {
+                  text: `${c.id === community.id ? '✅ ' : ''}${shortLabel(tag ? `${c.name} (${tag})` : c.name, 34)}`,
+                  callback_data: safeCallbackData(`switch_comm:${c.id}`)
+                }
+              ];
+            }),
             ...buildNavFooter(hubLink, undefined, isAr)
           ]
         }
@@ -1581,7 +1934,7 @@ async function processTelegramUpdateCore(
       });
       await answerCallback(token, cb.id, `Switched to ${nextComm.name}`, false, env);
       logCallback('ok');
-      return renderHubView(nextComm, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+      return renderHubView(nextComm, linkedUser, appUrl, cbChatId, isAr, cbMsgId, isGroupChat, telegramUserId, botUsername);
     }
 
     if (
@@ -1846,6 +2199,242 @@ async function processTelegramUpdateCore(
         text: view.text,
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [...view.buttons, ...buildNavFooter(hubLink, undefined, isAr)] }
+      };
+    }
+
+    // Portfolio, TrustGraph, Disputes, Shield, Knowledge & Event Creation Callbacks
+    if (cbData === 'menu_portfolio' && linkedUser) {
+      await answerCallback(token, cb.id, isAr ? 'سجل المخرجات' : 'Portfolio loaded', false, env);
+      logCallback('ok');
+      return renderPortfolioView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'port_add' && linkedUser) {
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'portfolio_add',
+        step: 'input',
+        payload: { communityId: community.id },
+        ttlMinutes: 25
+      });
+      await answerCallback(token, cb.id, isAr ? 'أدخل عنوان المخرج' : 'Enter outcome details', false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `📁 <b>إضافة مخرج إلى Portfolio</b>\nأرسل: <code>العنوان | ملخص النتيجة | https://رابط-الإثبات</code>`
+          : `📁 <b>Add Portfolio Outcome</b>\nReply with: <code>Title | Delivered Result | https://evidence-url</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if ((cbData.startsWith('port_tog_pub:') || cbData.startsWith('port_tog_feat:')) && linkedUser) {
+      const isPub = cbData.startsWith('port_tog_pub:');
+      const portfolioId = cbData.slice(isPub ? 'port_tog_pub:'.length : 'port_tog_feat:'.length);
+      const res = toggleBotPortfolioVisibility({ actor: linkedUser, portfolioId, field: isPub ? 'isPublic' : 'featured' });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true, env);
+        return { ok: true };
+      }
+      await answerCallback(token, cb.id, isAr ? 'تم التحديث!' : 'Updated!', false, env);
+      logCallback('ok');
+      return renderPortfolioView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_trust' || cbData.startsWith('menu_trust:')) {
+      await answerCallback(token, cb.id, isAr ? 'تم تحميل TrustGraph' : 'TrustGraph loaded', false, env);
+      logCallback('ok');
+      return renderTrustView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'trust_new' && linkedUser) {
+      const proCheck = verifyCommunityEntitlement(community.id, 'advanced_trustgraph', undefined, { userId: linkedUser.id, platform: 'telegram', externalUserId: telegramUserId });
+      if (!proCheck.allowed) {
+        await answerCallback(token, cb.id, proCheck.reason || 'Requires Community Pro', true, env);
+        logCallback('rejected', 'TrustGraph requires Pro');
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⚠️ ${escapeHtml(proCheck.reason || 'Advanced TrustGraph requires Community Pro.')}`, parse_mode: 'HTML' };
+      }
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'trust_attest',
+        step: 'input',
+        payload: { communityId: community.id },
+        ttlMinutes: 25
+      });
+      await answerCallback(token, cb.id, isAr ? 'أدخل بيانات شهادة الثقة' : 'Enter attestation details', false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `🛡️ <b>إنشاء شهادة ثقة متبادلة</b>\nأرسل بالصيغة: <code>@المستخدم | الهدف | نص الشهادة</code>`
+          : `🛡️ <b>Create Mutual Attestation</b>\nReply with: <code>@member | Objective | Attestation Statement</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if ((cbData.startsWith('att_sign:') || cbData.startsWith('att_disp:')) && linkedUser) {
+      const action = cbData.startsWith('att_sign:') ? 'agree' : 'dispute';
+      const attestationId = cbData.split(':')[1];
+      const res = await confirmBotTrustAttestation({
+        community,
+        actor: linkedUser,
+        attestationId,
+        action,
+        platform: 'telegram',
+        externalUserId: telegramUserId
+      });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true, env);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, action === 'agree' ? 'Co-signed!' : 'Disputed', false, env);
+      logCallback('ok');
+      return renderTrustView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_disputes' || cbData.startsWith('menu_disputes:')) {
+      await answerCallback(token, cb.id, isAr ? 'النزاعات' : 'Disputes loaded', false, env);
+      logCallback('ok');
+      return renderDisputesView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'disp_new' && linkedUser) {
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'dispute_file',
+        step: 'input',
+        payload: { communityId: community.id },
+        ttlMinutes: 25
+      });
+      await answerCallback(token, cb.id, isAr ? 'أدخل سبب النزاع' : 'Enter dispute details', false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `⚖️ <b>تقديم نزاع جديد</b>\nأرسل وصف النزاع (اختياري مع معرف المساهمة): <code>السبب | معرف_المساهمة</code>`
+          : `⚖️ <b>File New Dispute</b>\nReply with the dispute reason (optionally add contribution ID): <code>Reason | cnt_id</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if ((cbData.startsWith('disp_res:') || cbData.startsWith('disp_app:')) && linkedUser) {
+      const decision = cbData.startsWith('disp_res:') ? 'resolved' : 'appealed';
+      const disputeId = cbData.split(':')[1];
+      const res = await resolveBotDispute({
+        community,
+        actor: linkedUser,
+        disputeId,
+        decision,
+        resolution: decision === 'resolved' ? `Resolved by ${linkedUser.name} via Telegram` : `Appealed by ${linkedUser.name} via Telegram`,
+        platform: 'telegram',
+        externalUserId: telegramUserId
+      });
+      if (!res.ok) {
+        await answerCallback(token, cb.id, res.error, true, env);
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      await answerCallback(token, cb.id, decision === 'resolved' ? 'Dispute resolved!' : 'Appeal logged!', false, env);
+      logCallback('ok');
+      return renderDisputesView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData === 'menu_shield' || cbData.startsWith('menu_shield:')) {
+      await answerCallback(token, cb.id, isAr ? 'درع الحماية' : 'Community Shield loaded', false, env);
+      logCallback('ok');
+      return renderShieldView(community, linkedUser, appUrl, cbChatId, isAr, cbMsgId);
+    }
+
+    if (cbData.startsWith('shield_mod:') && linkedUser) {
+      const action = cbData.split(':')[1] as 'warn' | 'suspend' | 'reinstate';
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'shield_moderate',
+        step: 'input',
+        payload: { communityId: community.id, action },
+        ttlMinutes: 20
+      });
+      await answerCallback(token, cb.id, `Moderation: ${action}`, false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `🛡️ <b>إجراء حماية (${escapeHtml(action)})</b>\nأرسل: <code>@العضو | سبب الإجراء</code>`
+          : `🛡️ <b>Shield Action (${escapeHtml(action.toUpperCase())})</b>\nReply with: <code>@member | Reason</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if (cbData === 'menu_knowledge' || cbData.startsWith('menu_knowledge:')) {
+      await answerCallback(token, cb.id, isAr ? 'قاعدة المعرفة' : 'Knowledge base loaded', false, env);
+      logCallback('ok');
+      return renderKnowledgeView(community, linkedUser, appUrl, cbChatId, isAr, undefined, cbMsgId);
+    }
+
+    if (cbData === 'knw_new' && linkedUser) {
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'knowledge_publish',
+        step: 'input',
+        payload: { communityId: community.id },
+        ttlMinutes: 25
+      });
+      await answerCallback(token, cb.id, isAr ? 'أدخل المقال المعرفي' : 'Enter article details', false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `📚 <b>نشر مقال في قاعدة المعرفة</b>\nأرسل: <code>العنوان | المحتوى | https://رابط-المصدر(اختياري)</code>`
+          : `📚 <b>Publish Knowledge Guide</b>\nReply with: <code>Title | Content | https://source-url(optional)</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
+      };
+    }
+
+    if (cbData === 'evt_new' && linkedUser) {
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        chatId: String(cbChatId),
+        communityId: community.id,
+        flow: 'event_create',
+        step: 'input',
+        payload: { communityId: community.id },
+        ttlMinutes: 25
+      });
+      await answerCallback(token, cb.id, isAr ? 'إنشاء فعالية' : 'Enter event details', false, env);
+      logCallback('ok');
+      return {
+        method: 'sendMessage',
+        chat_id: cbChatId,
+        text: isAr
+          ? `📅 <b>جدولة فعالية جديدة</b>\nأرسل: <code>عنوان الفعالية | التاريخ YYYY-MM-DD HH:mm | المكان أو الرابط</code>`
+          : `📅 <b>Schedule Community Event</b>\nReply with: <code>Event Title | YYYY-MM-DD HH:mm | Location or Link</code>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
       };
     }
 
@@ -2560,6 +3149,17 @@ async function processTelegramUpdateCore(
     ? db.users.find((u) => u.id === options.trustedMiniAppUserId) || null
     : null;
   const linkedUser = trustedMiniAppUser || resolveLinkedBotUser(db, 'telegram', telegramUserId);
+  if (isGroupChat && chatId) {
+    dbOperations.recordDiscoveredBotChat({
+      platform: 'telegram',
+      chatId: String(chatId),
+      title: message.chat.title,
+      inGroup: true,
+      isAdmin: false,
+      actorExternalUserId: telegramUserId || undefined,
+      preserveAdminIfUnset: true
+    });
+  }
   const community = resolveActiveCommunity(isGroupChat, chatId, linkedUser, options?.selectedCommunityId);
   const hubLink = community ? `${appUrl}/l/${getCommunityHubSlug(community, db.links)}` : appUrl;
   const multiCommCount = linkedUser ? getUserCommunitiesForBot(db, linkedUser.id).length : 0;
@@ -2931,6 +3531,137 @@ async function processTelegramUpdateCore(
           return renderPollsView(targetComm, linkedUser, appUrl, chatId, isAr);
         }
       }
+
+      if (activeState.flow === 'portfolio_add') {
+        const parts = rawText.split('|').map((s) => s.trim());
+        const res = await createBotPortfolioItem({
+          community: targetComm,
+          actor: linkedUser,
+          title: parts[0] || '',
+          deliveredResult: parts[1] || parts[0],
+          evidenceUrl: parts[2] || undefined,
+          platform: 'telegram',
+          externalUserId: telegramUserId,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        logMessage('ok', 'wizard:portfolio_add');
+        return renderPortfolioView(targetComm, linkedUser, appUrl, chatId, isAr);
+      }
+
+      if (activeState.flow === 'trust_attest') {
+        const parts = rawText.split('|').map((s) => s.trim());
+        if (parts.length < 3) {
+          return {
+            method: 'sendMessage',
+            chat_id: chatId,
+            text: isAr ? '⚠️ الصيغة المطلوبة: <code>@المستخدم | الهدف | نص الشهادة</code>' : '⚠️ Format: <code>@member | Objective | Statement</code>',
+            parse_mode: 'HTML'
+          };
+        }
+        const res = await createBotTrustAttestation({
+          community: targetComm,
+          actor: linkedUser,
+          counterpartyIdentifier: parts[0],
+          objective: parts[1],
+          statement: parts[2],
+          evidenceUrl: parts[3] || undefined,
+          platform: 'telegram',
+          externalUserId: telegramUserId,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+          return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        logMessage('ok', 'wizard:trust_attest');
+        return renderTrustView(targetComm, linkedUser, appUrl, chatId, isAr);
+      }
+
+      if (activeState.flow === 'dispute_file') {
+        const parts = rawText.split('|').map((s) => s.trim());
+        const res = await fileBotDispute({
+          community: targetComm,
+          actor: linkedUser,
+          reason: parts[0] || '',
+          contributionId: parts[1] || undefined,
+          platform: 'telegram',
+          externalUserId: telegramUserId,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        logMessage('ok', 'wizard:dispute_file');
+        return renderDisputesView(targetComm, linkedUser, appUrl, chatId, isAr);
+      }
+
+      if (activeState.flow === 'shield_moderate') {
+        const parts = rawText.split('|').map((s) => s.trim());
+        if (!parts[0]) {
+          return { method: 'sendMessage', chat_id: chatId, text: '⚠️ Specify target @member | reason', parse_mode: 'HTML' };
+        }
+        const res = await moderateBotMember({
+          community: targetComm,
+          actor: linkedUser,
+          targetIdentifier: parts[0],
+          action: (activeState.payload?.action || 'warn') as 'warn' | 'suspend' | 'reinstate',
+          reason: parts[1] || 'Shield action via Telegram Bot',
+          explicitEnv: env
+        });
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        if (!res.ok) {
+          return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        logMessage('ok', 'wizard:shield_moderate');
+        return renderShieldView(targetComm, linkedUser, appUrl, chatId, isAr);
+      }
+
+      if (activeState.flow === 'knowledge_publish') {
+        const parts = rawText.split('|').map((s) => s.trim());
+        const res = await publishBotKnowledgeArticle({
+          community: targetComm,
+          actor: linkedUser,
+          title: parts[0] || '',
+          content: parts[1] || '',
+          sourceUrl: parts[2] || undefined,
+          platform: 'telegram',
+          externalUserId: telegramUserId,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        logMessage('ok', 'wizard:knowledge_publish');
+        return renderKnowledgeView(targetComm, linkedUser, appUrl, chatId, isAr);
+      }
+
+      if (activeState.flow === 'event_create') {
+        const parts = rawText.split('|').map((s) => s.trim());
+        const res = await createBotEvent({
+          community: targetComm,
+          actor: linkedUser,
+          title: parts[0] || '',
+          date: parts[1] || '',
+          location: parts[2] || 'Community Hub',
+          description: parts[3] || undefined,
+          platform: 'telegram',
+          externalUserId: telegramUserId,
+          explicitEnv: env
+        });
+        dbOperations.clearBotConversationState('telegram', telegramUserId, String(chatId), env);
+        if (!res.ok) {
+          return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+        logMessage('ok', 'wizard:event_create');
+        return renderEventsView(targetComm, linkedUser, appUrl, chatId, isAr);
+      }
     }
   }
 
@@ -3076,6 +3807,26 @@ async function processTelegramUpdateCore(
       return renderPollsView(community, linkedUser, appUrl, chatId, isAr);
     }
 
+    if (startArg === 'portfolio' && linkedUser && community) {
+      logMessage('ok', '/start:portfolio');
+      return renderPortfolioView(community, linkedUser, appUrl, chatId, isAr);
+    }
+
+    if (startArg === 'trust' && community) {
+      logMessage('ok', '/start:trust');
+      return renderTrustView(community, linkedUser, appUrl, chatId, isAr);
+    }
+
+    if (startArg === 'disputes' && community) {
+      logMessage('ok', '/start:disputes');
+      return renderDisputesView(community, linkedUser, appUrl, chatId, isAr);
+    }
+
+    if (startArg === 'knowledge' && community) {
+      logMessage('ok', '/start:knowledge');
+      return renderKnowledgeView(community, linkedUser, appUrl, chatId, isAr);
+    }
+
     if (!community) {
       logMessage('ok', normalizedCmd);
       if (!linkedUser) {
@@ -3103,6 +3854,8 @@ async function processTelegramUpdateCore(
         text: isAr
           ? `🤖 <b>أوامر بوت Community OS (${escapeHtml(community.name)})</b>\n\n` +
             `• /hub — مركز المجتمع التفاعلي\n` +
+            `• /miniapp (أو /agent) — فتح وكيل التطبيق المصغر للمجموعة\n` +
+            `• /switch — تبديل المجتمع أو المجموعة النشطة\n` +
             `• /requests — تصفح الطلبات وتقديم المساعدة\n` +
             `• /help_request — معالج إنشاء طلب مساعدة\n` +
             `• /offers — مراجعة والرد على عروض المساعدة\n` +
@@ -3111,10 +3864,14 @@ async function processTelegramUpdateCore(
             `• /mycontributions — مساهماتك وحالة مراجعتها (خاص)\n` +
             `• /commitments — التزامات PromiseGraph الخاصة بك\n` +
             `• /passport — جواز المساهم الخاص بك\n` +
+            `• /portfolio — سجل المخرجات المهني\n` +
             `• /contribution — معالج تسليم إثبات المساهمة\n` +
-            `• /polls — التصويت على القرارات\n` +
-            `• /poll — إنشاء استطلاع قرار جديد\n` +
-            `• /events — عرض الفعاليات وتسجيل الحضور\n` +
+            `• /trust — شهادات الثقة المتبادلة (TrustGraph)\n` +
+            `• /disputes — تقديم ومراجعة النزاعات\n` +
+            `• /shield — درع الحماية وإجراءات الإشراف\n` +
+            `• /knowledge — قاعدة المعرفة والمصادر الموثوقة\n` +
+            `• /polls & /poll — التصويتات وإنشاء قرار\n` +
+            `• /events & /event_create — الفعاليات وجدولة حدث جديد\n` +
             `• /notifications — إشعاراتك الخاصة\n` +
             `• /info — معلومات وقوانين المجتمع\n` +
             `• /connect — ربط الحساب أو المجموعة\n` +
@@ -3122,6 +3879,8 @@ async function processTelegramUpdateCore(
             `• /cancel — إلغاء أي معالج نشط`
           : `🤖 <b>Community OS Bot Commands (${escapeHtml(community.name)})</b>\n\n` +
             `• /hub (or /community) — Interactive community hub\n` +
+            `• /miniapp (or /agent) — Launch interactive group Mini App agent\n` +
+            `• /switch — Switch active community, group, or server\n` +
             `• /requests — Browse requests & offer help\n` +
             `• /help_request — Guided help request wizard\n` +
             `• /offers — Review & decide on assistance offers\n` +
@@ -3130,21 +3889,29 @@ async function processTelegramUpdateCore(
             `• /mycontributions — Private view of your contributions & reviews\n` +
             `• /commitments — Private PromiseGraph commitments\n` +
             `• /passport — Private view of your Member Passport\n` +
+            `• /portfolio — Manage your Outcome Portfolio\n` +
             `• /contribution — Submit evidence wizard\n` +
-            `• /polls — Vote & inspect community polls\n` +
-            `• /poll — Launch a community decision poll\n` +
-            `• /events — View events & RSVP\n` +
+            `• /trust — Mutual attestations & TrustGraph\n` +
+            `• /disputes — File, review & resolve disputes\n` +
+            `• /shield — Community Shield moderation queue\n` +
+            `• /knowledge — Search & publish knowledge guides\n` +
+            `• /polls & /poll — Vote & create Poll2Plan decisions\n` +
+            `• /events & /event_create — View events, RSVP & schedule events\n` +
             `• /notifications — Private inbox notifications\n` +
             `• /info — Community overview & rules\n` +
             `• /connect — Link Telegram profile or group\n` +
             `• /status — Check bot, webhook & group permission status\n` +
             `• /cancel — Abort any active wizard`,
         parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount, { allowWebApp: !isGroupChat })
+        reply_markup: buildMainMenuKeyboard(community, hubLink, isAr, multiCommCount, {
+          allowWebApp: !isGroupChat,
+          botUsername,
+          groupChatId: isGroupChat ? String(chatId) : undefined
+        })
       };
     }
 
-    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId);
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId, botUsername);
   }
 
   // Commands requiring linked user / community context
@@ -3178,7 +3945,11 @@ async function processTelegramUpdateCore(
           `• <b>Telegram ID</b>: <code>${escapeHtml(telegramUserId)}</code>`,
         parse_mode: 'HTML',
         reply_markup: nextComm
-          ? buildMainMenuKeyboard(nextComm, `${appUrl}/l/${getCommunityHubSlug(nextComm, db.links)}`, isAr, userComms.length)
+          ? buildMainMenuKeyboard(nextComm, `${appUrl}/l/${getCommunityHubSlug(nextComm, db.links)}`, isAr, userComms.length, {
+              allowWebApp: !isGroupChat,
+              botUsername,
+              groupChatId: isGroupChat ? String(chatId) : undefined
+            })
           : undefined
       };
     }
@@ -3322,7 +4093,11 @@ async function processTelegramUpdateCore(
             `• <b>Group</b>: ${escapeHtml(groupTitle)}\n` +
             `• <b>Chat ID</b>: <code>${escapeHtml(chatId)}</code>${botAdminNotice}`,
         parse_mode: 'HTML',
-        reply_markup: buildMainMenuKeyboard(targetComm, targetHubLink, isAr, 0)
+        reply_markup: buildMainMenuKeyboard(targetComm, targetHubLink, isAr, 0, {
+          allowWebApp: false,
+          botUsername,
+          groupChatId: String(chatId)
+        })
       };
     }
 
@@ -3398,8 +4173,13 @@ async function processTelegramUpdateCore(
     };
   }
 
-  // Allow /hub or /community inside a linked Telegram group even before OIDC sign-in so bot issues a single-use cryptographic entry ticket
-  if ((normalizedCmd === '/hub' || normalizedCmd === '/community') && isGroupChat && community && telegramUserId) {
+  // Allow /hub, /community, /miniapp, or /agent inside a linked Telegram group even before OIDC sign-in
+  if (
+    (normalizedCmd === '/hub' || normalizedCmd === '/community' || normalizedCmd === '/miniapp' || normalizedCmd === '/agent') &&
+    isGroupChat &&
+    community &&
+    telegramUserId
+  ) {
     const mamGroupHub = await trackMonthlyActiveMemberForCommunity({
       communityId: community.id,
       scopeKey: `telegram:${String(chatId)}`,
@@ -3435,12 +4215,32 @@ async function processTelegramUpdateCore(
           parse_mode: 'HTML'
         };
       }
-      if (existingMem && isMembershipActive(existingMem)) {
-        // already verified
-      }
     }
+
+    if (normalizedCmd === '/miniapp' || normalizedCmd === '/agent') {
+      const groupMiniUrl = buildMiniAppDirectUrl(botUsername, community.id, String(chatId));
+      logMessage('ok', `${normalizedCmd}:group_direct_link`);
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `📱 <b>وكيل التطبيق المصغر لمجموعة ${escapeHtml(community.name)}</b>\n\n` +
+            `اضغط الزر بالأسفل لفتح التطبيق المصغر مباشرة داخل تيليغرام وتوثيق عضويتك في هذه المجموعة تلقائياً.\n` +
+            `كل الطلبات والمهام والتصويتات داخل التطبيق المصغر تتزامن مباشرة مع هذه المجموعة:`
+          : `📱 <b>${escapeHtml(community.name)} — Group Mini App Agent</b>\n\n` +
+            `Tap below to launch the interactive Mini App directly from this group. Your Telegram group membership is verified automatically and all actions sync live back here:`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: isAr ? '📱 فتح وكيل التطبيق المصغر للمجموعة' : '📱 Open Group Mini App Agent', url: groupMiniUrl }],
+            [{ text: isAr ? '🏠 مركز المجموعة التفاعلي' : '🏠 Group Action Hub', callback_data: 'menu_home' }]
+          ]
+        }
+      };
+    }
+
     logMessage('ok', `${normalizedCmd}:entry_ticket`);
-    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, true, telegramUserId);
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, true, telegramUserId, botUsername);
   }
 
   // Enforce authenticated user profile on all personal/domain commands in private chat, and require community
@@ -3563,7 +4363,77 @@ async function processTelegramUpdateCore(
 
   if (normalizedCmd === '/hub' || normalizedCmd === '/community') {
     logMessage('ok', normalizedCmd);
-    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId);
+    return renderHubView(community, linkedUser, appUrl, chatId, isAr, undefined, isGroupChat, telegramUserId, botUsername);
+  }
+
+  if (normalizedCmd === '/miniapp' || normalizedCmd === '/agent') {
+    logMessage('ok', normalizedCmd);
+    const directMiniUrl = buildMiniAppDirectUrl(botUsername, community.id, isGroupChat ? String(chatId) : undefined);
+    const allowWebAppMini = !isGroupChat && appUrl.startsWith('https://');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr
+        ? `📱 <b>وكيل التطبيق المصغر — ${escapeHtml(community.name)}</b>\n\nافتح الواجهة التفاعلية الكاملة للطلبات والمهام والتصويت والسجل الموثق:`
+        : `📱 <b>Mini App Agent — ${escapeHtml(community.name)}</b>\n\nOpen the interactive Mini App for help requests, tasks, polls, and live group sync:`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          ...(allowWebAppMini
+            ? [[{ text: isAr ? '📱 فتح التطبيق المصغر (Mini App)' : '📱 Open Mini App', web_app: { url: `${appUrl}/miniapp?comm=${encodeURIComponent(community.id)}` } }]]
+            : [[{ text: isAr ? '📱 فتح التطبيق المصغر' : '📱 Open Mini App', url: directMiniUrl }]]),
+          ...buildNavFooter(hubLink, undefined, isAr)
+        ]
+      }
+    };
+  }
+
+  if (normalizedCmd === '/switch') {
+    const userComms = getUserCommunitiesForBot(db, linkedUser.id);
+    logMessage('ok', '/switch');
+    if (isGroupChat) {
+      const directMiniUrl = buildMiniAppDirectUrl(botUsername, community.id, String(chatId));
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `🔒 <b>هذه المجموعة مرتبطة بمجتمع ${escapeHtml(community.name)}</b>\n\nلتبديل المجتمعات أو المجموعات، افتح التطبيق المصغر أو تحدث مع البوت في الخاص (@${escapeHtml(botUsername)}).`
+          : `🔒 <b>This group is bound to ${escapeHtml(community.name)}</b>\n\nTo switch between your multiple servers & groups, open the Mini App or DM @${escapeHtml(botUsername)}.`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: isAr ? '📱 فتح التطبيق المصغر وتبديل المجتمع' : '📱 Open Mini App & Switch Group', url: directMiniUrl }],
+            ...buildNavFooter(hubLink, undefined, isAr)
+          ]
+        }
+      };
+    }
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr
+        ? `🔄 <b>اختر المجتمع أو المجموعة النشطة (${userComms.length})</b>\nالحالي: <b>${escapeHtml(community.name)}</b>`
+        : `🔄 <b>Select Active Community / Group (${userComms.length})</b>\nCurrent: <b>${escapeHtml(community.name)}</b>`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          ...userComms.slice(0, 8).map((c) => {
+            const tag = c.telegramConfig?.groupTitle
+              ? `TG: ${c.telegramConfig.groupTitle}`
+              : c.discordConfig?.serverName
+                ? `DC: ${c.discordConfig.serverName}`
+                : '';
+            return [
+              {
+                text: `${c.id === community.id ? '✅ ' : ''}${shortLabel(tag ? `${c.name} (${tag})` : c.name, 34)}`,
+                callback_data: safeCallbackData(`switch_comm:${c.id}`)
+              }
+            ];
+          }),
+          ...buildNavFooter(hubLink, undefined, isAr)
+        ]
+      }
+    };
   }
 
   if (normalizedCmd === '/requests') {
@@ -3838,6 +4708,170 @@ async function processTelegramUpdateCore(
           [{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]
         ]
       }
+    };
+  }
+
+  if (normalizedCmd === '/portfolio') {
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const res = await createBotPortfolioItem({
+        community,
+        actor: linkedUser,
+        title: parts[0] || '',
+        deliveredResult: parts[1] || parts[0],
+        evidenceUrl: parts[2] || undefined,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/portfolio', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+    }
+    logMessage('ok', '/portfolio');
+    return renderPortfolioView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/trust') {
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      if (parts.length < 3) {
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAr ? '⚠️ الصيغة: <code>/trust @المستخدم | الهدف | نص الشهادة</code>' : '⚠️ Format: <code>/trust @member | Objective | Statement</code>',
+          parse_mode: 'HTML'
+        };
+      }
+      const res = await createBotTrustAttestation({
+        community,
+        actor: linkedUser,
+        counterpartyIdentifier: parts[0],
+        objective: parts[1],
+        statement: parts[2],
+        evidenceUrl: parts[3] || undefined,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/trust', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+    }
+    logMessage('ok', '/trust');
+    return renderTrustView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/disputes') {
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const res = await fileBotDispute({
+        community,
+        actor: linkedUser,
+        reason: parts[0] || '',
+        contributionId: parts[1] || undefined,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/disputes', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+    }
+    logMessage('ok', '/disputes');
+    return renderDisputesView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/shield') {
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const actionCandidate = (parts[0] || '').toLowerCase();
+      if (['warn', 'suspend', 'reinstate'].includes(actionCandidate) && parts[1]) {
+        const res = await moderateBotMember({
+          community,
+          actor: linkedUser,
+          targetIdentifier: parts[1],
+          action: actionCandidate as 'warn' | 'suspend' | 'reinstate',
+          reason: parts[2] || `Shield ${actionCandidate} via Telegram`,
+          explicitEnv: env
+        });
+        if (!res.ok) {
+          logMessage('rejected', '/shield', res.error);
+          return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+        }
+      }
+    }
+    logMessage('ok', '/shield');
+    return renderShieldView(community, linkedUser, appUrl, chatId, isAr);
+  }
+
+  if (normalizedCmd === '/knowledge') {
+    if (argsText && argsText.includes('|')) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const res = await publishBotKnowledgeArticle({
+        community,
+        actor: linkedUser,
+        title: parts[0] || '',
+        content: parts[1] || '',
+        sourceUrl: parts[2] || undefined,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/knowledge', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⚠️ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      logMessage('ok', '/knowledge:publish');
+      return renderKnowledgeView(community, linkedUser, appUrl, chatId, isAr);
+    }
+    logMessage('ok', '/knowledge');
+    return renderKnowledgeView(community, linkedUser, appUrl, chatId, isAr, argsText || undefined);
+  }
+
+  if (normalizedCmd === '/event_create') {
+    if (argsText) {
+      const parts = argsText.split('|').map((s) => s.trim());
+      const res = await createBotEvent({
+        community,
+        actor: linkedUser,
+        title: parts[0] || '',
+        date: parts[1] || '',
+        location: parts[2] || 'Community Hub',
+        description: parts[3] || undefined,
+        platform: 'telegram',
+        externalUserId: telegramUserId,
+        explicitEnv: env
+      });
+      if (!res.ok) {
+        logMessage('rejected', '/event_create', res.error);
+        return { method: 'sendMessage', chat_id: chatId, text: `⛔ ${escapeHtml(res.error)}`, parse_mode: 'HTML' };
+      }
+      logMessage('ok', '/event_create:direct');
+      return renderEventsView(community, linkedUser, appUrl, chatId, isAr);
+    }
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      chatId: String(chatId),
+      communityId: community.id,
+      flow: 'event_create',
+      step: 'input',
+      payload: { communityId: community.id },
+      ttlMinutes: 25
+    });
+    logMessage('ok', '/event_create:wizard');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr
+        ? `📅 <b>جدولة فعالية جديدة</b>\nأرسل: <code>عنوان الفعالية | التاريخ YYYY-MM-DD HH:mm | المكان أو الرابط</code>`
+        : `📅 <b>Schedule Community Event</b>\nReply with: <code>Event Title | YYYY-MM-DD HH:mm | Location or Link</code>`,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [[{ text: isAr ? '❌ إلغاء' : '❌ Cancel', callback_data: 'wiz_cancel' }]] }
     };
   }
 

@@ -8,7 +8,8 @@ import {
   getCommunityHubSlug,
   getDatabase,
   isMembershipActive,
-  persistDatabaseNow
+  persistDatabaseNow,
+  saveDatabase
 } from '../db/store';
 import { claimTaskAtomicInSupabase, isSupabaseConfigured } from '../db/supabase';
 import {
@@ -17,14 +18,21 @@ import {
   CommunityEvent,
   CommunityMembership,
   Contribution,
+  Dispute,
+  KnowledgeArticle,
+  ModerationAction,
+  MutualAttestation,
   NeedSignalRequest,
   Offer,
+  OutcomePortfolioItem,
+  OutcomeRecord,
   PlanTask,
+  TrustedSourceCard,
   User,
   UserRole
 } from '../types';
 import { validateEvidenceUrl } from './validation';
-import { trackMonthlyActiveMemberForCommunity } from './subscriptionService';
+import { trackMonthlyActiveMemberForCommunity, verifyCommunityEntitlement } from './subscriptionService';
 
 export async function checkAndRecordBotMamActivity(input: {
   community: Community;
@@ -669,7 +677,8 @@ export function buildDiscordHubMessage(
   community: Community,
   linkedUser: User | null,
   appUrl: string,
-  isAr = false
+  isAr = false,
+  multiCommCount = 0
 ): { embeds: any[]; components: any[] } {
   const db = getDatabase();
   const cleanBase = appUrl.replace(/\/$/, '');
@@ -683,6 +692,20 @@ export function buildDiscordHubMessage(
   const openWebBtn = hubLink.startsWith('https://')
     ? { type: 2, style: 5, label: isAr ? '🚀 فتح Community OS' : '🚀 Open Community OS', url: hubLink }
     : { type: 2, style: 2, label: isAr ? '🚀 معلومات المجتمع' : '🚀 Community OS Info', custom_id: 'menu_info' };
+
+  const thirdRowButtons: any[] = [
+    { type: 2, style: 2, label: isAr ? '🤝 العروض' : '🤝 Offers', custom_id: 'menu_offers' },
+    { type: 2, style: 2, label: isAr ? '📌 الالتزامات' : '📌 Commitments', custom_id: 'menu_commitments' },
+    { type: 2, style: 2, label: isAr ? '📅 الفعاليات' : '📅 Events', custom_id: 'menu_events' }
+  ];
+  if (multiCommCount > 1) {
+    thirdRowButtons.push({
+      type: 2,
+      style: 1,
+      label: isAr ? `🔄 تبديل (${multiCommCount})` : `🔄 Switch (${multiCommCount})`,
+      custom_id: 'menu_switch_comm'
+    });
+  }
 
   return {
     embeds: [
@@ -722,6 +745,19 @@ export function buildDiscordHubMessage(
           { type: 2, style: 3, label: isAr ? '📤 توثيق مساهمة' : '📤 Log Contribution', custom_id: 'menu_open_contrib_modal' },
           { type: 2, style: 2, label: isAr ? '🔔 إشعاراتي' : '🔔 Inbox', custom_id: 'menu_notifications' },
           openWebBtn
+        ]
+      },
+      {
+        type: 1,
+        components: thirdRowButtons
+      },
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 2, label: isAr ? '📁 سجل المخرجات' : '📁 Portfolio', custom_id: 'menu_portfolio' },
+          { type: 2, style: 2, label: isAr ? '🛡️ الثقة والحماية' : '🛡️ Trust & Shield', custom_id: 'menu_trust' },
+          { type: 2, style: 2, label: isAr ? '⚖️ النزاعات' : '⚖️ Disputes', custom_id: 'menu_disputes' },
+          { type: 2, style: 2, label: isAr ? '📚 المعرفة' : '📚 Knowledge', custom_id: 'menu_knowledge' }
         ]
       }
     ]
@@ -1577,6 +1613,597 @@ export async function toggleBotEventRsvp(input: {
   if (!updated) return { ok: false, error: 'Event not found.' };
   const attending = updated.rsvps.some((r) => r.userId === input.actor.id);
   return { ok: true, event: updated, attending };
+}
+
+export function resolveCommunityUserByHandleOrId(
+  db: DatabaseSchema,
+  community: Community,
+  rawTarget: string
+): User | null {
+  const clean = String(rawTarget || '').trim();
+  if (!clean) return null;
+  const cleanNoAt = clean.replace(/^@/, '').trim().toLowerCase();
+  const numericMention = clean.match(/^<@!?(\d+)>$/)?.[1] || (/^\d+$/.test(clean) ? clean : '');
+
+  const isMemberOrOwner = (u: User) => {
+    if (u.id === community.ownerId) return true;
+    const mem = db.memberships.find((m) => m.communityId === community.id && m.userId === u.id);
+    return isMembershipActive(mem);
+  };
+
+  return (
+    db.users.find((u) => {
+      if (!isMemberOrOwner(u)) return false;
+      if (u.id.toLowerCase() === cleanNoAt) return true;
+      if (u.email && u.email.toLowerCase() === cleanNoAt) return true;
+      if (u.name && u.name.trim().toLowerCase() === cleanNoAt) return true;
+      if (u.identities?.telegramUsername && u.identities.telegramUsername.replace(/^@/, '').toLowerCase() === cleanNoAt) return true;
+      if (u.identities?.discordUsername && u.identities.discordUsername.replace(/^@/, '').toLowerCase() === cleanNoAt) return true;
+      if (numericMention) {
+        const tgId = String(u.identities?.telegramId || '').replace(/^tg_/i, '');
+        const dcId = String(u.identities?.discordId || '').replace(/^discord_/i, '');
+        if (tgId === numericMention || dcId === numericMention) return true;
+      }
+      return false;
+    }) || null
+  );
+}
+
+export function listBotPortfolioItems(community: Community, actor: User): {
+  items: OutcomePortfolioItem[];
+  outcomes: OutcomeRecord[];
+} {
+  const db = getDatabase();
+  const commOutcomeIds = new Set(
+    (db.outcomes || []).filter((o) => o.communityId === community.id).map((o) => o.id)
+  );
+  const items = (db.portfolioItems || []).filter(
+    (p) => p.userId === actor.id && (commOutcomeIds.has(p.outcomeRecordId) || p.communityName === community.name)
+  );
+  const outcomes = (db.outcomes || []).filter(
+    (o) => o.communityId === community.id && o.participatingMemberIds.includes(actor.id)
+  );
+  return { items, outcomes };
+}
+
+export async function createBotPortfolioItem(input: {
+  community: Community;
+  actor: User;
+  title: string;
+  roleDescription?: string;
+  deliveredResult?: string;
+  evidenceUrl?: string;
+  isPublic?: boolean;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; item: OutcomePortfolioItem; outcome: OutcomeRecord } | { ok: false; error: string }> {
+  const title = input.title.trim();
+  if (title.length < 3) {
+    return { ok: false, error: 'Portfolio outcome title must be at least 3 characters.' };
+  }
+  let safeEvidence: string[] = [];
+  if (input.evidenceUrl && input.evidenceUrl.trim()) {
+    const check = validateEvidenceUrl(input.evidenceUrl);
+    if (!check.valid || !check.normalized) {
+      return { ok: false, error: check.error || 'Invalid https:// evidence URL.' };
+    }
+    safeEvidence = [check.normalized];
+  }
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
+
+  const db = getDatabase();
+  const now = Date.now();
+  const outcome: OutcomeRecord = {
+    id: `out_bot_${now}`,
+    communityId: input.community.id,
+    objective: title.slice(0, 140),
+    participatingMemberIds: [input.actor.id],
+    deliveredResult: (input.deliveredResult || input.roleDescription || title).trim().slice(0, 1000),
+    confirmationStatus: 'verified',
+    evidenceUrls: safeEvidence,
+    date: new Date(now).toISOString().split('T')[0],
+    shareable: input.isPublic !== false
+  };
+  db.outcomes.unshift(outcome);
+
+  const item: OutcomePortfolioItem = {
+    id: `port_bot_${now}`,
+    userId: input.actor.id,
+    outcomeRecordId: outcome.id,
+    title: title.slice(0, 140),
+    roleDescription: (input.roleDescription || 'Verified Contributor').trim().slice(0, 120),
+    communityName: input.community.name,
+    featured: true,
+    isPublic: input.isPublic !== false
+  };
+  db.portfolioItems.unshift(item);
+
+  db.auditLogs.unshift({
+    id: `aud_port_${now}`,
+    communityId: input.community.id,
+    actorId: input.actor.id,
+    action: 'bot_portfolio_item_added',
+    details: `${input.actor.name} added portfolio outcome "${item.title}" via bot`,
+    timestamp: new Date(now).toISOString()
+  });
+
+  saveDatabase(db);
+  return { ok: true, item, outcome };
+}
+
+export function toggleBotPortfolioVisibility(input: {
+  actor: User;
+  portfolioId: string;
+  field: 'featured' | 'isPublic';
+}): { ok: true; item: OutcomePortfolioItem } | { ok: false; error: string } {
+  const db = getDatabase();
+  const item = (db.portfolioItems || []).find((p) => p.id === input.portfolioId);
+  if (!item || item.userId !== input.actor.id) {
+    return { ok: false, error: 'Portfolio item not found in your account.' };
+  }
+  if (input.field === 'featured') {
+    item.featured = !item.featured;
+  } else {
+    item.isPublic = !item.isPublic;
+  }
+  saveDatabase(db);
+  return { ok: true, item };
+}
+
+export async function createBotTrustAttestation(input: {
+  community: Community;
+  actor: User;
+  counterpartyIdentifier: string;
+  objective: string;
+  statement: string;
+  evidenceUrl?: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  scopeKey?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; attestation: MutualAttestation; counterparty: User } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const proCheck = verifyCommunityEntitlement(input.community.id, 'advanced_trustgraph', undefined, {
+    userId: input.actor.id,
+    platform: input.platform,
+    externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey
+  });
+  if (!proCheck.allowed) {
+    return { ok: false, error: proCheck.reason || 'Advanced TrustGraph attestations require Community Pro.' };
+  }
+
+  const objective = input.objective.trim();
+  const statement = input.statement.trim();
+  if (objective.length < 3 || statement.length < 4) {
+    return { ok: false, error: 'Objective and statement are required (min 4 characters).' };
+  }
+
+  const counterparty = resolveCommunityUserByHandleOrId(db, input.community, input.counterpartyIdentifier);
+  if (!counterparty) {
+    return {
+      ok: false,
+      error: `Counterparty "${input.counterpartyIdentifier}" was not found among active members of "${input.community.name}".`
+    };
+  }
+  if (counterparty.id === input.actor.id) {
+    return { ok: false, error: 'Mutual attestation requires another active member of this community.' };
+  }
+
+  let safeEvidence: string[] = [];
+  if (input.evidenceUrl && input.evidenceUrl.trim()) {
+    const evCheck = validateEvidenceUrl(input.evidenceUrl);
+    if (!evCheck.valid || !evCheck.normalized) {
+      return { ok: false, error: evCheck.error || 'Invalid evidence link.' };
+    }
+    safeEvidence = [evCheck.normalized];
+  }
+
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
+
+  const attestation = dbOperations.createMutualAttestation({
+    communityId: input.community.id,
+    relatedObjective: objective.slice(0, 140),
+    partyOneId: input.actor.id,
+    partyOneStatement: statement.slice(0, 1000),
+    partyTwoId: counterparty.id,
+    evidenceLinks: safeEvidence
+  });
+
+  const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (counterparty.identities?.telegramId) {
+    await sendTelegramDirectMessage(
+      counterparty.identities.telegramId,
+      `🛡️ <b>Mutual Attestation Requested</b>\n\n<b>Objective:</b> ${esc(attestation.relatedObjective)}\n<b>From:</b> ${esc(input.actor.name)}\n<b>Community:</b> ${esc(input.community.name)}\n<b>Statement:</b> ${esc(attestation.partyOneStatement.slice(0, 220))}`,
+      [
+        [
+          { text: '✅ Co-Sign / Agree', callback_data: `att_sign:${attestation.id}` },
+          { text: '⚠️ Dispute', callback_data: `att_disp:${attestation.id}` }
+        ]
+      ],
+      input.explicitEnv
+    ).catch(() => {});
+  }
+  if (counterparty.identities?.discordId) {
+    await sendDiscordDirectMessage(
+      counterparty.identities.discordId,
+      {
+        embeds: [
+          {
+            title: `🛡️ Mutual Attestation Requested`,
+            description: `**Objective:** ${attestation.relatedObjective}\n**From:** ${input.actor.name}\n**Community:** ${input.community.name}\n**Statement:** ${attestation.partyOneStatement.slice(0, 300)}`,
+            color: 0x6366f1
+          }
+        ],
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 3, label: '✅ Co-Sign', custom_id: `att_sign:${attestation.id}` },
+              { type: 2, style: 4, label: '⚠️ Dispute', custom_id: `att_disp:${attestation.id}` }
+            ]
+          }
+        ]
+      },
+      input.explicitEnv
+    ).catch(() => {});
+  }
+
+  return { ok: true, attestation, counterparty };
+}
+
+export async function confirmBotTrustAttestation(input: {
+  community: Community;
+  actor: User;
+  attestationId: string;
+  action: 'agree' | 'dispute';
+  statement?: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  scopeKey?: string;
+}): Promise<{ ok: true; attestation: MutualAttestation } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const att = (db.attestations || []).find((a) => a.id === input.attestationId);
+  if (!att || att.communityId !== input.community.id) {
+    return { ok: false, error: 'Attestation not found in this community.' };
+  }
+  const access = resolveCommunityAccessForBot(db, input.actor, input.community);
+  if (!access.ok) return access;
+  if (input.actor.id !== att.partyOneId && input.actor.id !== att.partyTwoId && !access.isReviewer) {
+    return { ok: false, error: 'Only attestation parties or community moderators can sign.' };
+  }
+  const proCheck = verifyCommunityEntitlement(input.community.id, 'advanced_trustgraph', undefined, {
+    userId: input.actor.id,
+    platform: input.platform,
+    externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey
+  });
+  if (!proCheck.allowed) {
+    return { ok: false, error: proCheck.reason || 'Advanced TrustGraph attestations require Community Pro.' };
+  }
+  const updated = dbOperations.confirmMutualAttestation(
+    att.id,
+    input.actor.id,
+    input.statement || `${input.action === 'agree' ? 'Confirmed' : 'Disputed'} via Bot`,
+    input.action
+  );
+  if (!updated) return { ok: false, error: 'Attestation update failed.' };
+  return { ok: true, attestation: updated };
+}
+
+export async function fileBotDispute(input: {
+  community: Community;
+  actor: User;
+  reason: string;
+  contributionId?: string;
+  evidenceUrl?: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; dispute: Dispute } | { ok: false; error: string }> {
+  const reason = input.reason.trim();
+  if (reason.length < 4) {
+    return { ok: false, error: 'Dispute reason must be at least 4 characters.' };
+  }
+  const db = getDatabase();
+  const contribId = (input.contributionId || '').trim() || 'cnt_general';
+  if (contribId !== 'cnt_general') {
+    const cnt = db.contributions.find((c) => c.id === contribId && c.communityId === input.community.id);
+    if (!cnt) {
+      return { ok: false, error: 'Referenced contribution was not found in this community.' };
+    }
+  }
+  let safeEvidence: string[] = [];
+  if (input.evidenceUrl && input.evidenceUrl.trim()) {
+    const evCheck = validateEvidenceUrl(input.evidenceUrl);
+    if (!evCheck.valid || !evCheck.normalized) {
+      return { ok: false, error: evCheck.error || 'Invalid evidence link.' };
+    }
+    safeEvidence = [evCheck.normalized];
+  }
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
+
+  const dispute = dbOperations.fileDispute({
+    communityId: input.community.id,
+    contributionId: contribId,
+    filedById: input.actor.id,
+    reason: reason.slice(0, 1200),
+    evidenceLinks: safeEvidence
+  });
+
+  const owner = db.users.find((u) => u.id === input.community.ownerId);
+  if (owner && owner.id !== input.actor.id) {
+    const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (owner.identities?.telegramId) {
+      await sendTelegramDirectMessage(
+        owner.identities.telegramId,
+        `⚖️ <b>New Community Shield Dispute</b>\n<b>Community:</b> ${esc(input.community.name)}\n<b>Filed by:</b> ${esc(input.actor.name)}\n<b>Reason:</b> ${esc(dispute.reason.slice(0, 240))}`,
+        [[{ text: '⚖️ Open Disputes', callback_data: `menu_disputes:${input.community.id}` }]],
+        input.explicitEnv
+      ).catch(() => {});
+    }
+    if (owner.identities?.discordId) {
+      await sendDiscordDirectMessage(
+        owner.identities.discordId,
+        {
+          embeds: [
+            {
+              title: '⚖️ New Community Shield Dispute Filed',
+              description: `**Community:** ${input.community.name}\n**Filed by:** ${input.actor.name}\n**Reason:** ${dispute.reason.slice(0, 300)}`,
+              color: 0xef4444
+            }
+          ]
+        },
+        input.explicitEnv
+      ).catch(() => {});
+    }
+  }
+
+  return { ok: true, dispute };
+}
+
+export async function resolveBotDispute(input: {
+  community: Community;
+  actor: User;
+  disputeId: string;
+  decision: 'resolved' | 'appealed';
+  resolution: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  scopeKey?: string;
+}): Promise<{ ok: true; dispute: Dispute } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const disp = (db.disputes || []).find((d) => d.id === input.disputeId);
+  if (!disp || disp.communityId !== input.community.id) {
+    return { ok: false, error: 'Dispute not found in this community.' };
+  }
+  const access = resolveCommunityAccessForBot(db, input.actor, input.community);
+  if (!access.ok) return access;
+
+  if (input.decision === 'resolved' && !access.isReviewer && access.role !== 'admin' && access.role !== 'community_owner' && access.role !== 'platform_admin') {
+    return { ok: false, error: 'Only community owners, admins, or moderators can resolve disputes.' };
+  }
+  const proCheck = verifyCommunityEntitlement(input.community.id, 'community_shield_advanced', undefined, {
+    userId: input.actor.id,
+    platform: input.platform,
+    externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey
+  });
+  if (!proCheck.allowed) {
+    return { ok: false, error: proCheck.reason || 'Advanced Community Shield dispute actions require Community Pro.' };
+  }
+
+  const resText = input.resolution.trim() || (input.decision === 'resolved' ? 'Resolved by Community Shield reviewer' : 'Appeal submitted');
+  if (input.decision === 'appealed') {
+    const appRes = dbOperations.appealDispute(disp.id, input.actor.id, resText);
+    if (!appRes.success || !appRes.dispute) {
+      return { ok: false, error: appRes.error || 'Unable to appeal dispute.' };
+    }
+    return { ok: true, dispute: appRes.dispute };
+  }
+
+  const resolved = dbOperations.resolveDispute(disp.id, input.actor.id, resText, 'resolved');
+  if (!resolved) return { ok: false, error: 'Dispute resolution failed.' };
+  return { ok: true, dispute: resolved };
+}
+
+export async function moderateBotMember(input: {
+  community: Community;
+  actor: User;
+  targetIdentifier: string;
+  action: 'warn' | 'suspend' | 'reinstate';
+  reason: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; target: User; actionRecord: ModerationAction } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const access = resolveCommunityAccessForBot(db, input.actor, input.community);
+  if (!access.ok) return access;
+  if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(access.role)) {
+    return { ok: false, error: 'Only community owners, admins, or moderators can run Shield moderation actions.' };
+  }
+
+  const target = resolveCommunityUserByHandleOrId(db, input.community, input.targetIdentifier) ||
+    db.users.find((u) => u.id === input.targetIdentifier || u.name.toLowerCase() === input.targetIdentifier.trim().toLowerCase());
+  if (!target) {
+    return { ok: false, error: `Member "${input.targetIdentifier}" was not found.` };
+  }
+  if (target.id === input.community.ownerId) {
+    return { ok: false, error: 'Cannot run moderation action against the community owner.' };
+  }
+  if (target.id === input.actor.id && input.action !== 'reinstate') {
+    return { ok: false, error: 'You cannot warn or suspend your own account.' };
+  }
+
+  const cleanReason = input.reason.trim() || `Shield ${input.action} by ${input.actor.name}`;
+  const res = dbOperations.moderateMember({
+    communityId: input.community.id,
+    targetUserId: target.id,
+    actorId: input.actor.id,
+    action: input.action,
+    reason: cleanReason.slice(0, 500)
+  });
+
+  if (input.community.discordConfig?.autoRoleSync !== false && (input.action === 'suspend' || input.action === 'reinstate')) {
+    await syncDiscordMemberRoles({ community: input.community, user: target, explicitEnv: input.explicitEnv }).catch(() => {});
+  }
+
+  return { ok: true, target, actionRecord: res.actionRecord };
+}
+
+export async function publishBotKnowledgeArticle(input: {
+  community: Community;
+  actor: User;
+  title: string;
+  content: string;
+  category?: string;
+  sourceUrl?: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; article: KnowledgeArticle; sourceCard?: TrustedSourceCard } | { ok: false; error: string }> {
+  const title = input.title.trim();
+  const content = input.content.trim();
+  if (title.length < 3 || content.length < 8) {
+    return { ok: false, error: 'Article title (>= 3 chars) and content (>= 8 chars) are required.' };
+  }
+  let safeSourceUrl: string | undefined;
+  if (input.sourceUrl && input.sourceUrl.trim()) {
+    const check = validateEvidenceUrl(input.sourceUrl);
+    if (!check.valid || !check.normalized) {
+      return { ok: false, error: check.error || 'Invalid source https:// URL.' };
+    }
+    safeSourceUrl = check.normalized;
+  }
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
+
+  const article = dbOperations.publishKnowledge({
+    communityId: input.community.id,
+    title: title.slice(0, 140),
+    content: content.slice(0, 3000),
+    category: (input.category || 'Operations').trim().slice(0, 48),
+    authorId: input.actor.id,
+    reviewDueIntervalDays: 60,
+    sources: safeSourceUrl ? [{ title: title.slice(0, 80), url: safeSourceUrl, context: 'Submitted via Bot' }] : []
+  });
+
+  let sourceCard: TrustedSourceCard | undefined;
+  if (safeSourceUrl) {
+    const db = getDatabase();
+    sourceCard = {
+      id: `src_${Date.now()}`,
+      communityId: input.community.id,
+      factualClaim: title.slice(0, 160),
+      primarySource: safeSourceUrl,
+      sourceContext: content.slice(0, 260),
+      reviewerId: input.actor.id,
+      reviewedDate: new Date().toISOString().split('T')[0],
+      isCurrent: true
+    };
+    db.sourceCards.unshift(sourceCard);
+    saveDatabase(db);
+  }
+
+  return { ok: true, article, sourceCard };
+}
+
+export function searchBotKnowledge(community: Community, query?: string): {
+  articles: KnowledgeArticle[];
+  sourceCards: TrustedSourceCard[];
+} {
+  const db = getDatabase();
+  const q = (query || '').trim().toLowerCase();
+  const articles = (db.knowledge || [])
+    .filter((k) => k.communityId === community.id && k.status !== 'superseded')
+    .filter((k) => !q || `${k.title} ${k.titleAr || ''} ${k.content} ${k.category}`.toLowerCase().includes(q));
+  const sourceCards = (db.sourceCards || [])
+    .filter((s) => s.communityId === community.id && s.isCurrent)
+    .filter((s) => !q || `${s.factualClaim} ${s.sourceContext} ${s.primarySource}`.toLowerCase().includes(q));
+  return { articles, sourceCards };
+}
+
+export async function createBotEvent(input: {
+  community: Community;
+  actor: User;
+  title: string;
+  date: string;
+  location: string;
+  description?: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; event: CommunityEvent } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const access = resolveCommunityAccessForBot(db, input.actor, input.community);
+  if (!access.ok) return access;
+  if (!['platform_admin', 'community_owner', 'admin', 'event_organizer', 'moderator'].includes(access.role)) {
+    return { ok: false, error: 'Only community owners, admins, or event organizers can schedule events.' };
+  }
+  const title = input.title.trim();
+  if (title.length < 3) {
+    return { ok: false, error: 'Event title must be at least 3 characters.' };
+  }
+  const dateRaw = input.date.trim() || new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 16);
+  const location = input.location.trim() || 'Community Hub';
+
+  const mamCheck = await checkAndRecordBotMamActivity({
+    community: input.community,
+    actor: input.actor,
+    platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mamCheck.ok) return mamCheck;
+
+  const event = dbOperations.createEvent({
+    communityId: input.community.id,
+    title: title.slice(0, 140),
+    description: (input.description || `${title} — scheduled via Bot`).trim().slice(0, 1500),
+    date: dateRaw,
+    location: location.slice(0, 120),
+    creatorId: input.actor.id
+  });
+
+  await broadcastCommunityAlert({
+    community: input.community,
+    category: 'event',
+    title: `📅 New Community Event: ${event.title}`,
+    body: `When: ${String(event.date).slice(0, 16).replace('T', ' ')} | Where: ${event.location}\n${String(event.description || '').slice(0, 220)}`,
+    callbackDataTelegram: `rsvp_evt:${event.id}`,
+    discordCustomId: `rsvp_event:${event.id}`,
+    discordButtonLabel: 'RSVP',
+    explicitEnv: input.explicitEnv
+  }).catch(() => {});
+
+  return { ok: true, event };
 }
 
 export function computeBotReadinessChecklist(

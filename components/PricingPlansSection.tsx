@@ -911,39 +911,58 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="font-bold text-white flex items-center gap-1.5">
                       <Layers className="h-4 w-4 text-indigo-400" />
-                      <span>Workspace Community Mode</span>
+                      <span>{isRtl ? 'وضع مجتمعات مساحة العمل' : 'Workspace Community Mode'}</span>
                     </div>
                     <span className="font-mono text-[10px] text-slate-400">
-                      Current: {effectiveWorkspace?.communityMode || 'unified'}
+                      {isRtl ? 'الحالي:' : 'Current:'}{' '}
+                      {(effectiveWorkspace?.communityMode || 'unified') === 'unified'
+                        ? isRtl ? 'موحد' : 'unified'
+                        : isRtl ? 'منفصل' : 'separate'}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Choose whether connected Telegram groups and Discord servers share one unified community hub or separate communities (up to 10 on Pro).
+                    {isRtl
+                      ? 'حدّد ما إذا كانت مجموعات تيلغرام وخوادم ديسكورد تشارك مجتمعاً واحداً موحداً أو مجتمعات منفصلة (حتى 10 في Pro).'
+                      : 'Choose whether connected Telegram groups and Discord servers share one unified community hub or separate communities (up to 10 on Pro).'}
                   </p>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={isSavingMode}
                       onClick={() => handleToggleCommunityMode('unified')}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold ${
                         (effectiveWorkspace?.communityMode || 'unified') === 'unified'
                           ? 'border-indigo-500 bg-indigo-600/25 text-white'
                           : 'border-slate-700 bg-slate-900 text-slate-300'
                       }`}
                     >
-                      Unified Community
+                      {isRtl ? 'مجتمع موحد' : 'Unified Community'}
                     </button>
                     <button
                       type="button"
-                      disabled={isSavingMode || !isPro}
-                      onClick={() => handleToggleCommunityMode('separate')}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-50 ${
+                      disabled={isSavingMode}
+                      onClick={() => {
+                        if (!isPro) {
+                          setBillingStatusNote(
+                            isRtl
+                              ? 'تعدد المجتمعات المنفصلة يتطلب باقة Community Pro. قم بالترقية أدناه أو أبقِ الأهداف في مجتمع موحد.'
+                              : 'Multiple separate communities require Community Pro. Upgrade below or use Unified Community mode.'
+                          );
+                          return;
+                        }
+                        void handleToggleCommunityMode('separate');
+                      }}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold ${
                         effectiveWorkspace?.communityMode === 'separate'
                           ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                          : 'border-slate-700 bg-slate-900 text-slate-300'
+                          : !isPro
+                            ? 'border-slate-800 bg-slate-900/60 text-slate-400'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
                       }`}
                     >
-                      Separate Communities {isPro ? '' : '(Pro)'}
+                      {isRtl
+                        ? `مجتمعات منفصلة${isPro ? '' : ' (Pro)'}`
+                        : `Separate Communities${isPro ? '' : ' (Pro)'}`}
                     </button>
                   </div>
                 </div>
@@ -1039,23 +1058,23 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <ul className="space-y-2.5 text-xs text-slate-300">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span><strong>1 Community</strong> across owner workspace</span>
+                    <span>{isRtl ? 'مجتمع واحد (1 Community) لمساحة المالك' : '1 Community across owner workspace'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span><strong>1 Telegram group</strong> &amp; <strong>1 Discord server</strong></span>
+                    <span>{isRtl ? 'مجموعة تيلغرام واحدة (1) وخادم ديسكورد واحد (1)' : '1 Telegram group & 1 Discord server'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Up to <strong>100 Monthly Active Members</strong> (owner exempt)</span>
+                    <span>{isRtl ? 'حتى 100 عضو نشط شهرياً (المالك معفى من العد)' : 'Up to 100 Monthly Active Members (owner exempt)'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Core platform &amp; Telegram / Discord bot commands</span>
+                    <span>{isRtl ? 'المنصة الأساسية وبوتا تيلغرام وديسكورد' : 'Core platform & Telegram / Discord bot commands'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Includes &ldquo;Powered by Community OS&rdquo; badge</span>
+                    <span>{isRtl ? 'يتضمن شارة «Powered by Community OS»' : 'Includes “Powered by Community OS” badge'}</span>
                   </li>
                 </ul>
               </div>
@@ -1112,27 +1131,27 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <ul className="space-y-2.5 text-xs text-slate-200">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>Up to <strong>1,000 Monthly Active Members</strong> (10x workspace capacity)</span>
+                    <span>{isRtl ? 'حتى 1,000 عضو نشط شهرياً (10 أضعاف)' : 'Up to 1,000 Monthly Active Members (10x workspace capacity)'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>Up to <strong>5 Telegram groups</strong> &amp; <strong>5 Discord servers</strong></span>
+                    <span>{isRtl ? 'حتى 5 مجموعات تيلغرام و5 خوادم ديسكورد' : 'Up to 5 Telegram groups & 5 Discord servers'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>Create &amp; govern up to <strong>10 communities</strong> (unified or separate mode)</span>
+                    <span>{isRtl ? 'إنشاء وإدارة حتى 10 مجتمعات (موحدة أو منفصلة)' : 'Create & govern up to 10 communities (unified or separate mode)'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span><strong>Scheduled publishing</strong>, automations &amp; advanced analytics</span>
+                    <span>{isRtl ? 'النشر المجدول والأتمتة والتحليلات المتقدمة' : 'Scheduled publishing, automations & advanced analytics'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span><strong>TrustGraph, Community Shield</strong>, API keys, webhooks &amp; CSV exports</span>
+                    <span>{isRtl ? 'شبكة الثقة والحماية ومفاتيح API وWebhooks وتصدير CSV' : 'TrustGraph, Community Shield, API keys, webhooks & CSV exports'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span><strong>Custom branding</strong> (remove Community OS badge)</span>
+                    <span>{isRtl ? 'هوية مخصصة (إزالة شارة المنصة)' : 'Custom branding (remove Community OS badge)'}</span>
                   </li>
                 </ul>
               </div>

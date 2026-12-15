@@ -46,6 +46,12 @@ interface TelegramWebAppInstance {
       language_code?: string;
     };
     start_param?: string;
+    chat_type?: string;
+    chat?: {
+      id?: number;
+      type?: string;
+      title?: string;
+    };
   };
   ready?: () => void;
   expand?: () => void;
@@ -228,6 +234,16 @@ export default function TelegramMiniAppPage() {
   const [evidenceUrl, setEvidenceUrl] = useState('');
   const [evidenceNote, setEvidenceNote] = useState('');
 
+  const [showNewPoll, setShowNewPoll] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptionsText, setPollOptionsText] = useState('');
+
+  const [groupLaunchInfo, setGroupLaunchInfo] = useState<{
+    groupTitle?: string;
+    groupChatId?: string;
+    launchedFromGroup: boolean;
+  } | null>(null);
+
   const isAr = lang === 'ar';
 
   const scrollChatToBottom = useCallback(() => {
@@ -326,9 +342,6 @@ export default function TelegramMiniAppPage() {
     try {
       const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
       const urlCommId = params?.get('comm') || params?.get('communityId') || undefined;
-      if (urlCommId) {
-        setSelectedCommId(urlCommId);
-      }
 
       const tg =
         typeof window !== 'undefined'
@@ -337,10 +350,26 @@ export default function TelegramMiniAppPage() {
       tg?.ready?.();
       tg?.expand?.();
 
+      const startParam =
+        (tg?.initDataUnsafe?.start_param || params?.get('tgWebAppStartParam') || '').trim() || undefined;
+      if (urlCommId) {
+        setSelectedCommId(urlCommId);
+      }
+
       const tgLang = tg?.initDataUnsafe?.user?.language_code;
       const initialLang: Language = tgLang && tgLang.toLowerCase().startsWith('ar') ? 'ar' : 'en';
       if (initialLang === 'ar') {
         setLang('ar');
+      }
+
+      const unsafeChat = tg?.initDataUnsafe?.chat;
+      const unsafeChatType = (unsafeChat?.type || tg?.initDataUnsafe?.chat_type || '').toLowerCase();
+      if (unsafeChatType === 'group' || unsafeChatType === 'supergroup') {
+        setGroupLaunchInfo({
+          launchedFromGroup: true,
+          groupChatId: unsafeChat?.id ? String(unsafeChat.id) : undefined,
+          groupTitle: unsafeChat?.title || undefined
+        });
       }
 
       const initData = (tg?.initData || '').trim();
@@ -351,7 +380,8 @@ export default function TelegramMiniAppPage() {
           credentials: 'include',
           body: JSON.stringify({
             initData,
-            communityId: urlCommId || tg?.initDataUnsafe?.start_param
+            communityId: urlCommId || startParam,
+            startParam
           })
         });
         const authJson = (await authRes.json()) as any;
@@ -360,7 +390,17 @@ export default function TelegramMiniAppPage() {
           setIsBooting(false);
           return;
         }
+        if (authJson.launchedFromGroup || authJson.groupChatId) {
+          setGroupLaunchInfo({
+            launchedFromGroup: Boolean(authJson.launchedFromGroup),
+            groupChatId: authJson.groupChatId || undefined,
+            groupTitle: authJson.groupTitle || undefined
+          });
+        }
         const resolvedComm = authJson.communityId || urlCommId || '';
+        if (resolvedComm) {
+          setSelectedCommId(resolvedComm);
+        }
         await loadWorkspace(resolvedComm);
         await loadAgentGreeting(resolvedComm, initialLang, true);
       } else {
@@ -639,12 +679,55 @@ export default function TelegramMiniAppPage() {
     }
   };
 
+  const handleCreatePoll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommId || !pollQuestion.trim()) return;
+    const opts = pollOptionsText
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    if (opts.length < 2) {
+      setFeedback({
+        type: 'error',
+        text: isAr ? 'أدخل خيارين على الأقل مفصولين بسطر أو فاصلة.' : 'Please provide at least 2 options.'
+      });
+      return;
+    }
+    const ok = await callAction(
+      'create_poll',
+      {
+        communityId: selectedCommId,
+        question: pollQuestion.trim(),
+        alternatives: opts.map((text) => ({ text }))
+      },
+      isAr ? 'تم نشر التصويت بنجاح.' : 'Poll published.'
+    );
+    if (ok) {
+      setPollQuestion('');
+      setPollOptionsText('');
+      setShowNewPoll(false);
+    }
+  };
+
+  const formatCommunityOptionLabel = (c: Community): string => {
+    const tags: string[] = [];
+    if (c.telegramConfig?.connected) {
+      tags.push(`TG${c.telegramConfig.groupTitle ? `: ${c.telegramConfig.groupTitle}` : ''}`);
+    }
+    if (c.discordConfig?.connected) {
+      tags.push(`DC${c.discordConfig.serverName ? `: ${c.discordConfig.serverName}` : ''}`);
+    }
+    return tags.length > 0 ? `${c.name} (${tags.join(' | ')})` : c.name;
+  };
+
   const activeCommunity = communities.find((c) => c.id === selectedCommId) || null;
   const unreadNotifs = notifications.filter((n) => !n.read).length;
 
   const quickCommands = isAr
     ? [
         { label: '🏠 المركز', cmd: '/hub' },
+        ...(communities.length > 1 ? [{ label: '🔄 تبديل المجموعة', cmd: '/switch' }] : []),
         { label: '🆘 الطلبات', cmd: '/requests' },
         { label: '➕ طلب مساعدة', cmd: '/help_request' },
         { label: '🎯 مهامي', cmd: '/mytasks' },
@@ -657,6 +740,7 @@ export default function TelegramMiniAppPage() {
       ]
     : [
         { label: '🏠 Hub', cmd: '/hub' },
+        ...(communities.length > 1 ? [{ label: '🔄 Switch Group', cmd: '/switch' }] : []),
         { label: '🆘 Requests', cmd: '/requests' },
         { label: '➕ New Request', cmd: '/help_request' },
         { label: '🎯 My Tasks', cmd: '/mytasks' },
@@ -667,6 +751,11 @@ export default function TelegramMiniAppPage() {
         { label: '🎖️ Passport', cmd: '/passport' },
         { label: '📌 Commitments', cmd: '/commitments' }
       ];
+
+  const syncedGroupLabel =
+    groupLaunchInfo?.groupTitle ||
+    activeCommunity?.telegramConfig?.groupTitle ||
+    (groupLaunchInfo?.groupChatId ? `#${groupLaunchInfo.groupChatId}` : undefined);
 
   const renderBotAgentPanel = () => (
     <section
@@ -680,8 +769,21 @@ export default function TelegramMiniAppPage() {
             <Bot className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-white truncate">
-              {isAr ? 'وكيل بوت المجتمع' : 'Community Bot Agent'}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-semibold text-white truncate">
+                {isAr ? 'وكيل بوت المجتمع' : 'Community Bot Agent'}
+              </span>
+              {(groupLaunchInfo?.launchedFromGroup || activeCommunity?.telegramConfig?.connected) && (
+                <span className="inline-flex items-center rounded border border-emerald-700/50 bg-emerald-950/40 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 shrink-0">
+                  {syncedGroupLabel
+                    ? isAr
+                      ? `متزامن: ${syncedGroupLabel}`
+                      : `Group: ${syncedGroupLabel}`
+                    : isAr
+                    ? 'متزامن مع المجموعة'
+                    : 'Group Synced'}
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-slate-400 truncate">
               {activeCommunity
@@ -692,16 +794,29 @@ export default function TelegramMiniAppPage() {
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => loadAgentGreeting(selectedCommId, lang, true)}
-          disabled={isAgentBusy}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white min-h-[36px]"
-          title={isAr ? 'إعادة فتح القائمة الرئيسية' : 'Reset to Hub Menu'}
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          <span>{isAr ? 'القائمة' : 'Menu'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {communities.length > 1 && (
+            <button
+              type="button"
+              onClick={() => sendAgentCommand('/switch')}
+              disabled={isAgentBusy}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-700/60 bg-sky-950/40 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-900/50 min-h-[36px]"
+              title={isAr ? 'تبديل المجموعة أو الخادم' : 'Switch Group / Server'}
+            >
+              <span>🔄 {isAr ? 'تبديل' : 'Switch'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => loadAgentGreeting(selectedCommId, lang, true)}
+            disabled={isAgentBusy}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white min-h-[36px]"
+            title={isAr ? 'إعادة فتح القائمة الرئيسية' : 'Reset to Hub Menu'}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{isAr ? 'القائمة' : 'Menu'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Chat Stream */}
@@ -1052,9 +1167,57 @@ export default function TelegramMiniAppPage() {
     if (tabToRender === 'polls') {
       return (
         <div className="space-y-3">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-            {isAr ? `استطلاعات Poll2Plan (${polls.length})` : `Poll2Plan Polls (${polls.length})`}
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              {isAr ? `استطلاعات Poll2Plan (${polls.length})` : `Poll2Plan Polls (${polls.length})`}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowNewPoll((p) => !p)}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isAr ? 'تصويت جديد' : 'New Poll'}</span>
+            </button>
+          </div>
+
+          {showNewPoll && (
+            <form onSubmit={handleCreatePoll} className="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2.5">
+              <input
+                type="text"
+                required
+                value={pollQuestion}
+                onChange={(e) => setPollQuestion(e.target.value)}
+                placeholder={isAr ? 'سؤال التصويت...' : 'Poll question...'}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-xs text-white"
+              />
+              <textarea
+                rows={3}
+                required
+                value={pollOptionsText}
+                onChange={(e) => setPollOptionsText(e.target.value)}
+                placeholder={
+                  isAr
+                    ? 'الخيارات (خيار في كل سطر أو مفصولة بفاصلة)...'
+                    : 'Options (one per line or comma-separated)...'
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewPoll(false)}
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 min-h-[40px]"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button type="submit" className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white min-h-[40px]">
+                  {isAr ? 'نشر التصويت' : 'Publish Poll'}
+                </button>
+              </div>
+            </form>
+          )}
+
           {polls.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
               {isAr ? 'لا توجد استطلاعات حالياً.' : 'No polls in this community yet.'}
@@ -1289,11 +1452,11 @@ export default function TelegramMiniAppPage() {
                 loadWorkspace(nextId);
                 loadAgentGreeting(nextId, lang, true);
               }}
-              className="hidden sm:block rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-white max-w-[160px]"
+              className="hidden sm:block rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-white max-w-[220px]"
             >
               {communities.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}
+                  {formatCommunityOptionLabel(c)}
                 </option>
               ))}
             </select>
@@ -1360,11 +1523,11 @@ export default function TelegramMiniAppPage() {
                   loadWorkspace(nextId);
                   loadAgentGreeting(nextId, lang, true);
                 }}
-                className="sm:hidden w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white min-h-[40px]"
+                className="sm:hidden w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white min-h-[42px]"
               >
                 {communities.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {formatCommunityOptionLabel(c)}
                   </option>
                 ))}
               </select>

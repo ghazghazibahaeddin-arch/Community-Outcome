@@ -114,6 +114,18 @@ const DISCORD_SLASH_COMMANDS = [
     description: 'Privately view your submitted contributions, requests, and offers'
   },
   {
+    name: 'offers',
+    description: 'Inspect open helper offers and accept or decline proposals'
+  },
+  {
+    name: 'commitments',
+    description: 'View and fulfill active PromiseGraph commitments'
+  },
+  {
+    name: 'switch',
+    description: 'Switch your active community across linked servers and groups'
+  },
+  {
     name: 'notifications',
     description: 'Privately view your Community OS inbox and unread alerts'
   },
@@ -132,6 +144,137 @@ const DISCORD_SLASH_COMMANDS = [
       {
         name: 'code',
         description: 'Optional one-time OS-XXXX code generated in Member Space',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'portfolio',
+    description: 'View and publish verified outcomes in your Outcome Portfolio',
+    options: [
+      {
+        name: 'title',
+        description: 'Optional outcome title to log directly (omit to view or open modal)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'result',
+        description: 'Delivered outcome summary',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'evidence_url',
+        description: 'Optional public https:// evidence URL',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'trust',
+    description: 'TrustGraph mutual attestations — inspect, create, or co-sign peer attestations',
+    options: [
+      {
+        name: 'counterparty',
+        description: 'Member @username or user ID (omit to view attestations)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'objective',
+        description: 'Shared deliverable or collaboration objective',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'statement',
+        description: 'Attestation statement',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'disputes',
+    description: 'File, review, resolve, or appeal community disputes',
+    options: [
+      {
+        name: 'reason',
+        description: 'Optional dispute summary (omit to inspect open disputes)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'contribution_id',
+        description: 'Optional contribution ID under dispute',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'shield',
+    description: 'Community Shield moderation queue & member actions (warn/suspend/reinstate)',
+    options: [
+      {
+        name: 'action',
+        description: 'Moderation action to run (moderators/owners only)',
+        type: 3,
+        required: false,
+        choices: [
+          { name: 'Warn Member', value: 'warn' },
+          { name: 'Suspend Member', value: 'suspend' },
+          { name: 'Reinstate Member', value: 'reinstate' }
+        ]
+      },
+      {
+        name: 'target',
+        description: 'Target member @username, name, or user ID',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'reason',
+        description: 'Moderation rationale',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'knowledge',
+    description: 'Search Community OS knowledge base & trusted source cards or publish an article',
+    options: [
+      {
+        name: 'query',
+        description: 'Optional search term (omit to browse latest guides)',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'event-create',
+    description: 'Schedule a new community event and notify channels (organizers & staff)',
+    options: [
+      {
+        name: 'title',
+        description: 'Event title (omit to open interactive modal)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'date',
+        description: 'Event date/time (e.g. 2026-12-20 18:00 UTC)',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'location',
+        description: 'Location or Voice/Meeting link',
         type: 3,
         required: false
       }

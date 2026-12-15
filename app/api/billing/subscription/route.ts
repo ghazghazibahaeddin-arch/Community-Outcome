@@ -22,10 +22,17 @@ import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 
+function jsonNoStore(body: unknown, init?: { status?: number }): NextResponse {
+  return NextResponse.json(body, {
+    status: init?.status ?? 200,
+    headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+  });
+}
+
 /**
  * GET /api/billing/subscription?communityId=comm_devforge
  * Returns live Whop pricing (via @whop/sdk when configured), workspace summary,
- * active subscription tier, limits, entitlement breakdown, and Whop checkout URL.
+ * active subscription tier, limits, entitlement breakdown, and owner-only Whop checkout URL.
  */
 export async function GET(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
@@ -51,7 +58,7 @@ export async function GET(req: NextRequest, _context?: any) {
     };
 
     if (requestedCommunityId === 'comm_preview') {
-      return NextResponse.json({
+      return jsonNoStore({
         success: true,
         communityId: 'comm_preview',
         scopeKey: null,
@@ -80,7 +87,7 @@ export async function GET(req: NextRequest, _context?: any) {
     }
 
     if (!authUser) {
-      return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+      return jsonNoStore({ success: false, error: 'Authentication required' }, { status: 401 });
     }
 
     const db = getDatabase();
@@ -91,9 +98,34 @@ export async function GET(req: NextRequest, _context?: any) {
         : ownedCommunities[0]?.id || '';
 
     if (!resolvedCommunityId) {
+      const canProvisionOwnerBilling =
+        authUser.platformRole === 'community_owner' || authUser.platformRole === 'platform_admin';
+      if (!canProvisionOwnerBilling) {
+        return jsonNoStore({
+          success: true,
+          communityId: null,
+          scopeKey: null,
+          isOwner: false,
+          userRole: 'member',
+          subscription: null,
+          entitlements: null,
+          pricing: {
+            ...pricing,
+            tier: 'free',
+            priceMonthlyUsd: 0
+          },
+          workspaceSummary: null,
+          targets: [],
+          ownedCommunities: [],
+          plans: dynamicPlans,
+          checkout: null,
+          memberSafeNotice: 'Community membership is always free ($0). Billing and Pro upgrades are restricted to community owners.'
+        });
+      }
+
       const workspaceSummary = getBillingWorkspaceSummary(authUser.id);
       const targets = getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency);
-      return NextResponse.json({
+      return jsonNoStore({
         success: true,
         communityId: null,
         scopeKey: null,
@@ -123,20 +155,20 @@ export async function GET(req: NextRequest, _context?: any) {
 
     const community = dbOperations.getCommunityById(resolvedCommunityId);
     if (!community) {
-      return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+      return jsonNoStore({ success: false, error: 'Community not found' }, { status: 404 });
     }
 
     const userRole = getUserRoleInCommunity(authUser.id, resolvedCommunityId);
     if (userRole === 'guest' && authUser.platformRole !== 'platform_admin') {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, error: 'Forbidden: active community membership required' },
         { status: 403 }
       );
     }
 
-    const isOwner = ['platform_admin', 'community_owner', 'admin'].includes(userRole);
+    const isOwner = authUser.platformRole === 'platform_admin' || community.ownerId === authUser.id;
     if (!isOwner) {
-      return NextResponse.json({
+      return jsonNoStore({
         success: true,
         communityId: resolvedCommunityId,
         scopeKey: null,
@@ -178,7 +210,7 @@ export async function GET(req: NextRequest, _context?: any) {
               )
             );
       if (!validOnCommunity) {
-        return NextResponse.json(
+        return jsonNoStore(
           { success: false, error: 'Selected Discord server or Telegram group does not belong to this community' },
           { status: 403 }
         );
@@ -206,7 +238,7 @@ export async function GET(req: NextRequest, _context?: any) {
       ownerId
     )}&email=${encodeURIComponent(authUser.email || '')}`;
 
-    return NextResponse.json({
+    return jsonNoStore({
       success: true,
       communityId: resolvedCommunityId,
       scopeKey: parsedScope.canonicalKey,
@@ -234,13 +266,13 @@ export async function GET(req: NextRequest, _context?: any) {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return jsonNoStore({ success: false, error: message }, { status: 500 });
   }
 }
 
 /**
  * POST /api/billing/subscription
- * Actions:
+ * Owner-only billing actions:
  * - 'create_checkout' (default): Create tracked PendingCheckout & @whop/sdk checkout configuration
  * - 'set_community_mode': Toggle 'unified' vs 'separate' communities in Owner Workspace
  * - 'select_active_connections': Choose which Telegram groups / Discord servers stay active within plan caps
@@ -250,13 +282,13 @@ export async function POST(req: NextRequest, _context?: any) {
   try {
     const csrf = verifyCsrfProtection(req, env);
     if (!csrf.valid) {
-      return NextResponse.json({ success: false, error: csrf.reason || 'CSRF protection failed' }, { status: 403 });
+      return jsonNoStore({ success: false, error: csrf.reason || 'CSRF protection failed' }, { status: 403 });
     }
 
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req, env);
     if (!authUser) {
-      return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+      return jsonNoStore({ success: false, error: 'Authentication required' }, { status: 401 });
     }
 
     const parsedBody = await safeParseJsonBody<{
@@ -269,20 +301,23 @@ export async function POST(req: NextRequest, _context?: any) {
       returnUrl?: string;
     }>(req);
     if (!parsedBody.ok) {
-      return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+      return jsonNoStore({ success: false, error: parsedBody.error }, { status: 400 });
     }
     const body = parsedBody.data;
     const action = String(body.action || 'create_checkout').trim();
 
     if (action === 'set_community_mode') {
-      const requestedMode = body.communityMode === 'separate' ? 'separate' : 'unified';
       const db = getDatabase();
       const owned = (db.communities || []).filter((c) => c.ownerId === authUser.id);
+      if (owned.length === 0 && authUser.platformRole !== 'community_owner' && authUser.platformRole !== 'platform_admin') {
+        return jsonNoStore({ success: false, error: 'Only community owners can manage workspace billing mode' }, { status: 403 });
+      }
+      const requestedMode = body.communityMode === 'separate' ? 'separate' : 'unified';
       if (requestedMode === 'separate' && owned.length > 1) {
         const entitlement = verifyCommunityEntitlement(owned[0].id, 'create_community');
         const wsSummary = getBillingWorkspaceSummary(authUser.id);
         if (wsSummary.effectiveTier !== 'pro' && !entitlement.allowed) {
-          return NextResponse.json(
+          return jsonNoStore(
             {
               success: false,
               error: 'Multiple separate communities require Community Pro.',
@@ -295,12 +330,12 @@ export async function POST(req: NextRequest, _context?: any) {
       const res = dbOperations.setWorkspaceCommunityMode(authUser.id, requestedMode);
       const persistRes = await persistDatabaseNow(env);
       if (!persistRes.ok) {
-        return NextResponse.json(
+        return jsonNoStore(
           { success: false, error: persistRes.error || 'Persistent database sync failed' },
           { status: 503 }
         );
       }
-      return NextResponse.json({
+      return jsonNoStore({
         success: true,
         workspace: res.workspace,
         workspaceSummary: getBillingWorkspaceSummary(authUser.id),
@@ -309,42 +344,47 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     if (action === 'select_active_connections') {
+      const db = getDatabase();
+      const owned = (db.communities || []).filter((c) => c.ownerId === authUser.id);
+      if (owned.length === 0 && authUser.platformRole !== 'community_owner' && authUser.platformRole !== 'platform_admin') {
+        return jsonNoStore({ success: false, error: 'Only community owners can manage active platform connections' }, { status: 403 });
+      }
       const updateRes = dbOperations.setWorkspaceActiveConnections(authUser.id, {
         activeTelegramGroupIds: Array.isArray(body.activeTelegramGroupIds) ? body.activeTelegramGroupIds : undefined,
         activeDiscordServerIds: Array.isArray(body.activeDiscordServerIds) ? body.activeDiscordServerIds : undefined
       });
       if (!updateRes.success) {
-        return NextResponse.json({ success: false, error: updateRes.error || 'Failed to update active connections' }, { status: 400 });
+        return jsonNoStore({ success: false, error: updateRes.error || 'Failed to update active connections' }, { status: 400 });
       }
       const persistRes = await persistDatabaseNow(env);
       if (!persistRes.ok) {
-        return NextResponse.json(
+        return jsonNoStore(
           { success: false, error: persistRes.error || 'Persistent database sync failed' },
           { status: 503 }
         );
       }
-      return NextResponse.json({
+      return jsonNoStore({
         success: true,
         workspace: updateRes.workspace,
         workspaceSummary: getBillingWorkspaceSummary(authUser.id)
       });
     }
 
-    // Default action: 'create_checkout'
+    // Default action: 'create_checkout' — Owner-only
     const communityId = String(body.communityId || '').trim();
     if (!communityId) {
-      return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+      return jsonNoStore({ success: false, error: 'communityId is required' }, { status: 400 });
     }
 
     const community = dbOperations.getCommunityById(communityId);
     if (!community) {
-      return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+      return jsonNoStore({ success: false, error: 'Community not found' }, { status: 404 });
     }
 
-    const role = getUserRoleInCommunity(authUser.id, communityId);
-    if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
-      return NextResponse.json(
-        { success: false, error: 'Only community owners or admins can initiate Pro checkout' },
+    const isActualOwner = authUser.platformRole === 'platform_admin' || community.ownerId === authUser.id;
+    if (!isActualOwner) {
+      return jsonNoStore(
+        { success: false, error: 'Only the community owner can initiate Pro checkout' },
         { status: 403 }
       );
     }
@@ -370,7 +410,7 @@ export async function POST(req: NextRequest, _context?: any) {
               )
             );
       if (!validOnCommunity) {
-        return NextResponse.json(
+        return jsonNoStore(
           { success: false, error: 'Selected Discord server or Telegram group does not belong to this community' },
           { status: 403 }
         );
@@ -387,13 +427,13 @@ export async function POST(req: NextRequest, _context?: any) {
     });
     const persistRes = await persistDatabaseNow(env);
     if (!persistRes.ok) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, error: persistRes.error || 'Persistent database sync failed' },
         { status: 503 }
       );
     }
 
-    return NextResponse.json({
+    return jsonNoStore({
       success: true,
       scopeKey: parsedScope.canonicalKey,
       checkoutId: sessionRes.checkoutId,
@@ -404,6 +444,6 @@ export async function POST(req: NextRequest, _context?: any) {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return jsonNoStore({ success: false, error: message }, { status: 500 });
   }
 }

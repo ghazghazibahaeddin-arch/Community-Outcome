@@ -69,8 +69,16 @@ import {
   Layers,
   Crown
 } from 'lucide-react';
-import { CommunityConnectionCenter } from './CommunityConnectionCenter';
-import { PricingPlansSection } from './PricingPlansSection';
+import dynamic from 'next/dynamic';
+
+const CommunityConnectionCenter = dynamic(
+  () => import('./CommunityConnectionCenter').then((m) => m.CommunityConnectionCenter),
+  { ssr: false }
+);
+const PricingPlansSection = dynamic(
+  () => import('./PricingPlansSection').then((m) => m.PricingPlansSection),
+  { ssr: false }
+);
 
 interface OwnerWorkspaceProps {
   community: Community;
@@ -158,7 +166,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   outboundWebhooks = [],
   webhookDeliveries = [],
   ownerActionItems,
-  dataMode,
+  dataMode: _dataMode,
   lang,
   subscription,
   entitlements,
@@ -203,7 +211,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   }, [initialSection]);
 
   // General Action Feedback
-  const [isResettingData, setIsResettingData] = useState<boolean>(false);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -231,7 +238,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   const [annMessage, setAnnMessage] = useState<string>('');
   const [annCategory, setAnnCategory] = useState<'update' | 'urgent' | 'bounty' | 'event'>('update');
   const [annPinned, setAnnPinned] = useState<boolean>(false);
-  const [annChannels, setAnnChannels] = useState({ inApp: true, discord: true, telegram: true });
+  const [annChannels, setAnnChannels] = useState({
+    inApp: true,
+    discord: Boolean(community.discordConfig?.connected),
+    telegram: Boolean(community.telegramConfig?.connected)
+  });
 
   // Direct Task / Bounty Creator State
   const [showTaskForm, setShowTaskForm] = useState<boolean>(false);
@@ -308,7 +319,21 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   const [schedTitle, setSchedTitle] = useState<string>('');
   const [schedMessage, setSchedMessage] = useState<string>('');
   const [schedTime, setSchedTime] = useState<string>(() => new Date(Date.now() + 3600000).toISOString().slice(0, 16));
-  const [schedChannels, setSchedChannels] = useState({ inApp: true, discord: true, telegram: true });
+  const [schedChannels, setSchedChannels] = useState({
+    inApp: true,
+    discord: Boolean(community.discordConfig?.connected),
+    telegram: Boolean(community.telegramConfig?.connected)
+  });
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const hasDc = Boolean(community.discordConfig?.connected);
+      const hasTg = Boolean(community.telegramConfig?.connected);
+      setAnnChannels({ inApp: true, discord: hasDc, telegram: hasTg });
+      setSchedChannels({ inApp: true, discord: hasDc, telegram: hasTg });
+    }, 0);
+    return () => clearTimeout(t);
+  }, [community.id, community.discordConfig?.connected, community.telegramConfig?.connected]);
 
   const [newApiKeyName, setNewApiKeyName] = useState<string>('');
   const [revealedApiKey, setRevealedApiKey] = useState<string | null>(null);
@@ -760,23 +785,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     }
   };
 
-  const handleToggleDataMode = async (targetMode: DataMode) => {
-    setIsResettingData(true);
-    setActionFeedback(null);
-    try {
-      if (targetMode === 'production') {
-        await callApiAction('reset_to_clean_production', { communityId: community.id });
-      } else {
-        await callApiAction('restore_demo_seed', {});
-      }
-      onRefresh();
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', text: err?.message || 'Failed to switch data mode.' });
-    } finally {
-      setIsResettingData(false);
-    }
-  };
-
   // Pro Studio Handlers
   const handleCreateScheduledPost = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1163,28 +1171,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               <span>{lang === 'ar' ? 'الانتقال لمساحة العضو' : 'Switch to Member Space'}</span>
             </button>
           )}
-          {process.env.NODE_ENV !== 'production' && (
-            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs font-mono shrink-0">
-              <button
-                onClick={() => handleToggleDataMode('demo')}
-                disabled={isResettingData || dataMode === 'demo'}
-                className={`px-3 py-1 rounded whitespace-nowrap transition-colors ${
-                  dataMode === 'demo' ? 'bg-amber-950/60 text-amber-300 font-bold border border-amber-800/40' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Demo Sandbox
-              </button>
-              <button
-                onClick={() => handleToggleDataMode('production')}
-                disabled={isResettingData || dataMode === 'production'}
-                className={`px-3 py-1 rounded whitespace-nowrap transition-colors ${
-                  dataMode === 'production' ? 'bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-800/40' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Clean Production
-              </button>
-            </div>
-          )}
         </div>
       </div>
 
@@ -1535,23 +1521,25 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   onChange={(e) => setAnnChannels((p) => ({ ...p, inApp: e.target.checked }))}
                 />
               </label>
-              <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
+              <label className={`flex items-center justify-between text-xs ${community.discordConfig?.connected ? 'text-slate-300 cursor-pointer' : 'text-slate-500 cursor-not-allowed'}`}>
                 <span>
                   Discord Channel ({community.discordConfig?.connected ? `#${community.discordConfig.channelId || 'linked'}` : 'Not linked'})
                 </span>
                 <input
                   type="checkbox"
-                  checked={annChannels.discord}
+                  disabled={!community.discordConfig?.connected}
+                  checked={annChannels.discord && Boolean(community.discordConfig?.connected)}
                   onChange={(e) => setAnnChannels((p) => ({ ...p, discord: e.target.checked }))}
                 />
               </label>
-              <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
+              <label className={`flex items-center justify-between text-xs ${community.telegramConfig?.connected ? 'text-slate-300 cursor-pointer' : 'text-slate-500 cursor-not-allowed'}`}>
                 <span>
                   Telegram Group ({community.telegramConfig?.connected ? community.telegramConfig.groupTitle : 'Not linked'})
                 </span>
                 <input
                   type="checkbox"
-                  checked={annChannels.telegram}
+                  disabled={!community.telegramConfig?.connected}
+                  checked={annChannels.telegram && Boolean(community.telegramConfig?.connected)}
                   onChange={(e) => setAnnChannels((p) => ({ ...p, telegram: e.target.checked }))}
                 />
               </label>
@@ -2921,18 +2909,20 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   />
                   <span>In-App</span>
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
+                <label className={`flex items-center gap-1.5 ${community.discordConfig?.connected ? 'text-slate-300 cursor-pointer' : 'text-slate-500 cursor-not-allowed'}`}>
                   <input
                     type="checkbox"
-                    checked={schedChannels.discord}
+                    disabled={!community.discordConfig?.connected}
+                    checked={schedChannels.discord && Boolean(community.discordConfig?.connected)}
                     onChange={(e) => setSchedChannels((p) => ({ ...p, discord: e.target.checked }))}
                   />
                   <span>Discord</span>
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
+                <label className={`flex items-center gap-1.5 ${community.telegramConfig?.connected ? 'text-slate-300 cursor-pointer' : 'text-slate-500 cursor-not-allowed'}`}>
                   <input
                     type="checkbox"
-                    checked={schedChannels.telegram}
+                    disabled={!community.telegramConfig?.connected}
+                    checked={schedChannels.telegram && Boolean(community.telegramConfig?.connected)}
                     onChange={(e) => setSchedChannels((p) => ({ ...p, telegram: e.target.checked }))}
                   />
                   <span>Telegram</span>

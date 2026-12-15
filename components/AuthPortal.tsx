@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { Language, User } from '@/lib/types';
 import {
   ShieldCheck,
-  Shield,
   Lock,
   Mail,
   User as UserIcon,
@@ -35,7 +34,7 @@ interface AuthPortalProps {
     user: User,
     defaultWorkspace: 'owner' | 'member',
     isNewSignup?: boolean,
-    details?: { communityName?: string; inviteCode?: string }
+    details?: { communityName?: string; inviteCode?: string; provider?: 'telegram' | 'discord' | 'email' }
   ) => void;
   discordInstallUrl?: string;
   initialMode?: 'login' | 'signup';
@@ -166,7 +165,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       setSuccessMessage(isRtl ? 'تم تسجيل الدخول بنجاح! جاري التوجيه...' : 'Authenticated successfully! Redirecting...');
       const user = data.user;
       setTimeout(() => {
-        onAuthenticated(user, selectedIntent, false);
+        onAuthenticated(user, selectedIntent, false, { provider: 'email' });
       }, 300);
     } catch (err: any) {
       setErrorMessage(err.message || (isRtl ? 'حدث خطأ في الاتصال' : 'Connection error during authentication.'));
@@ -214,7 +213,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       setSuccessMessage(isRtl ? 'تم إنشاء الحساب بنجاح! مرحباً بك في Community OS' : 'Account created successfully! Welcome to Community OS.');
       const user = data.user;
       setTimeout(() => {
-        onAuthenticated(user, selectedIntent, true);
+        onAuthenticated(user, selectedIntent, true, { provider: 'email' });
       }, 300);
     } catch (err: any) {
       setErrorMessage(err.message || (isRtl ? 'حدث خطأ أثناء التسجيل' : 'An error occurred during registration.'));
@@ -341,9 +340,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       </nav>
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-8 lg:py-10 grid lg:grid-cols-12 gap-10 items-start lg:items-center">
-        {/* Left Column: Product Value Proposition */}
-        <div className="lg:col-span-6 space-y-6">
+      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-5 sm:py-8 lg:py-10 grid lg:grid-cols-12 gap-6 lg:gap-10 items-start lg:items-center">
+        {/* Left Column on Desktop (Shown below Auth Card on Mobile) */}
+        <div className="lg:col-span-6 order-2 lg:order-1 space-y-5">
           <div className="space-y-4">
             <div className="inline-flex items-center gap-2 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-300">
               <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
@@ -422,9 +421,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Organized Step-by-Step Authentication Card */}
-        <div className="lg:col-span-6">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/85 backdrop-blur-xl p-6 sm:p-7 shadow-2xl shadow-indigo-950/30 space-y-6">
+        {/* Right Column: Organized Step-by-Step Authentication Card (First on Mobile) */}
+        <div className="lg:col-span-6 order-1 lg:order-2">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 backdrop-blur-xl p-4 sm:p-7 shadow-2xl shadow-indigo-950/30 space-y-5">
             {/* STEP 1: SELECT ACCOUNT ROLE */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
@@ -521,14 +520,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     setErrorMessage(null);
                     onDismissExternalError?.();
                   }}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
+                  className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
                     entryMethod === 'telegram'
                       ? 'bg-[#229ED9]/25 text-[#6ecdf9] border border-[#229ED9]/50 shadow-sm'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <Send className="h-3.5 w-3.5 shrink-0" />
-                  <span>{isRtl ? 'تيلغرام فقط' : 'Telegram'}</span>
+                  <span>{isRtl ? 'تيلغرام' : 'Telegram'}</span>
                 </button>
 
                 <button
@@ -539,14 +538,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     setErrorMessage(null);
                     onDismissExternalError?.();
                   }}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
+                  className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
                     entryMethod === 'discord'
                       ? 'bg-[#5865F2]/25 text-[#a5b2ff] border border-[#5865F2]/50 shadow-sm'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <Bot className="h-3.5 w-3.5 shrink-0" />
-                  <span>{isRtl ? 'ديسكورد فقط' : 'Discord'}</span>
+                  <span>{isRtl ? 'ديسكورد' : 'Discord'}</span>
                 </button>
 
                 <button
@@ -557,14 +556,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     setErrorMessage(null);
                     onDismissExternalError?.();
                   }}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
+                  className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition-all whitespace-nowrap ${
                     entryMethod === 'email'
                       ? 'bg-indigo-600/30 text-white border border-indigo-500/50 shadow-sm'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <Mail className="h-3.5 w-3.5 shrink-0" />
-                  <span>{isRtl ? 'البريد الإلكتروني' : 'Email'}</span>
+                  <span>{isRtl ? 'البريد' : 'Email'}</span>
                 </button>
               </div>
             </div>
@@ -612,35 +611,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             {/* PLATFORM PANEL A: TELEGRAM ONLY                                */}
             {/* ============================================================== */}
             {entryMethod === 'telegram' && (
-              <div className="rounded-xl border border-[#229ED9]/35 bg-[#229ED9]/5 p-5 space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      <Send className="h-4 w-4 text-[#5dc5f7]" />
-                      <span>
-                        {isRtl
-                          ? `الدخول السريع عبر تيلغرام (${selectedIntent === 'owner' ? 'كصاحب جروب' : 'كعضو'})`
-                          : `Sign in with Telegram (${selectedIntent === 'owner' ? 'Group Owner' : 'Member'})`}
-                      </span>
-                    </h3>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      {entryTicket
-                        ? isRtl
-                          ? 'سجّل الدخول عبر تيليغرام (OpenID Connect) أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
-                          : 'Sign in with Telegram OpenID Connect below to verify your group membership and enter the exact community.'
-                        : isRtl
-                          ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر Telegram OpenID Connect (OIDC).'
-                          : 'Sign in or create your account and verify your Telegram identity via official Telegram OpenID Connect (OIDC).'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={openTelegramSetupInfo}
-                    title={isRtl ? 'إعدادات BotFather للويب' : 'Telegram BotFather Web Login Setup'}
-                    className="rounded-lg border border-[#229ED9]/30 bg-slate-950/70 hover:bg-slate-900 p-2 text-[#5dc5f7] shrink-0"
-                  >
-                    <Shield className="h-4 w-4" />
-                  </button>
+              <div className="rounded-xl border border-[#229ED9]/35 bg-[#229ED9]/5 p-4 sm:p-5 space-y-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Send className="h-4 w-4 text-[#5dc5f7]" />
+                    <span>
+                      {isRtl
+                        ? `الدخول السريع عبر تيلغرام (${selectedIntent === 'owner' ? 'كصاحب جروب' : 'كعضو'})`
+                        : `Sign in with Telegram (${selectedIntent === 'owner' ? 'Group Owner' : 'Member'})`}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {entryTicket
+                      ? isRtl
+                        ? 'سجّل الدخول عبر تيليغرام (OpenID Connect) أدناه للتحقق من عضويتك في المجموعة والدخول مباشرة إلى المجتمع.'
+                        : 'Sign in with Telegram OpenID Connect below to verify your group membership and enter the exact community.'
+                      : isRtl
+                        ? 'سيتم تسجيل دخولك أو إنشاء حسابك وربط معرف تيليغرام الخاص بك بأمان عبر Telegram OpenID Connect (OIDC).'
+                        : 'Sign in or create your account and verify your Telegram identity via official Telegram OpenID Connect (OIDC).'}
+                  </p>
                 </div>
 
                 <TelegramLoginButton
@@ -662,7 +651,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           : 'Telegram verified successfully! Opening your workspace...'
                       );
                       setTimeout(() => {
-                        onAuthenticated(res.user, selectedIntent, false);
+                        onAuthenticated(res.user, selectedIntent, false, { provider: 'telegram' });
                       }, 180);
                     } else {
                       window.location.assign(res.nextUrl || '/?tab=member');
@@ -678,13 +667,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   }}
                 />
 
-                <div className="flex items-center gap-2 text-[11px] text-slate-400 border-t border-[#229ED9]/20 pt-3">
-                  <Layers className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                  <span>
-                    {isRtl
-                      ? 'هل تريد إضافة ديسكورد لاحقاً؟ يمكنك ربط حساب ديسكورد في أي وقت من لوحة حسابك.'
-                      : 'Started with Telegram? You can add and link Discord anytime from your Connected Accounts panel.'}
-                  </span>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 border-t border-[#229ED9]/20 pt-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Layers className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                    <span>
+                      {isRtl
+                        ? 'يمكنك إضافة ديسكورد لاحقاً في أي وقت من لوحة حسابك.'
+                        : 'You can add Discord anytime later from Connected Accounts.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openTelegramSetupInfo}
+                    className="text-[11px] font-medium text-[#5dc5f7] hover:underline shrink-0"
+                  >
+                    {isRtl ? 'معلومات الربط' : 'OIDC Info'}
+                  </button>
                 </div>
               </div>
             )}
@@ -713,7 +711,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <a
                   href={discordAuthHref}
                   target="_top"
-                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#5865F2] hover:bg-[#4c58e2] py-3 text-xs font-bold text-white shadow-lg shadow-indigo-900/30 transition-all"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-[#5865F2] hover:bg-[#4c58e2] py-3 text-xs font-bold text-white shadow-lg shadow-indigo-900/30 transition-all"
                 >
                   <Bot className="h-4 w-4" />
                   <span>
@@ -1151,7 +1149,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     return;
                   }
                   if (res.user) {
-                    onAuthenticated(res.user, selectedIntent, false);
+                    onAuthenticated(res.user, selectedIntent, false, { provider: 'telegram' });
                   } else {
                     window.location.assign(res.nextUrl || '/?tab=member');
                   }

@@ -43,8 +43,11 @@ function normalizeInlineKeyboard(reply: TelegramReplyPayload): MiniAppAgentButto
     const cleanRow: MiniAppAgentButton[] = [];
     for (const btn of row) {
       if (!btn || typeof btn !== 'object') continue;
-      // Skip recursive "Open Mini App" button when already inside the Mini App Agent
+      // Skip recursive "Open Mini App" buttons when already inside the Mini App Agent
       if (btn.web_app?.url && String(btn.web_app.url).includes('/miniapp')) {
+        continue;
+      }
+      if (btn.url && /https:\/\/t\.me\/[^/]+\?startapp=/i.test(String(btn.url))) {
         continue;
       }
       const text = String(btn.text || '').trim();
@@ -70,18 +73,46 @@ function buildAgentResponsePayload(params: {
   actorKey: string;
   chatKey: string;
   communityId: string;
+  authUserId: string;
   matchedIntent?: string;
   shouldRefreshWorkspace?: boolean;
 }) {
+  const db = getDatabase();
   const activeState = dbOperations.getBotConversationState('telegram', params.actorKey, params.chatKey);
   const activeWizard =
     activeState && activeState.flow !== 'active_community' && activeState.step && activeState.step !== 'selected'
       ? { flow: activeState.flow, step: activeState.step }
       : null;
 
+  const userComms = getUserCommunitiesForBot(db, params.authUserId);
+  const activeComm = db.communities.find((c) => c.id === params.communityId) || userComms[0] || null;
+  const communitiesSummary = userComms.map((c) => ({
+    id: c.id,
+    name: c.name,
+    role: c.ownerId === params.authUserId ? 'owner' : getUserRoleInCommunity(params.authUserId, c.id),
+    telegramConnected: Boolean(c.telegramConfig?.connected),
+    telegramGroupId: c.telegramConfig?.groupId || null,
+    telegramGroupTitle: c.telegramConfig?.groupTitle || null,
+    discordConnected: Boolean(c.discordConfig?.connected),
+    discordServerName: c.discordConfig?.serverName || null
+  }));
+
   return {
     success: true,
     communityId: params.communityId,
+    activeCommunity: activeComm
+      ? {
+          id: activeComm.id,
+          name: activeComm.name,
+          telegramConnected: Boolean(activeComm.telegramConfig?.connected),
+          telegramGroupId: activeComm.telegramConfig?.groupId || null,
+          telegramGroupTitle: activeComm.telegramConfig?.groupTitle || null,
+          discordConnected: Boolean(activeComm.discordConfig?.connected),
+          discordServerName: activeComm.discordConfig?.serverName || null,
+          canBroadcastToGroup: Boolean(activeComm.telegramConfig?.connected && activeComm.telegramConfig?.groupId)
+        }
+      : null,
+    communities: communitiesSummary,
     method: params.reply.method || 'sendMessage',
     messageId: params.reply.message_id,
     text: params.reply.text || '',
@@ -114,11 +145,42 @@ function isPotentiallyMutatingTurn(textOrCmd: string, callbackData?: string): bo
       'menu_commitments',
       'menu_connect',
       'menu_switch_comm',
+      'menu_portfolio',
+      'menu_trust',
+      'menu_disputes',
+      'menu_shield',
+      'menu_knowledge',
       'contrib_review'
     ].includes(prefix);
   }
   const cmd = textOrCmd.trim().split(/\s+/)[0].toLowerCase();
-  return !['/start', '/help', '/hub', '/community', '/requests', '/tasks', '/events', '/info', '/mytasks', '/mycontributions', '/contributions', '/passport', '/polls', '/offers', '/notifications', '/commitments', '/status'].includes(cmd);
+  return ![
+    '/start',
+    '/help',
+    '/hub',
+    '/community',
+    '/miniapp',
+    '/agent',
+    '/switch',
+    '/requests',
+    '/tasks',
+    '/events',
+    '/info',
+    '/mytasks',
+    '/mycontributions',
+    '/contributions',
+    '/passport',
+    '/polls',
+    '/offers',
+    '/notifications',
+    '/commitments',
+    '/portfolio',
+    '/trust',
+    '/disputes',
+    '/shield',
+    '/knowledge',
+    '/status'
+  ].includes(cmd);
 }
 
 export async function GET(req: NextRequest, _context?: any) {
@@ -149,7 +211,27 @@ export async function GET(req: NextRequest, _context?: any) {
     }
   }
 
-  const activeCommunityId = requestedCommId || userComms[0]?.id || '';
+  const savedPref = dbOperations.getBotConversationState('telegram', authUser.id, `pref_miniapp_${authUser.id}`);
+  const prefCommId =
+    savedPref?.flow === 'active_community' && savedPref.payload?.communityId
+      ? String(savedPref.payload.communityId)
+      : '';
+  const validPrefCommId = userComms.some((c) => c.id === prefCommId) ? prefCommId : '';
+
+  const activeCommunityId = requestedCommId || validPrefCommId || userComms[0]?.id || '';
+  if (requestedCommId) {
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: authUser.id,
+      chatId: `pref_miniapp_${authUser.id}`,
+      communityId: requestedCommId,
+      flow: 'active_community',
+      step: 'selected',
+      payload: { communityId: requestedCommId },
+      ttlMinutes: 60 * 24 * 30
+    });
+  }
+
   const actorKey = String(authUser.identities?.telegramId || `miniapp_${authUser.id}`);
   const chatKey = `miniapp_${authUser.id}`;
 
@@ -184,7 +266,8 @@ export async function GET(req: NextRequest, _context?: any) {
       reply,
       actorKey,
       chatKey,
-      communityId: activeCommunityId
+      communityId: activeCommunityId,
+      authUserId: authUser.id
     })
   );
 }
@@ -244,7 +327,14 @@ export async function POST(req: NextRequest, _context?: any) {
     }
   }
 
-  let effectiveCommunityId = requestedCommId || userComms[0]?.id || '';
+  const savedPref = dbOperations.getBotConversationState('telegram', authUser.id, `pref_miniapp_${authUser.id}`);
+  const prefCommId =
+    savedPref?.flow === 'active_community' && savedPref.payload?.communityId
+      ? String(savedPref.payload.communityId)
+      : '';
+  const validPrefCommId = userComms.some((c) => c.id === prefCommId) ? prefCommId : '';
+
+  let effectiveCommunityId = requestedCommId || validPrefCommId || userComms[0]?.id || '';
   const actorKey = String(authUser.identities?.telegramId || `miniapp_${authUser.id}`);
   const chatKey = `miniapp_${authUser.id}`;
 
@@ -255,12 +345,36 @@ export async function POST(req: NextRequest, _context?: any) {
   if (callbackData) {
     if (callbackData.startsWith('switch_comm:')) {
       const targetSwitchId = callbackData.slice('switch_comm:'.length).trim();
-      const canSwitch = userComms.some((c) => c.id === targetSwitchId);
+      const canSwitch =
+        userComms.some((c) => c.id === targetSwitchId) ||
+        (authUser.platformRole === 'platform_admin' && db.communities.some((c) => c.id === targetSwitchId));
       if (canSwitch) {
         effectiveCommunityId = targetSwitchId;
+        dbOperations.setBotConversationState({
+          platform: 'telegram',
+          externalUserId: authUser.id,
+          chatId: `pref_miniapp_${authUser.id}`,
+          communityId: targetSwitchId,
+          flow: 'active_community',
+          step: 'selected',
+          payload: { communityId: targetSwitchId },
+          ttlMinutes: 60 * 24 * 30
+        });
+        shouldRefresh = true;
       }
+    } else if (effectiveCommunityId) {
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: authUser.id,
+        chatId: `pref_miniapp_${authUser.id}`,
+        communityId: effectiveCommunityId,
+        flow: 'active_community',
+        step: 'selected',
+        payload: { communityId: effectiveCommunityId },
+        ttlMinutes: 60 * 24 * 30
+      });
     }
-    shouldRefresh = isPotentiallyMutatingTurn('', callbackData);
+    shouldRefresh = shouldRefresh || isPotentiallyMutatingTurn('', callbackData);
     reply = await processTelegramUpdate(
       {
         callback_query: {
@@ -340,6 +454,7 @@ export async function POST(req: NextRequest, _context?: any) {
       actorKey,
       chatKey,
       communityId: effectiveCommunityId,
+      authUserId: authUser.id,
       matchedIntent,
       shouldRefreshWorkspace: shouldRefresh
     })

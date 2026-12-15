@@ -30,7 +30,11 @@ import {
   deleteExternalAuthFromSupabase,
   isSupabaseConfigured
 } from '@/lib/db/supabase';
-import { verifyCsrfProtection } from '@/lib/services/securityConfig';
+import {
+  DISCORD_DISCOVERY_COOKIE_NAME,
+  verifyCookiePayload,
+  verifyCsrfProtection
+} from '@/lib/services/securityConfig';
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody, sanitizeUrlList, validateEvidenceUrl } from '@/lib/services/validation';
 import {
@@ -738,6 +742,815 @@ export async function POST(req: NextRequest, _context?: any) {
             }
           ]
         });
+        break;
+      }
+
+      case 'onboard_platform_target': {
+        const targetPlatform =
+          payload?.platform === 'discord' ? 'discord' : payload?.platform === 'telegram' ? 'telegram' : null;
+        const externalId = String(payload?.externalId || '').trim();
+        const requestedName = String(payload?.name || '').trim();
+        if (!targetPlatform || !externalId) {
+          return NextResponse.json(
+            { success: false, error: 'platform and externalId are required.' },
+            { status: 400 }
+          );
+        }
+
+        const existingLinkedComm =
+          targetPlatform === 'discord'
+            ? db.communities.find(
+                (c) =>
+                  (c.discordConfig?.connected && c.discordConfig.serverId === externalId) ||
+                  (c.connectedDiscordServers || []).some((s) => s.serverId === externalId)
+              ) ||
+              (() => {
+                const cc = (db.communityConnections || []).find(
+                  (conn) =>
+                    conn.platform === 'discord' &&
+                    conn.externalChatId === externalId &&
+                    conn.connectionStatus !== 'disconnected'
+                );
+                return cc ? db.communities.find((c) => c.id === cc.communityId) : undefined;
+              })()
+            : db.communities.find(
+                (c) =>
+                  (c.telegramConfig?.connected && c.telegramConfig.groupId === externalId) ||
+                  (c.connectedTelegramGroups || []).some((g) => g.groupId === externalId)
+              ) ||
+              (() => {
+                const cc = (db.communityConnections || []).find(
+                  (conn) =>
+                    conn.platform === 'telegram' &&
+                    conn.externalChatId === externalId &&
+                    conn.connectionStatus !== 'disconnected'
+                );
+                return cc ? db.communities.find((c) => c.id === cc.communityId) : undefined;
+              })();
+
+        if (existingLinkedComm) {
+          if (existingLinkedComm.ownerId !== authUser!.id) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `This ${targetPlatform === 'discord' ? 'Discord server' : 'Telegram group'} is already linked to another owner.`
+              },
+              { status: 409 }
+            );
+          }
+          result = {
+            community: existingLinkedComm,
+            scopeKey: `${targetPlatform}:${externalId}`,
+            alreadyOwned: true,
+            needsBotInstall: false
+          };
+          break;
+        }
+
+        const existingOwnedCommunities = db.communities.filter((c) => c.ownerId === authUser!.id);
+        if (existingOwnedCommunities.length >= 1) {
+          const capCheck = verifyCommunityEntitlement(existingOwnedCommunities[0].id, 'create_community');
+          if (!capCheck.allowed) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: capCheck.reason,
+                upgradeUrl: capCheck.upgradeUrl
+              },
+              { status: 403 }
+            );
+          }
+        }
+
+        const defaultCategories = [
+          {
+            id: 'cat_core',
+            name: 'Core Deliverables',
+            nameAr: 'المخرجات الأساسية',
+            description: 'Major project milestones and deliverables',
+            requiresReview: true
+          },
+          {
+            id: 'cat_review',
+            name: 'Quality & Audit',
+            nameAr: 'الجودة والتدقيق',
+            description: 'Peer reviews and test verifications',
+            requiresReview: true
+          }
+        ];
+
+        if (targetPlatform === 'discord') {
+          if (!authUser!.identities?.discordId) {
+            return NextResponse.json(
+              { success: false, error: 'Discord account identity is required to onboard a Discord server.' },
+              { status: 403 }
+            );
+          }
+          const verifiedGuilds = new Map<string, { id: string; name: string }>();
+          const cookieRaw = req.cookies.get(DISCORD_DISCOVERY_COOKIE_NAME)?.value;
+          const cookiePayload = verifyCookiePayload<{
+            userId?: string;
+            manageableGuilds?: Array<{ id?: string; name?: string }>;
+            createdAt?: number;
+          }>(cookieRaw, env);
+          if (
+            cookiePayload &&
+            (!cookiePayload.userId || cookiePayload.userId === authUser!.id) &&
+            (!cookiePayload.createdAt || Date.now() - cookiePayload.createdAt < 30 * 60 * 1000)
+          ) {
+            for (const g of cookiePayload.manageableGuilds || []) {
+              if (g?.id) {
+                verifiedGuilds.set(String(g.id), { id: String(g.id), name: String(g.name || `Discord Server (${g.id})`) });
+              }
+            }
+          }
+          const persistedGuildState = (db.botConversationStates || []).find(
+            (s) => s.platform === 'discord' && s.externalUserId === authUser!.id && s.chatId === '__manageable_guilds__'
+          );
+          const savedGuilds = Array.isArray(persistedGuildState?.payload?.guilds)
+            ? (persistedGuildState!.payload!.guilds as Array<{ id?: string; name?: string }>)
+            : [];
+          for (const g of savedGuilds) {
+            if (g?.id && !verifiedGuilds.has(String(g.id))) {
+              verifiedGuilds.set(String(g.id), { id: String(g.id), name: String(g.name || `Discord Server (${g.id})`) });
+            }
+          }
+
+          const matchedGuild = verifiedGuilds.get(externalId);
+          if (!matchedGuild) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: 'Discord server ownership or Manage Server permission could not be verified for your account.'
+              },
+              { status: 403 }
+            );
+          }
+
+          const resolvedName = requestedName || matchedGuild.name || `Discord Server (${externalId})`;
+          const created = dbOperations.createCommunity({
+            name: resolvedName,
+            slug: resolvedName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `dc-${externalId}`,
+            description: `${resolvedName} community workspace`,
+            category: 'General',
+            avatar: `https://picsum.photos/seed/dc_${externalId}/200/200`,
+            coverImage: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1200&q=80',
+            ownerId: authUser!.id,
+            rules: ['Be respectful and transparent', 'Deliver on verified commitments'],
+            discordConfig: { connected: false, status: 'not_configured' },
+            telegramConfig: { connected: false, status: 'not_configured' },
+            contributionCategories: defaultCategories
+          });
+
+          let botPresent = false;
+          const dcToken = String(env.DISCORD_BOT_TOKEN || '').trim();
+          const dcApiBase = String(env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
+          if (dcToken) {
+            try {
+              const gRes = await fetch(`${dcApiBase}/guilds/${encodeURIComponent(externalId)}`, {
+                headers: { Authorization: `Bot ${dcToken}` },
+                signal: AbortSignal.timeout(3000)
+              });
+              botPresent = gRes.ok;
+            } catch {
+              botPresent = false;
+            }
+          }
+
+          if (botPresent) {
+            const connRes = dbOperations.connectDiscordGuild(
+              created.id,
+              externalId,
+              resolvedName,
+              'default',
+              undefined,
+              authUser!.id
+            );
+            result = {
+              community: connRes.community || created,
+              scopeKey: `discord:${externalId}`,
+              needsBotInstall: false
+            };
+          } else {
+            result = {
+              community: created,
+              scopeKey: `discord:${externalId}`,
+              needsBotInstall: true,
+              botInstallUrl: `/api/discord/connect?communityId=${encodeURIComponent(created.id)}&guildId=${encodeURIComponent(externalId)}&redirect=true`
+            };
+          }
+          break;
+        }
+
+        // Telegram target onboarding (fail-closed admin check)
+        if (!authUser!.identities?.telegramId) {
+          return NextResponse.json(
+            { success: false, error: 'Telegram account identity is required to onboard a Telegram group.' },
+            { status: 403 }
+          );
+        }
+        const cleanUserTgId = String(authUser!.identities.telegramId).replace(/^tg_/, '').trim();
+        const discoveredState = (db.botConversationStates || []).find(
+          (s) => s.platform === 'telegram' && s.externalUserId === '__discovered_chat__' && s.chatId === externalId
+        );
+        const tgToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+        const tgApiBase = String(env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+        let userIsTgAdmin = false;
+        if (tgToken && cleanUserTgId) {
+          try {
+            const cmRes = await fetch(
+              `${tgApiBase}/bot${tgToken}/getChatMember?chat_id=${encodeURIComponent(
+                externalId
+              )}&user_id=${encodeURIComponent(cleanUserTgId)}`,
+              { signal: AbortSignal.timeout(3500) }
+            );
+            if (cmRes.ok) {
+              const cmJson = (await cmRes.json()) as { ok?: boolean; result?: { status?: string } };
+              const status = cmJson?.result?.status;
+              userIsTgAdmin = Boolean(cmJson?.ok && (status === 'creator' || status === 'administrator'));
+            }
+          } catch {
+            userIsTgAdmin = false;
+          }
+        } else if (discoveredState) {
+          const cleanActor = String(discoveredState.payload?.actorExternalUserId || '').replace(/^tg_/, '').trim();
+          userIsTgAdmin = Boolean(cleanActor && cleanActor === cleanUserTgId);
+        }
+
+        if (!userIsTgAdmin) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Telegram group administrator or creator permission could not be verified for your account.'
+            },
+            { status: 403 }
+          );
+        }
+
+        const resolvedGroupTitle =
+          requestedName || String(discoveredState?.payload?.title || `Telegram Group (${externalId})`);
+        const createdTgComm = dbOperations.createCommunity({
+          name: resolvedGroupTitle,
+          slug: resolvedGroupTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `tg-${externalId.replace(/^-/, '')}`,
+          description: `${resolvedGroupTitle} community workspace`,
+          category: 'General',
+          avatar: `https://picsum.photos/seed/tg_${externalId}/200/200`,
+          coverImage: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1200&q=80',
+          ownerId: authUser!.id,
+          rules: ['Be respectful and transparent', 'Deliver on verified commitments'],
+          discordConfig: { connected: false, status: 'not_configured' },
+          telegramConfig: { connected: false, status: 'not_configured' },
+          contributionCategories: defaultCategories
+        });
+
+        const tgConnRes = dbOperations.connectTelegramGroup(
+          createdTgComm.id,
+          externalId,
+          resolvedGroupTitle,
+          authUser!.id,
+          { botIsAdmin: Boolean(discoveredState?.payload?.isAdmin ?? true) }
+        );
+        if (!tgConnRes.success) {
+          return NextResponse.json(
+            { success: false, error: tgConnRes.message || 'Failed to bind Telegram group.' },
+            { status: tgConnRes.conflict ? 409 : 400 }
+          );
+        }
+
+        result = {
+          community: tgConnRes.community || createdTgComm,
+          scopeKey: `telegram:${externalId}`,
+          needsBotInstall: false
+        };
+        break;
+      }
+
+      case 'onboard_owner_workspace_targets': {
+        const actorId = authUser!.id;
+        const communityMode: 'unified' | 'separate' = payload?.communityMode === 'separate' ? 'separate' : 'unified';
+        const requestedCommunityName = String(payload?.communityName || '').trim().slice(0, 80);
+        const requestedTgIds = Array.from(
+          new Set(
+            (Array.isArray(payload?.telegramGroupIds) ? payload.telegramGroupIds : [])
+              .map((x: unknown) => String(x || '').trim())
+              .filter(Boolean)
+          )
+        ) as string[];
+        const requestedDcIds = Array.from(
+          new Set(
+            (Array.isArray(payload?.discordServerIds) ? payload.discordServerIds : [])
+              .map((x: unknown) => String(x || '').trim())
+              .filter(Boolean)
+          )
+        ) as string[];
+        const targetNames: Record<string, string> =
+          payload?.targetNames && typeof payload.targetNames === 'object' ? payload.targetNames : {};
+
+        if (requestedTgIds.length === 0 && requestedDcIds.length === 0) {
+          return NextResponse.json(
+            { success: false, error: 'Select at least one Telegram group or Discord server.' },
+            { status: 400 }
+          );
+        }
+
+        // Gather existing owned communities & verified Discord/Telegram targets
+        const existingOwnedCommunities = db.communities.filter((c) => c.ownerId === actorId);
+        const wsSummary = getBillingWorkspaceSummary(actorId);
+        const isPro = wsSummary.effectiveTier === 'pro';
+        const maxTg = isPro ? 5 : 1;
+        const maxDc = isPro ? 5 : 1;
+        const maxCommunities = isPro ? 10 : 1;
+        const upgradeUrl = `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`;
+
+        // Helper to locate where a server or group is currently linked
+        const findHostCommunity = (platform: 'discord' | 'telegram', extId: string) =>
+          platform === 'discord'
+            ? db.communities.find(
+                (c) =>
+                  (c.discordConfig?.connected && c.discordConfig.serverId === extId) ||
+                  (c.connectedDiscordServers || []).some((s) => s.serverId === extId)
+              ) ||
+              (() => {
+                const cc = (db.communityConnections || []).find(
+                  (conn) =>
+                    conn.platform === 'discord' &&
+                    conn.externalChatId === extId &&
+                    conn.connectionStatus !== 'disconnected'
+                );
+                return cc ? db.communities.find((c) => c.id === cc.communityId) : undefined;
+              })()
+            : db.communities.find(
+                (c) =>
+                  (c.telegramConfig?.connected && c.telegramConfig.groupId === extId) ||
+                  (c.connectedTelegramGroups || []).some((g) => g.groupId === extId)
+              ) ||
+              (() => {
+                const cc = (db.communityConnections || []).find(
+                  (conn) =>
+                    conn.platform === 'telegram' &&
+                    conn.externalChatId === extId &&
+                    conn.connectionStatus !== 'disconnected'
+                );
+                return cc ? db.communities.find((c) => c.id === cc.communityId) : undefined;
+              })();
+
+        // Collect all existing owned TG & DC IDs to compute accurate plan cap totals
+        const totalTgAfter = new Set<string>(requestedTgIds);
+        const totalDcAfter = new Set<string>(requestedDcIds);
+        for (const c of existingOwnedCommunities) {
+          if (c.telegramConfig?.connected && c.telegramConfig.groupId) totalTgAfter.add(c.telegramConfig.groupId);
+          for (const g of c.connectedTelegramGroups || []) {
+            if (g.groupId && g.status !== 'disconnected') totalTgAfter.add(g.groupId);
+          }
+          if (c.discordConfig?.connected && c.discordConfig.serverId) totalDcAfter.add(c.discordConfig.serverId);
+          for (const s of c.connectedDiscordServers || []) {
+            if (s.serverId && s.status !== 'disconnected') totalDcAfter.add(s.serverId);
+          }
+        }
+
+        if (totalTgAfter.size > maxTg) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Your current ${isPro ? 'Pro' : 'Free'} plan supports up to ${maxTg} Telegram group${maxTg > 1 ? 's' : ''}. Upgrade to Pro for up to 5 Telegram groups.`,
+              upgradeUrl
+            },
+            { status: 403 }
+          );
+        }
+        if (totalDcAfter.size > maxDc) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Your current ${isPro ? 'Pro' : 'Free'} plan supports up to ${maxDc} Discord server${maxDc > 1 ? 's' : ''}. Upgrade to Pro for up to 5 Discord servers.`,
+              upgradeUrl
+            },
+            { status: 403 }
+          );
+        }
+
+        // Verify ownership / admin permissions and detect cross-owner conflicts up front (fail closed)
+        const verifiedDcMeta = new Map<string, { id: string; name: string; botPresent: boolean }>();
+        if (requestedDcIds.length > 0) {
+          const verifiedGuilds = new Map<string, { id: string; name: string }>();
+          const cookieRaw = req.cookies.get(DISCORD_DISCOVERY_COOKIE_NAME)?.value;
+          const cookiePayload = verifyCookiePayload<{
+            userId?: string;
+            manageableGuilds?: Array<{ id?: string; name?: string }>;
+            createdAt?: number;
+          }>(cookieRaw, env);
+          if (
+            cookiePayload &&
+            (!cookiePayload.userId || cookiePayload.userId === actorId) &&
+            (!cookiePayload.createdAt || Date.now() - cookiePayload.createdAt < 30 * 60 * 1000)
+          ) {
+            for (const g of cookiePayload.manageableGuilds || []) {
+              if (g?.id) {
+                verifiedGuilds.set(String(g.id), { id: String(g.id), name: String(g.name || `Discord Server (${g.id})`) });
+              }
+            }
+          }
+          const persistedGuildState = (db.botConversationStates || []).find(
+            (s) => s.platform === 'discord' && s.externalUserId === actorId && s.chatId === '__manageable_guilds__'
+          );
+          const savedGuilds = Array.isArray(persistedGuildState?.payload?.guilds)
+            ? (persistedGuildState!.payload!.guilds as Array<{ id?: string; name?: string }>)
+            : [];
+          for (const g of savedGuilds) {
+            if (g?.id && !verifiedGuilds.has(String(g.id))) {
+              verifiedGuilds.set(String(g.id), { id: String(g.id), name: String(g.name || `Discord Server (${g.id})`) });
+            }
+          }
+
+          const dcToken = String(env.DISCORD_BOT_TOKEN || '').trim();
+          const dcApiBase = String(env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
+
+          for (const dcId of requestedDcIds) {
+            const hostComm = findHostCommunity('discord', dcId);
+            if (hostComm && hostComm.ownerId !== actorId) {
+              return NextResponse.json(
+                { success: false, error: `Discord server (${dcId}) is already linked to another owner.` },
+                { status: 409 }
+              );
+            }
+            const matchedGuild = verifiedGuilds.get(dcId);
+            if (!hostComm && !matchedGuild) {
+              if (!authUser!.identities?.discordId) {
+                return NextResponse.json(
+                  { success: false, error: 'Discord account identity is required to connect a Discord server.' },
+                  { status: 403 }
+                );
+              }
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: `Discord server ownership or Manage Server permission could not be verified for server ${dcId}.`
+                },
+                { status: 403 }
+              );
+            }
+            let botPresent = Boolean(hostComm?.discordConfig?.connected && hostComm.discordConfig.serverId === dcId);
+            if (!botPresent && dcToken) {
+              try {
+                const gRes = await fetch(`${dcApiBase}/guilds/${encodeURIComponent(dcId)}`, {
+                  headers: { Authorization: `Bot ${dcToken}` },
+                  signal: AbortSignal.timeout(3000)
+                });
+                botPresent = gRes.ok;
+              } catch {
+                botPresent = false;
+              }
+            }
+            const resolvedDcName =
+              String(targetNames[`discord:${dcId}`] || '').trim() ||
+              matchedGuild?.name ||
+              hostComm?.discordConfig?.serverName ||
+              `Discord Server (${dcId})`;
+            verifiedDcMeta.set(dcId, { id: dcId, name: resolvedDcName, botPresent });
+          }
+        }
+
+        const verifiedTgMeta = new Map<string, { id: string; title: string; botIsAdmin: boolean }>();
+        if (requestedTgIds.length > 0) {
+          const cleanUserTgId = String(authUser!.identities?.telegramId || '').replace(/^tg_/, '').trim();
+          const tgToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+          const tgApiBase = String(env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+
+          for (const tgId of requestedTgIds) {
+            const hostComm = findHostCommunity('telegram', tgId);
+            if (hostComm && hostComm.ownerId !== actorId) {
+              return NextResponse.json(
+                { success: false, error: `Telegram group (${tgId}) is already linked to another owner.` },
+                { status: 409 }
+              );
+            }
+            const discoveredState = (db.botConversationStates || []).find(
+              (s) => s.platform === 'telegram' && s.externalUserId === '__discovered_chat__' && s.chatId === tgId
+            );
+            let userIsTgAdmin = Boolean(hostComm && hostComm.ownerId === actorId);
+            if (!userIsTgAdmin) {
+              if (!cleanUserTgId) {
+                return NextResponse.json(
+                  { success: false, error: 'Telegram account identity is required to connect a Telegram group.' },
+                  { status: 403 }
+                );
+              }
+              if (tgToken) {
+                try {
+                  const cmRes = await fetch(
+                    `${tgApiBase}/bot${tgToken}/getChatMember?chat_id=${encodeURIComponent(tgId)}&user_id=${encodeURIComponent(cleanUserTgId)}`,
+                    { signal: AbortSignal.timeout(3500) }
+                  );
+                  if (cmRes.ok) {
+                    const cmJson = (await cmRes.json()) as { ok?: boolean; result?: { status?: string } };
+                    const status = cmJson?.result?.status;
+                    userIsTgAdmin = Boolean(cmJson?.ok && (status === 'creator' || status === 'administrator'));
+                  }
+                } catch {
+                  userIsTgAdmin = false;
+                }
+              } else if (discoveredState) {
+                const cleanActor = String(discoveredState.payload?.actorExternalUserId || '').replace(/^tg_/, '').trim();
+                userIsTgAdmin = Boolean(cleanActor && cleanActor === cleanUserTgId);
+              }
+            }
+            if (!userIsTgAdmin) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: `Telegram group administrator or creator permission could not be verified for group ${tgId}.`
+                },
+                { status: 403 }
+              );
+            }
+            const resolvedTgTitle =
+              String(targetNames[`telegram:${tgId}`] || '').trim() ||
+              String(discoveredState?.payload?.title || '').trim() ||
+              hostComm?.telegramConfig?.groupTitle ||
+              `Telegram Group (${tgId})`;
+            verifiedTgMeta.set(tgId, {
+              id: tgId,
+              title: resolvedTgTitle,
+              botIsAdmin: Boolean(discoveredState?.payload?.isAdmin ?? true)
+            });
+          }
+        }
+
+        // Compute community count cap before mutating
+        const totalSelectedTargets = requestedTgIds.length + requestedDcIds.length;
+        if (communityMode === 'unified') {
+          const projectedCommunities = existingOwnedCommunities.length === 0 ? 1 : existingOwnedCommunities.length;
+          if (projectedCommunities > maxCommunities) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Your current plan allows up to ${maxCommunities} communities.`,
+                upgradeUrl
+              },
+              { status: 403 }
+            );
+          }
+        } else {
+          // Separate mode: calculate how many dedicated communities will exist for selected targets
+          const occupiedCommIds = new Set<string>();
+          let newNeeded = 0;
+          const emptyReusable = existingOwnedCommunities.filter(
+            (c) =>
+              !(c.telegramConfig?.connected && c.telegramConfig.groupId) &&
+              !(c.discordConfig?.connected && c.discordConfig.serverId) &&
+              (c.connectedTelegramGroups || []).length === 0 &&
+              (c.connectedDiscordServers || []).length === 0
+          );
+          let reusableIdx = 0;
+          for (const tgId of requestedTgIds) {
+            const host = findHostCommunity('telegram', tgId);
+            if (host && host.ownerId === actorId && !occupiedCommIds.has(host.id)) {
+              occupiedCommIds.add(host.id);
+            } else if (reusableIdx < emptyReusable.length) {
+              occupiedCommIds.add(emptyReusable[reusableIdx++].id);
+            } else {
+              newNeeded += 1;
+            }
+          }
+          for (const dcId of requestedDcIds) {
+            const host = findHostCommunity('discord', dcId);
+            if (host && host.ownerId === actorId && !occupiedCommIds.has(host.id)) {
+              occupiedCommIds.add(host.id);
+            } else if (reusableIdx < emptyReusable.length) {
+              occupiedCommIds.add(emptyReusable[reusableIdx++].id);
+            } else {
+              newNeeded += 1;
+            }
+          }
+          const projectedCommunities = existingOwnedCommunities.length + newNeeded;
+          if (projectedCommunities > maxCommunities || (!isPro && totalSelectedTargets > 1)) {
+            return NextResponse.json(
+              {
+                success: false,
+                error:
+                  'Separate Communities mode with multiple targets requires Community Pro (up to 10 communities, 5 Telegram groups, 5 Discord servers). Switch to Unified Mode or upgrade to Pro.',
+                upgradeUrl
+              },
+              { status: 403 }
+            );
+          }
+        }
+
+        const defaultCategories = [
+          {
+            id: 'cat_core',
+            name: 'Core Deliverables',
+            nameAr: 'المخرجات الأساسية',
+            description: 'Major project milestones and deliverables',
+            requiresReview: true
+          },
+          {
+            id: 'cat_review',
+            name: 'Quality & Audit',
+            nameAr: 'الجودة والتدقيق',
+            description: 'Peer reviews and test verifications',
+            requiresReview: true
+          }
+        ];
+
+        const makeFreshCommunity = (name: string, seedPrefix: string) => {
+          const cleanName = name.trim() || 'Community Workspace';
+          const slugBase = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || seedPrefix;
+          return dbOperations.createCommunity({
+            name: cleanName,
+            slug: `${slugBase}-${Date.now().toString(36).slice(-4)}`,
+            description: `${cleanName} community workspace`,
+            category: 'General',
+            avatar: `https://picsum.photos/seed/${encodeURIComponent(seedPrefix)}/200/200`,
+            coverImage: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1200&q=80',
+            ownerId: actorId,
+            rules: ['Be respectful and transparent', 'Deliver on verified commitments'],
+            discordConfig: { connected: false, status: 'not_configured' },
+            telegramConfig: { connected: false, status: 'not_configured' },
+            contributionCategories: defaultCategories
+          });
+        };
+
+        let primaryCommunity: Community | null = null;
+        let primaryScopeKey = '';
+        let pendingBotInstallUrl: string | undefined;
+        const dcTokenConfigured = Boolean(String(env.DISCORD_BOT_TOKEN || '').trim());
+
+        if (communityMode === 'unified') {
+          const firstTargetLabel =
+            requestedCommunityName ||
+            (requestedTgIds[0] ? verifiedTgMeta.get(requestedTgIds[0])?.title : undefined) ||
+            (requestedDcIds[0] ? verifiedDcMeta.get(requestedDcIds[0])?.name : undefined) ||
+            'Unified Community Workspace';
+
+          primaryCommunity = existingOwnedCommunities[0] || makeFreshCommunity(firstTargetLabel, `uni_${actorId}`);
+
+          for (const tgId of requestedTgIds) {
+            const meta = verifiedTgMeta.get(tgId)!;
+            const host = findHostCommunity('telegram', tgId);
+            if (host && host.id !== primaryCommunity.id) {
+              dbOperations.moveConnectionToCommunity(actorId, {
+                platform: 'telegram',
+                externalId: tgId,
+                targetCommunityId: primaryCommunity.id
+              });
+            } else if (!host) {
+              dbOperations.connectTelegramGroup(primaryCommunity.id, tgId, meta.title, actorId, {
+                botIsAdmin: meta.botIsAdmin
+              });
+            }
+          }
+
+          for (const dcId of requestedDcIds) {
+            const meta = verifiedDcMeta.get(dcId)!;
+            const host = findHostCommunity('discord', dcId);
+            if (host && host.id !== primaryCommunity.id) {
+              dbOperations.moveConnectionToCommunity(actorId, {
+                platform: 'discord',
+                externalId: dcId,
+                targetCommunityId: primaryCommunity.id
+              });
+            } else if (!host) {
+              if (!dcTokenConfigured || meta.botPresent) {
+                dbOperations.connectDiscordGuild(primaryCommunity.id, dcId, meta.name, 'default', undefined, actorId);
+              } else if (!pendingBotInstallUrl) {
+                pendingBotInstallUrl = `/api/discord/connect?communityId=${encodeURIComponent(primaryCommunity.id)}&guildId=${encodeURIComponent(dcId)}&redirect=true`;
+              }
+            }
+          }
+
+          primaryScopeKey = requestedTgIds[0]
+            ? `telegram:${requestedTgIds[0]}`
+            : requestedDcIds[0]
+              ? `discord:${requestedDcIds[0]}`
+              : `community:${primaryCommunity.id}`;
+        } else {
+          // Separate mode: dedicated community per target
+          const assignedCommIds = new Set<string>();
+          const emptyReusable = existingOwnedCommunities.filter(
+            (c) =>
+              !(c.telegramConfig?.connected && c.telegramConfig.groupId) &&
+              !(c.discordConfig?.connected && c.discordConfig.serverId) &&
+              (c.connectedTelegramGroups || []).length === 0 &&
+              (c.connectedDiscordServers || []).length === 0
+          );
+          let emptyIdx = 0;
+
+          for (const tgId of requestedTgIds) {
+            const meta = verifiedTgMeta.get(tgId)!;
+            const host = findHostCommunity('telegram', tgId);
+            let targetComm: Community;
+            if (host && host.ownerId === actorId && !assignedCommIds.has(host.id)) {
+              targetComm = host;
+            } else if (emptyIdx < emptyReusable.length) {
+              targetComm = emptyReusable[emptyIdx++];
+              if (host) {
+                dbOperations.moveConnectionToCommunity(actorId, {
+                  platform: 'telegram',
+                  externalId: tgId,
+                  targetCommunityId: targetComm.id
+                });
+              } else {
+                dbOperations.connectTelegramGroup(targetComm.id, tgId, meta.title, actorId, {
+                  botIsAdmin: meta.botIsAdmin
+                });
+              }
+            } else {
+              targetComm = makeFreshCommunity(meta.title, `tg_${tgId.replace(/^-/, '')}`);
+              if (host) {
+                dbOperations.moveConnectionToCommunity(actorId, {
+                  platform: 'telegram',
+                  externalId: tgId,
+                  targetCommunityId: targetComm.id
+                });
+              } else {
+                dbOperations.connectTelegramGroup(targetComm.id, tgId, meta.title, actorId, {
+                  botIsAdmin: meta.botIsAdmin
+                });
+              }
+            }
+            assignedCommIds.add(targetComm.id);
+            if (!primaryCommunity) {
+              primaryCommunity = targetComm;
+              primaryScopeKey = `telegram:${tgId}`;
+            }
+          }
+
+          for (const dcId of requestedDcIds) {
+            const meta = verifiedDcMeta.get(dcId)!;
+            const host = findHostCommunity('discord', dcId);
+            let targetComm: Community;
+            if (host && host.ownerId === actorId && !assignedCommIds.has(host.id)) {
+              targetComm = host;
+            } else if (emptyIdx < emptyReusable.length) {
+              targetComm = emptyReusable[emptyIdx++];
+              if (host) {
+                dbOperations.moveConnectionToCommunity(actorId, {
+                  platform: 'discord',
+                  externalId: dcId,
+                  targetCommunityId: targetComm.id
+                });
+              } else if (!dcTokenConfigured || meta.botPresent) {
+                dbOperations.connectDiscordGuild(targetComm.id, dcId, meta.name, 'default', undefined, actorId);
+              } else if (!pendingBotInstallUrl) {
+                pendingBotInstallUrl = `/api/discord/connect?communityId=${encodeURIComponent(targetComm.id)}&guildId=${encodeURIComponent(dcId)}&redirect=true`;
+              }
+            } else {
+              targetComm = makeFreshCommunity(meta.name, `dc_${dcId}`);
+              if (host) {
+                dbOperations.moveConnectionToCommunity(actorId, {
+                  platform: 'discord',
+                  externalId: dcId,
+                  targetCommunityId: targetComm.id
+                });
+              } else if (!dcTokenConfigured || meta.botPresent) {
+                dbOperations.connectDiscordGuild(targetComm.id, dcId, meta.name, 'default', undefined, actorId);
+              } else if (!pendingBotInstallUrl) {
+                pendingBotInstallUrl = `/api/discord/connect?communityId=${encodeURIComponent(targetComm.id)}&guildId=${encodeURIComponent(dcId)}&redirect=true`;
+              }
+            }
+            assignedCommIds.add(targetComm.id);
+            if (!primaryCommunity) {
+              primaryCommunity = targetComm;
+              primaryScopeKey = `discord:${dcId}`;
+            }
+          }
+        }
+
+        dbOperations.setWorkspaceCommunityMode(actorId, communityMode);
+        const finalOwnedComms = db.communities.filter((c) => c.ownerId === actorId);
+        const activeTg = Array.from(
+          new Set(
+            requestedTgIds.length > 0
+              ? requestedTgIds
+              : finalOwnedComms.flatMap((c) =>
+                  [c.telegramConfig?.groupId, ...(c.connectedTelegramGroups || []).map((g) => g.groupId)].filter(Boolean) as string[]
+                )
+          )
+        ).slice(0, maxTg);
+        const activeDc = Array.from(
+          new Set(
+            requestedDcIds.length > 0
+              ? requestedDcIds
+              : finalOwnedComms.flatMap((c) =>
+                  [c.discordConfig?.serverId, ...(c.connectedDiscordServers || []).map((s) => s.serverId)].filter(Boolean) as string[]
+                )
+          )
+        ).slice(0, maxDc);
+        dbOperations.setWorkspaceActiveConnections(actorId, {
+          activeTelegramGroupIds: activeTg,
+          activeDiscordServerIds: activeDc
+        });
+
+        result = {
+          community: primaryCommunity ? db.communities.find((c) => c.id === primaryCommunity!.id) || primaryCommunity : null,
+          communities: finalOwnedComms,
+          communityMode,
+          scopeKey: primaryScopeKey,
+          needsBotInstall: Boolean(pendingBotInstallUrl && requestedTgIds.length === 0 && requestedDcIds.length === 1),
+          botInstallUrl: pendingBotInstallUrl,
+          workspaceSummary: getBillingWorkspaceSummary(actorId)
+        };
         break;
       }
 

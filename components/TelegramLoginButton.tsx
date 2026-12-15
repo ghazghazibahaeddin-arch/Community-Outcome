@@ -555,10 +555,10 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
         void refreshOidcConfig();
         const isAbort = err?.name === 'AbortError';
         const errMsg = isAbort
-          ? ctx.isRtl
-            ? 'انتهت مهلة الاتصال بالخادم أثناء التحقق من تيليغرام. حاول مجدداً أو استخدم تحويل OIDC.'
-            : 'Timed out verifying Telegram OIDC token with server. Please retry or use OIDC Redirect.'
-          : err?.message ||
+            ? ctx.isRtl
+              ? 'انتهت مهلة الاتصال بالخادم أثناء التحقق من تيليغرام. حاول مجدداً.'
+              : 'Timed out verifying Telegram OIDC token with server. Please try again.'
+            : err?.message ||
             (ctx.isRtl ? 'حدث خطأ أثناء الاتصال بالخادم.' : 'Network error verifying Telegram OIDC token.');
         setAuthenticating(false);
         setStatusMessage(null);
@@ -621,8 +621,8 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
       if (!mountedRef.current || attemptSeq !== attemptSeqRef.current) return;
       cancelPendingAttempt(
         latestContextRef.current.isRtl
-          ? 'انتهت مهلة انتظار نافذة تيليغرام المنبثقة. اضغط «متابعة عبر تحويل OIDC» لإتمام الدخول مباشرة.'
-          : 'Telegram popup confirmation timed out. Use "OIDC Redirect" to complete sign-in directly.'
+          ? 'انتهت مهلة انتظار نافذة تيليغرام المنبثقة. اضغط «المتابعة عبر التحويل المباشر» أدناه لإتمام الدخول.'
+          : 'Telegram popup confirmation timed out. Use "Switch to Direct Redirect" below to complete sign-in.'
       );
     }, POPUP_HARD_TIMEOUT_MS);
 
@@ -679,8 +679,8 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
         setAuthenticating(false);
         setStatusMessage(null);
         const blockedMsg = isRtl
-          ? 'قام المتصفح بحظر النافذة المنبثقة لتيليغرام. اسمح بالنوافذ المنبثقة أو فعّل تحويل OIDC.'
-          : 'Your browser blocked the Telegram popup window. Allow popups or use OIDC Redirect.';
+          ? 'قام المتصفح بحظر النافذة المنبثقة لتيليغرام. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مجدداً.'
+          : 'Your browser blocked the Telegram popup window. Please allow popups for this site and retry.';
         setInlineError(blockedMsg);
         onError?.(blockedMsg);
       }
@@ -708,12 +708,12 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
   return (
     <div className={`space-y-2.5 ${className}`} data-testid="telegram-login-button">
       <div className="flex flex-col items-start gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="w-full">
           <button
             type="button"
             disabled={authenticating || !config || !config.isConfigured || (!sdkReady && !config.supportsRedirectCodeFlow)}
             onClick={handleOidcLoginClick}
-            className={`inline-flex items-center justify-center gap-2 font-semibold text-white bg-[#119AF5] hover:bg-[#1089da] disabled:opacity-60 disabled:cursor-not-allowed transition-all shadow-lg shadow-sky-950/40 ${sizeClasses}`}
+            className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 font-semibold text-white bg-[#119AF5] hover:bg-[#1089da] disabled:opacity-60 disabled:cursor-not-allowed transition-all shadow-lg shadow-sky-950/40 ${sizeClasses}`}
             data-oidc-client-id={config?.clientId || ''}
             data-oidc-bot={config?.botUsername || 'CommunityOutcomeBot'}
           >
@@ -730,21 +730,6 @@ export const TelegramLoginButton: React.FC<TelegramLoginButtonProps> = ({
                 : buttonLabel}
             </span>
           </button>
-
-          {config?.supportsRedirectCodeFlow && (
-            <a
-              href={authorizeHref}
-              target="_top"
-              onClick={() => {
-                setInlineError(null);
-                latestContextRef.current.onAttemptStart?.();
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/35 bg-[#229ED9]/10 hover:bg-[#229ED9]/20 px-3 py-2 text-xs font-medium text-sky-200 transition-colors"
-            >
-              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              <span>{isRtl ? 'متابعة عبر تحويل OIDC' : 'OIDC Redirect'}</span>
-            </a>
-          )}
         </div>
 
         {authenticating && statusMessage && (

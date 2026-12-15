@@ -36,7 +36,6 @@ import {
   UserCheck,
   Bot,
   LogIn,
-  Settings,
   Megaphone,
   Pin,
   Ticket,
@@ -149,6 +148,7 @@ interface MemberWorkspaceProps {
   discoveryData?: MemberDiscoveryData | null;
   discoveryNotice?: { status: string; provider?: string; communityName?: string } | null;
   onDismissDiscoveryNotice?: () => void;
+  onOpenMemberTargetPicker?: () => void;
   entryTicket?: string;
 }
 
@@ -178,10 +178,11 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   initialSubTab,
   initialInviteCode,
   onClearInitialInvite,
-  onOpenAccountSettings,
+  onOpenAccountSettings: _onOpenAccountSettings,
   discoveryData = null,
   discoveryNotice = null,
   onDismissDiscoveryNotice,
+  onOpenMemberTargetPicker,
   entryTicket
 }) => {
   const _t = translations[lang];
@@ -214,6 +215,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const [optimisticChecklist, setOptimisticChecklist] = useState<Record<string, boolean>>({});
   const [feedSearch, setFeedSearch] = useState<string>('');
   const [scopeFilter, setScopeFilter] = useState<'current' | 'all'>('current');
+  const [memberPlatformFilter, setMemberPlatformFilter] = useState<'all' | 'telegram' | 'discord'>('all');
 
   // New Member Commitment state
   const [isCreatingCommitment, setIsCreatingCommitment] = useState<boolean>(false);
@@ -894,101 +896,43 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       </div>
 
       {/* Compact Member Connected Platforms Summary Strip */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
           <span className="text-slate-400 font-medium flex items-center gap-1.5">
             <UserCheck className="h-4 w-4 text-indigo-400" />
-            <span>{isRtl ? 'حالة ربط المنصات:' : 'Platform Connections:'}</span>
+            <span>{isRtl ? 'الحسابات المربوطة:' : 'Linked Accounts:'}</span>
           </span>
 
-          {currentUser.identities?.discordId ? (
+          {currentUser.identities?.discordId && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
               <Bot className="h-3.5 w-3.5" />
               <span>Discord: @{currentUser.identities.discordUsername || 'Connected'}</span>
             </span>
-          ) : (
-            <a
-              href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
-              target="_top"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/50 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-2.5 py-1 text-xs font-semibold text-[#9aa8ff] transition-colors whitespace-nowrap"
-            >
-              <Bot className="h-3.5 w-3.5" />
-              <span>{isRtl ? '+ إضافة Discord' : '+ Add Discord'}</span>
-            </a>
           )}
 
-          {currentUser.identities?.telegramId ? (
+          {currentUser.identities?.telegramId && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-300">
               <Send className="h-3.5 w-3.5" />
               <span>Telegram: @{currentUser.identities.telegramUsername || 'Connected'}</span>
             </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveSubTab('identity')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/50 bg-[#229ED9]/15 hover:bg-[#229ED9]/25 px-2.5 py-1 text-xs font-semibold text-[#5dc5f7] transition-colors whitespace-nowrap"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>{isRtl ? '+ إضافة Telegram' : '+ Add Telegram'}</span>
-            </button>
+          )}
+
+          {!currentUser.identities?.discordId && !currentUser.identities?.telegramId && (
+            <span className="text-slate-400">
+              {isRtl ? 'بريد إلكتروني فقط — اربط تيلغرام أو ديسكورد لاكتشاف مجتمعاتك' : 'Email only — connect Telegram or Discord to auto-discover'}
+            </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {communities.length > 0 && onSelectCommunity && (
-            <select
-              aria-label={isRtl ? 'المجتمع الحالي' : 'Active Community'}
-              value={currentCommunityId || ''}
-              onChange={(e) => onSelectCommunity(e.target.value)}
-              className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 focus:border-indigo-500 focus:outline-none max-w-[175px]"
-            >
-              {!currentCommunityId && (
-                <option value="" disabled>
-                  {isRtl ? 'اختر مجتمعاً موثقاً...' : 'Select verified community...'}
-                </option>
-              )}
-              {communities.map((c) => {
-                const subTag =
-                  c.discordConfig?.serverName
-                    ? `Discord: ${c.discordConfig.serverName}`
-                    : c.telegramConfig?.groupTitle
-                      ? `Telegram: ${c.telegramConfig.groupTitle}`
-                      : '';
-                return (
-                  <option key={c.id} value={c.id}>
-                    {c.name}{subTag ? ` (${subTag})` : ''}
-                  </option>
-                );
-              })}
-            </select>
-          )}
           <button
             type="button"
             onClick={() => setActiveSubTab('identity')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-300 transition-colors whitespace-nowrap"
+            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-300 transition-colors whitespace-nowrap"
           >
             <Key className="h-3.5 w-3.5" />
-            <span>{isRtl ? 'إدارة Discord و Telegram' : 'Manage Discord & Telegram'}</span>
+            <span>{isRtl ? 'إدارة الحسابات المربوطة' : 'Connected Accounts'}</span>
           </button>
-
-          {onOpenAccountSettings && (
-            <button
-              type="button"
-              onClick={onOpenAccountSettings}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
-            >
-              <Settings className="h-3.5 w-3.5 text-slate-400" />
-              <span>{isRtl ? 'الإعدادات' : 'Account'}</span>
-            </button>
-          )}
-
-          <Link
-            href="/auth/login"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 transition-colors whitespace-nowrap"
-          >
-            <LogIn className="h-3.5 w-3.5" />
-            <span>{isRtl ? 'تبديل الحساب' : 'Switch Account'}</span>
-          </Link>
         </div>
       </div>
 
@@ -1542,24 +1486,71 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => inviteInputRef.current?.focus()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-300"
-                  >
-                    <Ticket className="h-3.5 w-3.5" />
-                    <span>{isRtl ? 'انضم إلى مجتمع' : 'Join a Community'}</span>
-                  </button>
+                  {onOpenMemberTargetPicker && (
+                    <button
+                      type="button"
+                      onClick={onOpenMemberTargetPicker}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-200"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                      <span>{isRtl ? 'اختيار الخادم / المجموعة' : 'Server / Group Picker'}</span>
+                    </button>
+                  )}
                   <a
                     href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
                     target="_top"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-3 py-1.5 text-xs font-semibold text-[#a5b2ff]"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-3 py-1.5 text-xs font-semibold text-[#a5b2ff]"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>{isRtl ? 'مزامنة خوادم Discord' : 'Sync Discord Servers'}</span>
+                    <span>{isRtl ? 'مزامنة Discord' : 'Sync Discord'}</span>
                   </a>
                 </div>
               </div>
+
+              {verifiedEntries.length > 1 &&
+                verifiedEntries.some((e) => e.community.telegramConnected || e.platforms?.includes('telegram')) &&
+                verifiedEntries.some((e) => e.community.discordConnected || e.platforms?.includes('discord')) && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-2">
+                    <span className="text-[11px] font-mono text-slate-400 px-1.5">
+                      {isRtl ? 'تصفية حسب المنصة:' : 'Filter by Platform:'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMemberPlatformFilter('all')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        memberPlatformFilter === 'all'
+                          ? 'bg-indigo-600/25 text-white border border-indigo-500/40'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {isRtl ? `الكل (${verifiedEntries.length})` : `All (${verifiedEntries.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMemberPlatformFilter('telegram')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                        memberPlatformFilter === 'telegram'
+                          ? 'bg-[#229ED9]/20 text-[#6ecdf9] border border-[#229ED9]/40'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{isRtl ? 'تيلغرام' : 'Telegram'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMemberPlatformFilter('discord')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                        memberPlatformFilter === 'discord'
+                          ? 'bg-[#5865F2]/20 text-[#a5b2ff] border border-[#5865F2]/40'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      <span>{isRtl ? 'ديسكورد' : 'Discord'}</span>
+                    </button>
+                  </div>
+                )}
 
               {verifiedEntries.length === 0 ? (
                 <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
@@ -1603,7 +1594,17 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {verifiedEntries.map((entry) => {
+                  {verifiedEntries
+                    .filter((entry) => {
+                      if (memberPlatformFilter === 'telegram') {
+                        return Boolean(entry.community.telegramConnected || entry.platforms?.includes('telegram'));
+                      }
+                      if (memberPlatformFilter === 'discord') {
+                        return Boolean(entry.community.discordConnected || entry.platforms?.includes('discord'));
+                      }
+                      return true;
+                    })
+                    .map((entry) => {
                     const comm = entry.community;
                     const isActiveSelected = currentCommunityId === comm.id;
                     const isOwner = entry.role === 'community_owner' || comm.ownerId === currentUser.id;

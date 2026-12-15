@@ -9,6 +9,9 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: false,
   },
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'motion'],
+  },
   // Allow access to remote image placeholder.
   images: {
     remotePatterns: [

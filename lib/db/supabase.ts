@@ -299,7 +299,7 @@ export async function deleteWebhookFromSupabase(webhookId: string, explicitEnv?:
 
 export async function recordBotWebhookDedupeInSupabase(
   interactionId: string,
-  platform: 'discord' | 'telegram',
+  platform: 'discord' | 'telegram' | 'whop',
   explicitEnv?: CloudflareEnv
 ): Promise<boolean | null> {
   const client = getSupabaseClient(explicitEnv);
@@ -931,31 +931,47 @@ export async function syncDatabaseToSupabase(
     );
 
     // 3f. Core Billing, MAM & Notifications (synced in both 'auth' and 'full' scopes when dirty)
-    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () =>
-      (dbData.subscriptions || [])
-        .filter((s: any) => commIds.has(s.communityId))
-        .map((s: any) => ({
-          id: s.id,
-          community_id: s.communityId,
-          tier: s.tier || 'free',
-          status: s.status || 'active',
-          provider: s.provider || 'whop',
-          provider_customer_id: s.providerCustomerId || null,
-          provider_subscription_id: s.providerSubscriptionId || null,
-          provider_plan_id: s.providerPlanId || null,
-          current_period_start: s.currentPeriodStart || new Date().toISOString(),
-          current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
-          cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
-          canceled_at: s.canceledAt || null,
-          amount_usd: s.amountUsd || 0.0,
-          currency: s.currency || 'USD',
-          billing_interval: s.billingInterval || 'month',
-          last_payment_event_id: s.lastPaymentEventId || null,
-          last_payment_at: s.lastPaymentAt || null,
-          created_at: s.createdAt || new Date().toISOString(),
-          updated_at: s.updatedAt || new Date().toISOString()
-        }))
-    );
+    // Deduplicate relational subscriptions by community_id to stay compatible with idx_subscriptions_community_unique;
+    // all per-scope rows (discord:<id> / telegram:<id>) persist with full fidelity in full_db_snapshot_v1.
+    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () => {
+      const byCommunity = new Map<string, any>();
+      for (const s of dbData.subscriptions || []) {
+        if (!commIds.has(s.communityId)) continue;
+        const prev = byCommunity.get(s.communityId);
+        const isBaseScope = !s.scopeKey || s.scopeKey === `community:${s.communityId}`;
+        const prevIsBase = prev ? !prev.scopeKey || prev.scopeKey === `community:${prev.communityId}` : false;
+        const shouldReplace =
+          !prev ||
+          (isBaseScope && !prevIsBase) ||
+          (isBaseScope === prevIsBase &&
+            ((s.tier === 'pro' && prev.tier !== 'pro') ||
+              (s.tier === prev.tier && String(s.updatedAt || '') >= String(prev.updatedAt || ''))));
+        if (shouldReplace) {
+          byCommunity.set(s.communityId, s);
+        }
+      }
+      return Array.from(byCommunity.values()).map((s: any) => ({
+        id: s.id,
+        community_id: s.communityId,
+        tier: s.tier || 'free',
+        status: s.status || 'active',
+        provider: s.provider || 'whop',
+        provider_customer_id: s.providerCustomerId || null,
+        provider_subscription_id: s.providerSubscriptionId || null,
+        provider_plan_id: s.providerPlanId || null,
+        current_period_start: s.currentPeriodStart || new Date().toISOString(),
+        current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
+        cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
+        canceled_at: s.canceledAt || null,
+        amount_usd: s.amountUsd || 0.0,
+        currency: s.currency || 'USD',
+        billing_interval: s.billingInterval || 'month',
+        last_payment_event_id: s.lastPaymentEventId || null,
+        last_payment_at: s.lastPaymentAt || null,
+        created_at: s.createdAt || new Date().toISOString(),
+        updated_at: s.updatedAt || new Date().toISOString()
+      }));
+    });
 
     count += await syncCollectionIfDirty(
       'billingWorkspaces',
@@ -993,8 +1009,16 @@ export async function syncDatabaseToSupabase(
     count += await syncCollectionIfDirty(
       'monthlyActiveMembersLedger',
       'monthly_active_members_ledger',
-      () =>
-        (dbData.monthlyActiveMembersLedger || []).map((e: any) => ({
+      () => {
+        const deduped = new Map<string, any>();
+        for (const e of dbData.monthlyActiveMembersLedger || []) {
+          const key = `${e.workspaceId}:${e.monthKey}:${e.identityKey}`;
+          const prev = deduped.get(key);
+          if (!prev || String(e.lastSeenAt || '') >= String(prev.lastSeenAt || '')) {
+            deduped.set(key, e);
+          }
+        }
+        return Array.from(deduped.values()).map((e: any) => ({
           id: e.id,
           workspace_id: e.workspaceId,
           owner_user_id: e.ownerUserId,
@@ -1006,7 +1030,8 @@ export async function syncDatabaseToSupabase(
           community_id: e.communityId || null,
           first_seen_at: e.firstSeenAt || new Date().toISOString(),
           last_seen_at: e.lastSeenAt || new Date().toISOString()
-        })),
+        }));
+      },
       'workspace_id,month_key,identity_key'
     );
 
@@ -2015,7 +2040,8 @@ export async function hydrateDatabaseFromSupabase(
     const mergePreferNewer = <T extends Record<string, any>>(
       snapItems: T[] | undefined,
       relItems: T[],
-      tsKey: string
+      tsKey: string,
+      preserveKeys: string[] = []
     ): T[] => {
       const map = new Map<string, T>();
       for (const item of Array.isArray(snapItems) ? snapItems : []) {
@@ -2032,7 +2058,13 @@ export async function hydrateDatabaseFromSupabase(
         const prevTs = Date.parse(String(prev[tsKey] || '')) || 0;
         const rowTs = Date.parse(String(row[tsKey] || '')) || 0;
         if (rowTs >= prevTs) {
-          map.set(key, row);
+          const merged: Record<string, any> = { ...row };
+          for (const pk of preserveKeys) {
+            if (merged[pk] === undefined && prev[pk] !== undefined) {
+              merged[pk] = prev[pk];
+            }
+          }
+          map.set(key, merged as T);
         }
       }
       return Array.from(map.values());
@@ -2041,6 +2073,10 @@ export async function hydrateDatabaseFromSupabase(
     const mappedSubscriptions = (subsRes || []).map((s: any) => ({
       id: s.id,
       communityId: s.community_id,
+      scopeKey: s.scope_key || undefined,
+      scopePlatform: s.scope_platform || undefined,
+      scopeExternalId: s.scope_external_id || undefined,
+      scopeLabel: s.scope_label || undefined,
       tier: s.tier || 'free',
       status: s.status || 'active',
       provider: s.provider || 'whop',
@@ -2091,6 +2127,7 @@ export async function hydrateDatabaseFromSupabase(
       ownerUserId: e.owner_user_id,
       monthKey: e.month_key,
       identityKey: e.identity_key,
+      scopeKey: e.scope_key || undefined,
       userId: e.user_id || undefined,
       platform: e.platform || 'web',
       externalUserId: e.external_user_id || undefined,
@@ -2142,11 +2179,16 @@ export async function hydrateDatabaseFromSupabase(
     };
 
     const snapObj = fullSnapshotKv && typeof fullSnapshotKv === 'object' ? (fullSnapshotKv as Record<string, any>) : null;
-    const mergedSubscriptions = mergePreferNewer(snapObj?.subscriptions, mappedSubscriptions, 'updatedAt');
+    const mergedSubscriptions = mergePreferNewer(
+      snapObj?.subscriptions,
+      mappedSubscriptions,
+      'updatedAt',
+      ['scopeKey', 'scopePlatform', 'scopeExternalId', 'scopeLabel']
+    );
     const mergedBillingWorkspaces = mergePreferNewer(snapObj?.billingWorkspaces, mappedBillingWorkspaces, 'updatedAt');
     const mergedMamLedger = dedupComposite(
-      mergePreferNewer(snapObj?.monthlyActiveMembersLedger, mappedMamLedger, 'lastSeenAt'),
-      (e) => `${e.workspaceId}:${e.monthKey}:${e.identityKey}`,
+      mergePreferNewer(snapObj?.monthlyActiveMembersLedger, mappedMamLedger, 'lastSeenAt', ['scopeKey']),
+      (e) => `${e.workspaceId}:${e.monthKey}:${e.identityKey}:${e.scopeKey || ''}`,
       'lastSeenAt'
     );
     const mergedMamWarnings = dedupComposite(

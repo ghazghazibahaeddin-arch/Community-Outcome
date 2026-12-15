@@ -1252,6 +1252,66 @@
         "allowCrossCommunitySharing": false,
         "shareableRecordIds": []
       }
+    },
+    {
+      "id": "usr_1797163142884_a6b9900d",
+      "name": "Security Auditor",
+      "email": "security_tester_1797163136820@domain.org",
+      "avatar": "https://picsum.photos/seed/usr_1797163142884_a6b9900d/200/200",
+      "bio": "Auditing production security invariants",
+      "platformRole": "user",
+      "createdAt": "2026-12-13T11:59:02.943Z",
+      "identities": {},
+      "passport": {
+        "displayName": "Security Auditor",
+        "biography": "Auditing production security invariants",
+        "skills": [],
+        "interests": [],
+        "languages": [
+          "English"
+        ],
+        "collaborationPreferences": "Open to community collaborations.",
+        "portfolioLinks": [],
+        "isPublic": true
+      },
+      "privacy": {
+        "showBio": true,
+        "showSkills": true,
+        "showVerifiedOnly": false,
+        "allowDiscovery": true,
+        "allowCrossCommunitySharing": false,
+        "shareableRecordIds": []
+      }
+    },
+    {
+      "id": "usr_1797164283445_cde1f447",
+      "name": "Security Auditor",
+      "email": "security_tester_1797164280215@domain.org",
+      "avatar": "https://picsum.photos/seed/usr_1797164283445_cde1f447/200/200",
+      "bio": "Auditing production security invariants",
+      "platformRole": "user",
+      "createdAt": "2026-12-13T12:18:03.518Z",
+      "identities": {},
+      "passport": {
+        "displayName": "Security Auditor",
+        "biography": "Auditing production security invariants",
+        "skills": [],
+        "interests": [],
+        "languages": [
+          "English"
+        ],
+        "collaborationPreferences": "Open to community collaborations.",
+        "portfolioLinks": [],
+        "isPublic": true
+      },
+      "privacy": {
+        "showBio": true,
+        "showSkills": true,
+        "showVerifiedOnly": false,
+        "allowDiscovery": true,
+        "allowCrossCommunitySharing": false,
+        "shareableRecordIds": []
+      }
     }
   ],
   "authAccounts": [
@@ -1533,6 +1593,24 @@
       "emailVerified": false,
       "createdAt": "2026-11-21T20:47:16.775Z",
       "updatedAt": "2026-11-21T20:47:16.775Z"
+    },
+    {
+      "id": "usr_1797163142884_a6b9900d",
+      "email": "security_tester_1797163136820@domain.org",
+      "passwordHash": "b3038f37b0279552781c4a7724f155362e482475c6a7883a8fab025d9b639a480239d0212433d635eb90b5fc768164769564afa47531f49a75a1648560346fb3",
+      "salt": "ab480d6bc397b27a1d81ba493cfda905",
+      "emailVerified": false,
+      "createdAt": "2026-12-13T11:59:02.943Z",
+      "updatedAt": "2026-12-13T11:59:02.943Z"
+    },
+    {
+      "id": "usr_1797164283445_cde1f447",
+      "email": "security_tester_1797164280215@domain.org",
+      "passwordHash": "53784f8dd0d7d36fdeb41bc93b6b7032e4e050f876bae692732ca718969e0e4ebff1c9b14d490ff530a23becd8cca6936987e891ed35e5f3adb5c30f553d0a52",
+      "salt": "3f8f23f6c5fba97265cbf6b90b2f7f55",
+      "emailVerified": false,
+      "createdAt": "2026-12-13T12:18:03.518Z",
+      "updatedAt": "2026-12-13T12:18:03.518Z"
     }
   ],
   "sessions": [
@@ -1559,6 +1637,32 @@
       "lastActiveAt": "2026-12-03T13:09:45.529Z",
       "expiresAt": "2027-01-02T13:09:45.529Z",
       "absoluteExpiresAt": "2027-03-03T13:09:45.529Z",
+      "userAgent": "node",
+      "ip": "::ffff:127.0.0.1"
+    },
+    {
+      "id": "sess_1797163146017_d694587fa997",
+      "tokenHash": "eb4387ddc5337d0d753039d6f4080070346e4d9e488d55a6a6166666e93ee180",
+      "userId": "usr_1797163142884_a6b9900d",
+      "provider": "email",
+      "externalUserId": "security_tester_1797163136820@domain.org",
+      "createdAt": "2026-12-13T11:59:06.017Z",
+      "lastActiveAt": "2026-12-13T11:59:06.017Z",
+      "expiresAt": "2027-01-12T11:59:06.017Z",
+      "absoluteExpiresAt": "2027-03-13T11:59:06.017Z",
+      "userAgent": "node",
+      "ip": "::ffff:127.0.0.1"
+    },
+    {
+      "id": "sess_1797164287454_f868d55a74d9",
+      "tokenHash": "0c1a55348951b15d06b9845e1849107beb698190ac4a1a38931a3fc470acb144",
+      "userId": "usr_1797164283445_cde1f447",
+      "provider": "email",
+      "externalUserId": "security_tester_1797164280215@domain.org",
+      "createdAt": "2026-12-13T12:18:07.454Z",
+      "lastActiveAt": "2026-12-13T12:18:07.454Z",
+      "expiresAt": "2027-01-12T12:18:07.454Z",
+      "absoluteExpiresAt": "2027-03-13T12:18:07.454Z",
       "userAgent": "node",
       "ip": "::ffff:127.0.0.1"
     }

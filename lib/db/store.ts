@@ -2508,7 +2508,9 @@ export const dbOperations = {
     const db = getDatabase();
     const newReq: NeedSignalRequest = {
       ...req,
-      id: `req_${Date.now()}`,
+      status: req.status || 'open',
+      priority: req.priority || 'medium',
+      id: `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -3829,7 +3831,7 @@ export const dbOperations = {
   },
   recordWebhookInteractionIdAsync: async (
     interactionId: string,
-    platform: 'discord' | 'telegram',
+    platform: 'discord' | 'telegram' | 'whop',
     explicitEnv?: CloudflareEnv
   ): Promise<boolean> => {
     if (!interactionId) return true;
@@ -3982,6 +3984,57 @@ export const dbOperations = {
       .filter(l => (!platform || l.platform === platform))
       .slice(0, limit);
   },
+  recordDiscoveredBotChat: (input: {
+    platform: 'discord' | 'telegram';
+    chatId: string;
+    title?: string;
+    inGroup: boolean;
+    isAdmin: boolean;
+    actorExternalUserId?: string;
+    preserveAdminIfUnset?: boolean;
+  }): void => {
+    const cleanChat = String(input.chatId || '').trim();
+    if (!cleanChat) return;
+    const db = getDatabase();
+    if (!db.botConversationStates) db.botConversationStates = [];
+    const id = `botst_${input.platform}___discovered_chat___${cleanChat}`;
+    if (!input.inGroup) {
+      db.botConversationStates = db.botConversationStates.filter(
+        s => !(s.id === id || (s.platform === input.platform && s.externalUserId === '__discovered_chat__' && s.chatId === cleanChat))
+      );
+      saveDatabase(db);
+      return;
+    }
+    const existingIdx = db.botConversationStates.findIndex(s => s.id === id);
+    const prevPayload = existingIdx >= 0 ? db.botConversationStates[existingIdx].payload || {} : {};
+    const nowMs = Date.now();
+    const state: BotConversationState = {
+      id,
+      platform: input.platform,
+      externalUserId: '__discovered_chat__',
+      chatId: cleanChat,
+      flow: 'discovered_chat',
+      step: 'active',
+      payload: {
+        title:
+          input.title ||
+          prevPayload.title ||
+          `${input.platform === 'telegram' ? 'Telegram Group' : 'Discord Server'} (${cleanChat})`,
+        inGroup: true,
+        isAdmin: input.preserveAdminIfUnset && existingIdx >= 0 ? Boolean(prevPayload.isAdmin) : input.isAdmin,
+        actorExternalUserId: input.actorExternalUserId || prevPayload.actorExternalUserId || undefined
+      },
+      createdAt: existingIdx >= 0 ? db.botConversationStates[existingIdx].createdAt : new Date(nowMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + 90 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    if (existingIdx >= 0) {
+      db.botConversationStates[existingIdx] = state;
+    } else {
+      db.botConversationStates.unshift(state);
+    }
+    saveDatabase(db);
+  },
   updateBotMembershipState: (input: {
     platform: 'discord' | 'telegram';
     chatOrServerId: string;
@@ -3991,6 +4044,7 @@ export const dbOperations = {
     permissions?: string[];
     missingPermissions?: string[];
     errorMessage?: string;
+    actorExternalUserId?: string;
   }): number => {
     const db = getDatabase();
     const target = String(input.chatOrServerId || '').trim();
@@ -4064,7 +4118,18 @@ export const dbOperations = {
         }
       }
     }
-    if (updatedCount > 0) saveDatabase(db);
+    if (input.platform !== 'telegram' || Number(target) < 0) {
+      dbOperations.recordDiscoveredBotChat({
+        platform: input.platform,
+        chatId: target,
+        title: input.title,
+        inGroup: input.inGroup,
+        isAdmin: input.isAdmin,
+        actorExternalUserId: input.actorExternalUserId
+      });
+    } else if (updatedCount > 0) {
+      saveDatabase(db);
+    }
     return updatedCount;
   },
   updateCommunityBotSettings: (
@@ -4907,6 +4972,116 @@ export const dbOperations = {
       actorId: connectedBy || comm.ownerId,
       action: 'discord_server_connected',
       details: `Connected Discord server "${serverName}" (ID: ${cleanServerId}) with verified bot presence`,
+      timestamp: now
+    });
+
+    saveDatabase(db);
+    return { success: true, community: comm };
+  },
+
+  connectTelegramGroup: (
+    communityId: string,
+    groupId: string,
+    groupTitle: string,
+    connectedBy?: string,
+    options?: { botIsAdmin?: boolean; permissions?: string[] }
+  ) => {
+    const db = getDatabase();
+    const comm = db.communities.find(c => c.id === communityId);
+    if (!comm) return { success: false, message: 'Community not found' };
+    const now = new Date().toISOString();
+    const cleanGroupId = String(groupId || '').trim();
+    if (!cleanGroupId) return { success: false, message: 'Telegram group ID is required' };
+
+    const conflictComm =
+      db.communities.find(
+        c =>
+          c.id !== communityId &&
+          ((c.telegramConfig?.connected && c.telegramConfig.groupId === cleanGroupId) ||
+            (c.connectedTelegramGroups || []).some(g => g.groupId === cleanGroupId))
+      ) ||
+      (() => {
+        const conn = (db.communityConnections || []).find(
+          cc =>
+            cc.platform === 'telegram' &&
+            cc.externalChatId === cleanGroupId &&
+            cc.communityId !== communityId &&
+            cc.connectionStatus !== 'disconnected'
+        );
+        return conn ? db.communities.find(c => c.id === conn.communityId) : undefined;
+      })();
+
+    if (conflictComm) {
+      return {
+        success: false,
+        conflict: true,
+        message: `Telegram group (${cleanGroupId}) is already linked to another community ("${conflictComm.name}").`
+      };
+    }
+
+    const botIsAdmin = options?.botIsAdmin !== false;
+    comm.telegramConfig = {
+      ...(comm.telegramConfig || {}),
+      connected: true,
+      groupId: cleanGroupId,
+      groupTitle: groupTitle || `Telegram Group (${cleanGroupId})`,
+      botMembership: true,
+      botIsAdmin,
+      permissions: options?.permissions || (botIsAdmin ? ['can_delete_messages', 'can_pin_messages'] : []),
+      status: botIsAdmin ? 'connected_and_verified' : 'connected_with_restricted_permissions',
+      lastChecked: now
+    };
+
+    if (!comm.connectedTelegramGroups) comm.connectedTelegramGroups = [];
+    const existingEntry = comm.connectedTelegramGroups.find(g => g.groupId === cleanGroupId);
+    if (!existingEntry) {
+      comm.connectedTelegramGroups.push({
+        groupId: cleanGroupId,
+        groupTitle: groupTitle || `Telegram Group (${cleanGroupId})`,
+        status: botIsAdmin ? 'connected_and_verified' : 'connected_with_restricted_permissions',
+        connectedAt: now
+      });
+    } else {
+      existingEntry.groupTitle = groupTitle || existingEntry.groupTitle;
+      existingEntry.status = botIsAdmin ? 'connected_and_verified' : 'connected_with_restricted_permissions';
+    }
+
+    if (!db.communityConnections) db.communityConnections = [];
+    const existingConn = db.communityConnections.find(
+      cc => cc.platform === 'telegram' && cc.externalChatId === cleanGroupId
+    );
+    if (existingConn) {
+      existingConn.communityId = comm.id;
+      existingConn.externalChatName = groupTitle || `Telegram Group (${cleanGroupId})`;
+      existingConn.externalChatTitle = groupTitle || `Telegram Group (${cleanGroupId})`;
+      existingConn.connectionStatus = botIsAdmin ? 'connected_and_verified' : 'connected_with_restricted_permissions';
+      existingConn.botInstalled = true;
+      existingConn.permissionsVerified = botIsAdmin;
+      existingConn.connectedBy = connectedBy || comm.ownerId;
+      existingConn.lastVerifiedAt = now;
+    } else {
+      db.communityConnections.push({
+        id: `cc_tg_${cleanGroupId}`,
+        communityId: comm.id,
+        platform: 'telegram',
+        externalChatId: cleanGroupId,
+        externalChatName: groupTitle || `Telegram Group (${cleanGroupId})`,
+        externalChatTitle: groupTitle || `Telegram Group (${cleanGroupId})`,
+        connectionStatus: botIsAdmin ? 'connected_and_verified' : 'connected_with_restricted_permissions',
+        botInstalled: true,
+        permissionsVerified: botIsAdmin,
+        connectedBy: connectedBy || comm.ownerId,
+        connectedAt: now,
+        lastVerifiedAt: now
+      });
+    }
+
+    db.auditLogs.unshift({
+      id: `aud_${Date.now()}`,
+      communityId: comm.id,
+      actorId: connectedBy || comm.ownerId,
+      action: 'telegram_group_connected',
+      details: `Connected Telegram group "${groupTitle}" (ID: ${cleanGroupId})`,
       timestamp: now
     });
 
@@ -7282,6 +7457,30 @@ export const dbOperations = {
           reason: 'not_linked'
         });
       }
+    }
+
+    if (!db.botConversationStates) db.botConversationStates = [];
+    const mgStateId = `botst_discord_${userId}___manageable_guilds__`;
+    const existingMgIdx = db.botConversationStates.findIndex(s => s.id === mgStateId);
+    const mgState: BotConversationState = {
+      id: mgStateId,
+      platform: 'discord',
+      externalUserId: userId,
+      chatId: '__manageable_guilds__',
+      flow: 'manageable_guilds',
+      step: 'synced',
+      payload: {
+        discordUserId: cleanDcId,
+        guilds: manageableGuilds
+      },
+      createdAt: existingMgIdx >= 0 ? db.botConversationStates[existingMgIdx].createdAt : nowIso,
+      updatedAt: nowIso,
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    if (existingMgIdx >= 0) {
+      db.botConversationStates[existingMgIdx] = mgState;
+    } else {
+      db.botConversationStates.unshift(mgState);
     }
 
     saveDatabase(db);

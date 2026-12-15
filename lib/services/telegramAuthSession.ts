@@ -207,7 +207,23 @@ export async function completeVerifiedTelegramAuth(
     };
   }
 
-  const ownsAnyCommunity = (db.communities || []).some((c) => c.ownerId === user!.id);
+  const ownedComms = (db.communities || []).filter((c) => c.ownerId === user!.id);
+  const ownsAnyCommunity = ownedComms.length > 0;
+  const linkedTgIds = new Set<string>();
+  for (const c of ownedComms) {
+    if (c.telegramConfig?.groupId) linkedTgIds.add(String(c.telegramConfig.groupId));
+    for (const g of c.connectedTelegramGroups || []) {
+      if (g.groupId) linkedTgIds.add(String(g.groupId));
+    }
+  }
+  const hasUnlinkedDiscoveredTg = (db.botConversationStates || []).some(
+    (s) =>
+      s.platform === 'telegram' &&
+      s.externalUserId === '__discovered_chat__' &&
+      Number(s.chatId) < 0 &&
+      !linkedTgIds.has(String(s.chatId))
+  );
+
   const discovery = dbOperations.getMemberDiscoveryContext(user.id);
   const routingHint =
     discovery.verifiedCommunities.length === 1
@@ -230,10 +246,12 @@ export async function completeVerifiedTelegramAuth(
     }
   } else if (inviteCode) {
     nextUrl = `/?tab=member&invite=${encodeURIComponent(inviteCode)}&login_success=true&provider=telegram`;
-  } else if (intent === 'owner' && ownsAnyCommunity) {
-    nextUrl = `/?tab=owner&login_success=true&provider=telegram`;
   } else if (intent === 'owner' && !ownsAnyCommunity) {
-    nextUrl = `/?tab=member&discovery=none&onboarding=owner&login_success=true&provider=telegram`;
+    nextUrl = `/?tab=owner&onboarding=owner&login_success=true&provider=telegram`;
+  } else if (intent === 'owner' && (ownedComms.length > 1 || hasUnlinkedDiscoveredTg)) {
+    nextUrl = `/?tab=owner&onboarding=pick_owned&login_success=true&provider=telegram`;
+  } else if (intent === 'owner' && ownedComms.length === 1) {
+    nextUrl = `/?tab=owner&communityId=${encodeURIComponent(ownedComms[0].id)}&login_success=true&provider=telegram`;
   } else if (routingHint === 'single_community' && activeCommunityId) {
     nextUrl = `/?tab=member&communityId=${encodeURIComponent(activeCommunityId)}&discovery=auto&login_success=true&provider=telegram`;
   } else if (routingHint === 'select_community') {
