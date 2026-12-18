@@ -33,16 +33,19 @@ import {
 } from '../types';
 import { validateEvidenceUrl } from './validation';
 import { trackMonthlyActiveMemberForCommunity, verifyCommunityEntitlement } from './subscriptionService';
+import { evaluateAndAwardBadges } from './experienceService';
 
 export async function checkAndRecordBotMamActivity(input: {
   community: Community;
   actor: User;
   platform: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const mamRes = await trackMonthlyActiveMemberForCommunity({
     communityId: input.community.id,
+    scopeKey: input.scopeKey,
     userId: input.actor.id,
     platform: input.platform,
     externalUserId: input.externalUserId,
@@ -297,7 +300,7 @@ export async function inspectDiscordGuildPermissions(
 }> {
   const headers = {
     Authorization: `Bot ${token.trim()}`,
-    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+    'User-Agent': 'CommunityOS/1.0'
   };
   const apiBase = discordApiBase.replace(/\/$/, '');
 
@@ -399,7 +402,7 @@ export async function sendDiscordChannelMessage(
       headers: {
         Authorization: `Bot ${botToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+        'User-Agent': 'CommunityOS/1.0'
       },
       body: JSON.stringify(payload)
     });
@@ -428,7 +431,7 @@ export async function sendDiscordDirectMessage(
   const headers = {
     Authorization: `Bot ${botToken}`,
     'Content-Type': 'application/json',
-    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+    'User-Agent': 'CommunityOS/1.0'
   };
   try {
     const dmRes = await fetch(`${dcBase}/users/@me/channels`, {
@@ -482,7 +485,7 @@ export async function sendDiscordChannelOrForumPost(input: {
         headers: {
           Authorization: `Bot ${botToken}`,
           'Content-Type': 'application/json',
-          'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+          'User-Agent': 'CommunityOS/1.0'
         },
         body: JSON.stringify({
           name: input.title.slice(0, 95) || 'Community OS Thread',
@@ -519,7 +522,7 @@ export async function sendDiscordChannelOrForumPost(input: {
           headers: {
             Authorization: `Bot ${botToken}`,
             'Content-Type': 'application/json',
-            'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+            'User-Agent': 'CommunityOS/1.0'
           },
           body: JSON.stringify({
             name: input.title.slice(0, 95) || 'Discussion Thread',
@@ -606,7 +609,7 @@ export async function syncDiscordMemberRoles(input: {
 
   const headers = {
     Authorization: `Bot ${botToken}`,
-    'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)',
+    'User-Agent': 'CommunityOS/1.0',
     'X-Audit-Log-Reason': 'Community OS Role & Verified Skill Sync'
   };
 
@@ -694,6 +697,7 @@ export function buildDiscordHubMessage(
     : { type: 2, style: 2, label: isAr ? '🚀 معلومات المجتمع' : '🚀 Community OS Info', custom_id: 'menu_info' };
 
   const thirdRowButtons: any[] = [
+    { type: 2, style: 3, label: isAr ? '✨ اكتشف والعب' : '✨ Discover & Play', custom_id: 'menu_discover' },
     { type: 2, style: 2, label: isAr ? '🤝 العروض' : '🤝 Offers', custom_id: 'menu_offers' },
     { type: 2, style: 2, label: isAr ? '📌 الالتزامات' : '📌 Commitments', custom_id: 'menu_commitments' },
     { type: 2, style: 2, label: isAr ? '📅 الفعاليات' : '📅 Events', custom_id: 'menu_events' }
@@ -757,7 +761,8 @@ export function buildDiscordHubMessage(
           { type: 2, style: 2, label: isAr ? '📁 سجل المخرجات' : '📁 Portfolio', custom_id: 'menu_portfolio' },
           { type: 2, style: 2, label: isAr ? '🛡️ الثقة والحماية' : '🛡️ Trust & Shield', custom_id: 'menu_trust' },
           { type: 2, style: 2, label: isAr ? '⚖️ النزاعات' : '⚖️ Disputes', custom_id: 'menu_disputes' },
-          { type: 2, style: 2, label: isAr ? '📚 المعرفة' : '📚 Knowledge', custom_id: 'menu_knowledge' }
+          { type: 2, style: 2, label: isAr ? '📚 المعرفة' : '📚 Knowledge', custom_id: 'menu_knowledge' },
+          { type: 2, style: 2, label: isAr ? '👨‍🏫 الخبراء' : '👨‍🏫 Experts', custom_id: 'menu_experts' }
         ]
       }
     ]
@@ -776,9 +781,9 @@ export async function broadcastCommunityAlert(input: {
   explicitEnv?: CloudflareEnv;
 }): Promise<{ discordSent: boolean; telegramSent: boolean }> {
   const env = getRuntimeEnv(input.explicitEnv);
-  const appUrl = (env.APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
+  const appUrl = (env.APP_URL || '').replace(/\/$/, '');
   const hubSlug = getCommunityHubSlug(input.community);
-  const fullUrl = `${appUrl}${input.webPath || `/l/${hubSlug}`}`;
+  const fullUrl = appUrl ? `${appUrl}${input.webPath || `/l/${hubSlug}`}` : '';
 
   let discordSent = false;
   let telegramSent = false;
@@ -818,13 +823,17 @@ export async function broadcastCommunityAlert(input: {
         custom_id: input.discordCustomId.slice(0, 100)
       });
     }
-    buttons.push({
-      type: 2,
-      style: 5,
-      label: 'Open Community OS',
-      url: fullUrl
-    });
-    components.push({ type: 1, components: buttons });
+    if (fullUrl) {
+      buttons.push({
+        type: 2,
+        style: 5,
+        label: 'Open Community OS',
+        url: fullUrl
+      });
+    }
+    if (buttons.length > 0) {
+      components.push({ type: 1, components: buttons });
+    }
 
     const res = await sendDiscordChannelOrForumPost({
       community: input.community,
@@ -867,7 +876,9 @@ export async function broadcastCommunityAlert(input: {
         callback_data: input.callbackDataTelegram.slice(0, 64)
       });
     }
-    keyboardRow.push({ text: 'Open Web Hub', url: fullUrl });
+    if (fullUrl) {
+      keyboardRow.push({ text: 'Open Web Hub', url: fullUrl });
+    }
 
     const tgCfg = input.community.telegramConfig;
     const topicId =
@@ -910,7 +921,7 @@ export async function broadcastCommunityAlert(input: {
           text: htmlBody,
           parse_mode: 'HTML',
           disable_web_page_preview: true,
-          reply_markup: { inline_keyboard: [[{ text: 'Open Web Hub', url: fullUrl }]] }
+          ...(fullUrl ? { reply_markup: { inline_keyboard: [[{ text: 'Open Web Hub', url: fullUrl }]] } } : {})
         },
         env
       ).catch(() => {});
@@ -930,6 +941,7 @@ export async function submitBotHelpRequest(input: {
   deadlineDays?: number;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; request: NeedSignalRequest } | { ok: false; error: string }> {
   const cleanTitle = input.title.trim();
@@ -945,6 +957,7 @@ export async function submitBotHelpRequest(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -995,6 +1008,7 @@ export async function submitBotOfferForRequest(input: {
   skills?: string[];
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; offer: Offer; request: NeedSignalRequest } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1022,6 +1036,7 @@ export async function submitBotOfferForRequest(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1203,6 +1218,9 @@ export async function decideBotOffer(input: {
         ).catch(() => {});
       }
     }
+    if (offer.memberId) {
+      evaluateAndAwardBadges(input.community.id, offer.memberId);
+    }
     return {
       ok: true,
       message: `Offer accepted! QuestLoop deliverable created and commitment logged.`,
@@ -1251,6 +1269,7 @@ export async function claimBotTask(input: {
   taskId: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; task: PlanTask } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1265,8 +1284,8 @@ export async function claimBotTask(input: {
       error: `This task is already claimed by ${holder?.name || 'another contributor'}.`
     };
   }
-  if (task.status === 'completed') {
-    return { ok: false, error: 'This task is already completed.' };
+  if (task.status === 'completed' || task.status === 'under_review') {
+    return { ok: false, error: `This task is already ${task.status.replace(/_/g, ' ')}.` };
   }
 
   const mamCheck = await checkAndRecordBotMamActivity({
@@ -1274,6 +1293,7 @@ export async function claimBotTask(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1300,6 +1320,7 @@ export async function volunteerBotTask(input: {
   taskId: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; task: PlanTask; claimedNow: boolean } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1307,8 +1328,8 @@ export async function volunteerBotTask(input: {
   if (!task || task.communityId !== input.community.id) {
     return { ok: false, error: 'Task not found in this community.' };
   }
-  if (task.status === 'completed') {
-    return { ok: false, error: 'This task is already completed.' };
+  if (task.status === 'completed' || task.status === 'under_review') {
+    return { ok: false, error: `This task is already ${task.status.replace(/_/g, ' ')}.` };
   }
 
   const existingIntent = db.intents.find(
@@ -1323,6 +1344,7 @@ export async function volunteerBotTask(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1368,6 +1390,7 @@ export async function submitBotTaskEvidence(input: {
   summary: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; contribution: Contribution; task: PlanTask; updated: boolean } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1385,6 +1408,7 @@ export async function submitBotTaskEvidence(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1397,6 +1421,7 @@ export async function submitBotTaskEvidence(input: {
   );
   if (!res) return { ok: false, error: 'Unable to submit evidence for this task.' };
   if ('error' in res) return { ok: false, error: res.error };
+  evaluateAndAwardBadges(input.community.id, input.actor.id);
   return { ok: true, task: res.task, contribution: res.contribution, updated: res.updated };
 }
 
@@ -1409,6 +1434,7 @@ export async function submitBotContribution(input: {
   relatedTaskId?: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; contribution: Contribution } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1430,6 +1456,7 @@ export async function submitBotContribution(input: {
       summary: input.description || input.title,
       platform: input.platform,
       externalUserId: input.externalUserId,
+      scopeKey: input.scopeKey,
       explicitEnv: input.explicitEnv
     });
     if (!evidenceRes.ok) return evidenceRes;
@@ -1446,6 +1473,7 @@ export async function submitBotContribution(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1585,6 +1613,10 @@ export async function reviewBotContribution(input: {
     createdAt: new Date().toISOString()
   });
 
+  if (input.decision === 'verified') {
+    evaluateAndAwardBadges(input.community.id, contribution.memberId);
+  }
+
   return { ok: true, contribution: result as Contribution };
 }
 
@@ -1594,6 +1626,7 @@ export async function toggleBotEventRsvp(input: {
   eventId: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; event: CommunityEvent; attending: boolean } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -1606,6 +1639,7 @@ export async function toggleBotEventRsvp(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1676,6 +1710,7 @@ export async function createBotPortfolioItem(input: {
   isPublic?: boolean;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; item: OutcomePortfolioItem; outcome: OutcomeRecord } | { ok: false; error: string }> {
   const title = input.title.trim();
@@ -1695,6 +1730,7 @@ export async function createBotPortfolioItem(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1812,6 +1848,7 @@ export async function createBotTrustAttestation(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1914,6 +1951,7 @@ export async function fileBotDispute(input: {
   evidenceUrl?: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; dispute: Dispute } | { ok: false; error: string }> {
   const reason = input.reason.trim();
@@ -1941,6 +1979,7 @@ export async function fileBotDispute(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -1990,6 +2029,7 @@ export async function resolveBotDispute(input: {
   disputeId: string;
   decision: 'resolved' | 'appealed';
   resolution: string;
+  contributionOutcome?: 'verified' | 'rejected' | 'keep_disputed';
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
   scopeKey?: string;
@@ -2024,9 +2064,201 @@ export async function resolveBotDispute(input: {
     return { ok: true, dispute: appRes.dispute };
   }
 
-  const resolved = dbOperations.resolveDispute(disp.id, input.actor.id, resText, 'resolved');
+  const resolved = dbOperations.resolveDispute(disp.id, input.actor.id, resText, 'resolved', input.contributionOutcome);
   if (!resolved) return { ok: false, error: 'Dispute resolution failed.' };
   return { ok: true, dispute: resolved };
+}
+
+export function listBotCommunityExperts(community: Community): {
+  experts: Array<{
+    profile: import('@/lib/types').ExpertProfile;
+    member?: User;
+  }>;
+} {
+  const db = getDatabase();
+  const profiles = dbOperations.getExpertProfiles(community.id);
+  return {
+    experts: profiles.map((profile) => ({
+      profile,
+      member: db.users.find((u) => u.id === profile.memberId)
+    }))
+  };
+}
+
+export async function upsertBotExpertProfile(input: {
+  community: Community;
+  actor: User;
+  declaredSkills: string[];
+  experienceBio: string;
+  availableSlots: string[];
+  availableHoursPerWeek?: number;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  scopeKey?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; profile: import('@/lib/types').ExpertProfile } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const access = resolveCommunityAccessForBot(db, input.actor, input.community);
+  if (!access.ok) return access;
+
+  const cleanSkills = (input.declaredSkills || []).map((s) => s.trim()).filter(Boolean).slice(0, 10);
+  const cleanSlots = (input.availableSlots || []).map((s) => s.trim()).filter(Boolean).slice(0, 12);
+  const cleanBio = String(input.experienceBio || '').trim();
+  if (cleanSkills.length === 0 || cleanSlots.length === 0 || cleanBio.length < 6) {
+    return {
+      ok: false,
+      error: 'Please provide skills, experience bio (>= 6 chars), and at least one open time slot.'
+    };
+  }
+
+  const mam = await trackMonthlyActiveMemberForCommunity({
+    communityId: input.community.id,
+    scopeKey: input.scopeKey,
+    userId: input.actor.id,
+    platform: input.platform || 'web',
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mam.allowed) {
+    return {
+      ok: false,
+      error:
+        mam.memberMessage ||
+        'This community has temporarily reached its active participant capacity for this month. Please contact a community admin or organizer for assistance.'
+    };
+  }
+
+  const hours = Math.max(1, Math.min(40, Math.round(Number(input.availableHoursPerWeek) || 3)));
+  const profile = dbOperations.upsertExpertProfile({
+    communityId: input.community.id,
+    memberId: input.actor.id,
+    declaredSkills: cleanSkills,
+    experienceBio: cleanBio.slice(0, 800),
+    availableSlots: cleanSlots,
+    availableHoursPerWeek: hours
+  });
+  return { ok: true, profile };
+}
+
+export async function bookBotExpertAppointment(input: {
+  community: Community;
+  actor: User;
+  expertProfileIdOrMember: string;
+  requestedSlot: string;
+  topic: string;
+  platform?: 'telegram' | 'discord';
+  externalUserId?: string;
+  scopeKey?: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{ ok: true; appointment: import('@/lib/types').Appointment; expertName: string } | { ok: false; error: string }> {
+  const db = getDatabase();
+  const access = resolveCommunityAccessForBot(db, input.actor, input.community);
+  if (!access.ok) return access;
+
+  const key = String(input.expertProfileIdOrMember || '').trim();
+  const slot = String(input.requestedSlot || '').trim();
+  const topic = String(input.topic || '').trim();
+  if (!key || !slot || !topic) {
+    return { ok: false, error: 'Expert selection, slot, and topic are required.' };
+  }
+
+  const profiles = dbOperations.getExpertProfiles(input.community.id);
+  let expert = profiles.find((e) => e.id === key || e.memberId === key);
+  if (!expert && /^\d+$/.test(key)) {
+    const idx = Number(key) - 1;
+    if (idx >= 0 && idx < profiles.length) expert = profiles[idx];
+  }
+  if (!expert) {
+    const matchedUser = resolveCommunityUserByHandleOrId(db, input.community, key);
+    if (matchedUser) {
+      expert = profiles.find((e) => e.memberId === matchedUser.id);
+    }
+  }
+  if (!expert) {
+    return { ok: false, error: 'Expert profile not found in this community.' };
+  }
+  if (expert.memberId === input.actor.id) {
+    return { ok: false, error: 'You cannot book an office-hours appointment with yourself.' };
+  }
+
+  const normalizedSlots = (expert.availableSlots || []).map((s) => s.trim()).filter(Boolean);
+  let matchedSlot = slot.slice(0, 120);
+  if (normalizedSlots.length > 0) {
+    const found = normalizedSlots.find((s) => s.toLowerCase() === slot.toLowerCase());
+    if (!found) {
+      return {
+        ok: false,
+        error: `Please select one of the expert's available slots: ${normalizedSlots.join(', ')}`
+      };
+    }
+    matchedSlot = found;
+  }
+
+  const conflict = (db.appointments || []).some(
+    (a) =>
+      a.communityId === input.community.id &&
+      a.expertProfileId === expert!.id &&
+      a.requestedSlot.trim().toLowerCase() === matchedSlot.toLowerCase() &&
+      (a.status === 'requested' || a.status === 'confirmed')
+  );
+  if (conflict) {
+    return { ok: false, error: 'That office-hours slot is already booked or pending confirmation. Please choose another slot.' };
+  }
+
+  const mam = await trackMonthlyActiveMemberForCommunity({
+    communityId: input.community.id,
+    scopeKey: input.scopeKey,
+    userId: input.actor.id,
+    platform: input.platform || 'web',
+    externalUserId: input.externalUserId,
+    explicitEnv: input.explicitEnv
+  });
+  if (!mam.allowed) {
+    return {
+      ok: false,
+      error:
+        mam.memberMessage ||
+        'This community has temporarily reached its active participant capacity for this month. Please contact a community admin or organizer for assistance.'
+    };
+  }
+
+  const expertUser = db.users.find((u) => u.id === expert!.memberId);
+  const appointment = dbOperations.bookAppointment({
+    communityId: input.community.id,
+    expertProfileId: expert.id,
+    requestedSlot: matchedSlot,
+    topic: topic.slice(0, 240),
+    memberId: input.actor.id
+  });
+
+  if (expertUser && expertUser.id !== input.actor.id) {
+    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (expertUser.identities?.telegramId) {
+      await sendTelegramDirectMessage(
+        expertUser.identities.telegramId,
+        `👨‍🏫 <b>New 1:1 Expert Booking</b>\n<b>Community:</b> ${esc(input.community.name)}\n<b>Member:</b> ${esc(input.actor.name)}\n<b>Slot:</b> ${esc(appointment.requestedSlot)}\n<b>Topic:</b> ${esc(appointment.topic)}`,
+        [[{ text: '👨‍🏫 View Experts', callback_data: `menu_experts:${input.community.id}` }]],
+        input.explicitEnv
+      ).catch(() => {});
+    }
+    if (expertUser.identities?.discordId) {
+      await sendDiscordDirectMessage(
+        expertUser.identities.discordId,
+        {
+          embeds: [
+            {
+              title: '👨‍🏫 New 1:1 Office Hours Booking',
+              description: `**Community:** ${input.community.name}\n**Member:** ${input.actor.name}\n**Slot:** ${appointment.requestedSlot}\n**Topic:** ${appointment.topic}`,
+              color: 0x10b981
+            }
+          ]
+        },
+        input.explicitEnv
+      ).catch(() => {});
+    }
+  }
+
+  return { ok: true, appointment, expertName: expertUser?.name || expert.memberId };
 }
 
 export async function moderateBotMember(input: {
@@ -2044,13 +2276,19 @@ export async function moderateBotMember(input: {
     return { ok: false, error: 'Only community owners, admins, or moderators can run Shield moderation actions.' };
   }
 
-  const target = resolveCommunityUserByHandleOrId(db, input.community, input.targetIdentifier) ||
-    db.users.find((u) => u.id === input.targetIdentifier || u.name.toLowerCase() === input.targetIdentifier.trim().toLowerCase());
+  const target = resolveCommunityUserByHandleOrId(db, input.community, input.targetIdentifier);
   if (!target) {
-    return { ok: false, error: `Member "${input.targetIdentifier}" was not found.` };
+    return { ok: false, error: `Member "${input.targetIdentifier}" was not found in this community.` };
+  }
+  const targetMem = db.memberships.find((m) => m.communityId === input.community.id && m.userId === target.id);
+  if (target.id !== input.community.ownerId && !targetMem) {
+    return { ok: false, error: 'User is not a member of this community.' };
   }
   if (target.id === input.community.ownerId) {
     return { ok: false, error: 'Cannot run moderation action against the community owner.' };
+  }
+  if (access.role === 'moderator' && targetMem && ['admin', 'community_owner'].includes(targetMem.role)) {
+    return { ok: false, error: 'Moderators cannot run moderation actions against admins or owners.' };
   }
   if (target.id === input.actor.id && input.action !== 'reinstate') {
     return { ok: false, error: 'You cannot warn or suspend your own account.' };
@@ -2081,6 +2319,7 @@ export async function publishBotKnowledgeArticle(input: {
   sourceUrl?: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; article: KnowledgeArticle; sourceCard?: TrustedSourceCard } | { ok: false; error: string }> {
   const title = input.title.trim();
@@ -2101,6 +2340,7 @@ export async function publishBotKnowledgeArticle(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -2159,6 +2399,7 @@ export async function createBotEvent(input: {
   description?: string;
   platform?: 'telegram' | 'discord';
   externalUserId?: string;
+  scopeKey?: string;
   explicitEnv?: CloudflareEnv;
 }): Promise<{ ok: true; event: CommunityEvent } | { ok: false; error: string }> {
   const db = getDatabase();
@@ -2179,6 +2420,7 @@ export async function createBotEvent(input: {
     actor: input.actor,
     platform: input.platform || (input.actor.identities?.telegramId ? 'telegram' : 'discord'),
     externalUserId: input.externalUserId,
+    scopeKey: input.scopeKey,
     explicitEnv: input.explicitEnv
   });
   if (!mamCheck.ok) return mamCheck;
@@ -2274,7 +2516,7 @@ export async function sendOwnerBotTestMessage(
     if (!groupId || !community.telegramConfig?.connected) {
       return { ok: false, message: 'No Telegram group is linked to this community yet.', error: 'Telegram group not linked' };
     }
-    const appUrl = (env.APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
+    const appUrl = (env.APP_URL || '').replace(/\/$/, '');
     const hubSlug = getCommunityHubSlug(community);
     const tgRes = await callTelegramBotApi(
       botToken,
@@ -2287,9 +2529,13 @@ export async function sendOwnerBotTestMessage(
           `Triggered by: ${actor?.name || actorId}\n` +
           `Bot interactive commands and callbacks are ready in this group.`,
         parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [[{ text: 'Open Community Hub', url: `${appUrl}/l/${hubSlug}` }]]
-        }
+        ...(appUrl
+          ? {
+              reply_markup: {
+                inline_keyboard: [[{ text: 'Open Community Hub', url: `${appUrl}/l/${hubSlug}` }]]
+              }
+            }
+          : {})
       },
       env
     );
@@ -2346,7 +2592,7 @@ export async function sendOwnerBotTestMessage(
     return { ok: false, message: 'Select a target Discord text channel first before sending a test message.', error: 'Missing channelId' };
   }
 
-  const appUrl = (env.APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
+  const appUrl = (env.APP_URL || '').replace(/\/$/, '');
   const hubSlug = getCommunityHubSlug(community);
   const dcRes = await sendDiscordChannelMessage(
     channelId,
@@ -2360,12 +2606,16 @@ export async function sendOwnerBotTestMessage(
           timestamp: nowIso
         }
       ],
-      components: [
-        {
-          type: 1,
-          components: [{ type: 2, style: 5, label: 'Open Community Hub', url: `${appUrl}/l/${hubSlug}` }]
-        }
-      ]
+      ...(appUrl
+        ? {
+            components: [
+              {
+                type: 1,
+                components: [{ type: 2, style: 5, label: 'Open Community Hub', url: `${appUrl}/l/${hubSlug}` }]
+              }
+            ]
+          }
+        : {})
     },
     env
   );

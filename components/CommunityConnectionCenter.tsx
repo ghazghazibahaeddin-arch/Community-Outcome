@@ -1136,34 +1136,53 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       {
         key: 'creds',
         ok: Boolean(checklist?.credentialsValid),
-        label: platform === 'discord' ? 'Bot Token & Ed25519 Public Key' : 'Bot Token & Webhook Secret'
+        label:
+          platform === 'discord'
+            ? isRtl ? 'رمز البوت ومفتاح Ed25519 العام' : 'Bot Token & Ed25519 Public Key'
+            : isRtl ? 'رمز البوت وسر Webhook' : 'Bot Token & Webhook Secret'
       },
       {
         key: 'presence',
         ok: Boolean(checklist?.botInGroup),
-        label: platform === 'discord' ? 'Bot Present in Discord Server' : 'Bot Present in Telegram Group'
+        label:
+          platform === 'discord'
+            ? isRtl ? 'البوت موجود داخل خادم ديسكورد' : 'Bot Present in Discord Server'
+            : isRtl ? 'البوت موجود داخل مجموعة تيلغرام' : 'Bot Present in Telegram Group'
       },
       {
         key: 'perms',
         ok: Boolean(checklist?.permissionsValid),
-        label: platform === 'discord' ? 'Required Channel & Slash Permissions' : 'Group Admin & Pin Permissions'
+        label:
+          platform === 'discord'
+            ? isRtl ? 'صلاحيات القنوات وأوامر Slash المطلوبة' : 'Required Channel & Slash Permissions'
+            : isRtl ? 'صلاحية الإشراف وتثبيت الرسائل' : 'Group Admin & Pin Permissions'
       },
       {
         key: 'webhook',
         ok: Boolean(checklist?.webhookActive),
-        label: platform === 'discord' ? `Slash Commands Registered (${community.discordConfig?.slashCommandsRegistered || 17})` : 'HTTPS Webhook & Commands Synced'
+        label:
+          platform === 'discord'
+            ? isRtl
+              ? `تم تسجيل أوامر Slash (${community.discordConfig?.slashCommandsRegistered || 17})`
+              : `Slash Commands Registered (${community.discordConfig?.slashCommandsRegistered || 17})`
+            : isRtl ? 'تمت مزامنة Webhook والأوامر عبر HTTPS' : 'HTTPS Webhook & Commands Synced'
       },
       {
         key: 'mapping',
         ok: Boolean(checklist?.mappingValid),
-        label: platform === 'discord' ? 'Guild + Text Channel Mapped' : 'Group Chat ID Linked to Community'
+        label:
+          platform === 'discord'
+            ? isRtl ? 'تم ربط الخادم والقناة النصية' : 'Guild + Text Channel Mapped'
+            : isRtl ? 'تم ربط معرّف المجموعة بالمجتمع' : 'Group Chat ID Linked to Community'
       },
       {
         key: 'e2e',
         ok: Boolean(checklist?.e2eTested),
         label: checklist?.lastE2eTestedAt
-          ? `Live Test Delivered (${new Date(checklist.lastE2eTestedAt).toLocaleDateString()})`
-          : 'Owner End-to-End Test Message Sent'
+          ? isRtl
+            ? `تم تسليم اختبار حي (${new Date(checklist.lastE2eTestedAt).toLocaleDateString()})`
+            : `Live Test Delivered (${new Date(checklist.lastE2eTestedAt).toLocaleDateString()})`
+          : isRtl ? 'إرسال رسالة اختبار حية من المالك' : 'Owner End-to-End Test Message Sent'
       }
     ];
     const passCount = items.filter((i) => i.ok).length;
@@ -1291,13 +1310,13 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
             {[
-              { key: 'enableHelpRequests' as const, label: 'Help Requests (/help_request & Offers)' },
-              { key: 'enableTasks' as const, label: 'QuestLoop Tasks (/tasks, Claim & Volunteer)' },
-              { key: 'enableContributions' as const, label: 'Contributions & Peer Review (/contribution)' },
-              { key: 'enableEvents' as const, label: 'Events & RSVP (/events)' },
-              { key: 'autoBroadcastRequests' as const, label: 'Auto-Broadcast New Requests' },
-              { key: 'autoBroadcastTasks' as const, label: 'Auto-Broadcast New Tasks' },
-              { key: 'autoBroadcastContributions' as const, label: 'Auto-Broadcast New Contributions' }
+              { key: 'enableHelpRequests' as const, label: isRtl ? 'طلبات المساعدة (/help_request والعروض)' : 'Help Requests (/help_request & Offers)' },
+              { key: 'enableTasks' as const, label: isRtl ? 'مهام QuestLoop (/tasks والاستلام والتطوع)' : 'QuestLoop Tasks (/tasks, Claim & Volunteer)' },
+              { key: 'enableContributions' as const, label: isRtl ? 'المساهمات ومراجعة الأقران (/contribution)' : 'Contributions & Peer Review (/contribution)' },
+              { key: 'enableEvents' as const, label: isRtl ? 'الفعاليات وتأكيد الحضور (/events)' : 'Events & RSVP (/events)' },
+              { key: 'autoBroadcastRequests' as const, label: isRtl ? 'بث الطلبات الجديدة تلقائياً' : 'Auto-Broadcast New Requests' },
+              { key: 'autoBroadcastTasks' as const, label: isRtl ? 'بث المهام الجديدة تلقائياً' : 'Auto-Broadcast New Tasks' },
+              { key: 'autoBroadcastContributions' as const, label: isRtl ? 'بث المساهمات الجديدة تلقائياً' : 'Auto-Broadcast New Contributions' }
             ].map((opt) => (
               <label
                 key={opt.key}
@@ -1315,7 +1334,9 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
           </div>
 
           <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-400 font-semibold">Allowed Bot Reviewers (Owners always included):</span>
+            <span className="text-slate-400 font-semibold">
+              {isRtl ? 'المراجعون المسموح لهم عبر البوت (المالكون مشمولون دائماً):' : 'Allowed Bot Reviewers (Owners always included):'}
+            </span>
             {reviewerRoleChoices.map((r) => {
               const checked = (svc.allowedReviewerRoles || []).includes(r);
               return (
@@ -1354,16 +1375,18 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
               className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-white disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${isLoadingDiagnostics ? 'animate-spin' : ''}`} />
-              <span>Refresh Logs</span>
+              <span>{isRtl ? 'تحديث السجل' : 'Refresh Logs'}</span>
             </button>
           </div>
 
           {platformLogs.length === 0 ? (
             <p className="text-xs text-slate-500">
-              No interaction logs recorded yet for this community. Slash commands, button clicks, and test messages appear here.
+              {isRtl
+                ? 'لا توجد سجلات تفاعل مسجلة لهذا المجتمع بعد. ستظهر هنا أوامر Slash والنقرات ورسائل الاختبار.'
+                : 'No interaction logs recorded yet for this community. Slash commands, button clicks, and test messages appear here.'}
             </p>
           ) : (
-            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+            <div className="space-y-1.5 max-h-56 overflow-y-auto pe-1">
               {platformLogs.map((log) => (
                 <div
                   key={log.id}
@@ -1785,21 +1808,21 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                     )}
                     {confirmDisconnect === 'discord' ? (
                       <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-xs">
-                        <span className="text-rose-200 font-medium">Disconnect?</span>
+                        <span className="text-rose-200 font-medium">{isRtl ? 'تأكيد الفصل؟' : 'Disconnect?'}</span>
                         <button
                           type="button"
                           onClick={() => handleDisconnect('discord')}
                           disabled={isDisconnecting}
                           className="rounded bg-rose-600 px-2 py-0.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                         >
-                          {isDisconnecting ? '...' : 'Confirm'}
+                          {isDisconnecting ? '...' : isRtl ? 'تأكيد' : 'Confirm'}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDisconnect(null)}
                           className="rounded bg-slate-800 px-2 py-0.5 text-slate-300 hover:text-white"
                         >
-                          Cancel
+                          {isRtl ? 'إلغاء' : 'Cancel'}
                         </button>
                       </div>
                     ) : (
@@ -1888,7 +1911,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                    Discord Server ID (Guild ID) *
+                    {isRtl ? 'معرّف خادم ديسكورد (Guild ID) *' : 'Discord Server ID (Guild ID) *'}
                   </label>
                   <input
                     type="text"
@@ -1902,20 +1925,20 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
                 <div>
                   <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                    Server Display Name (Optional)
+                    {isRtl ? 'اسم العرض للخادم (اختياري)' : 'Server Display Name (Optional)'}
                   </label>
                   <input
                     type="text"
                     value={discordGuildNameInput}
                     onChange={(e) => setDiscordGuildNameInput(e.target.value)}
-                    placeholder="e.g. Acme Community Discord"
+                    placeholder={isRtl ? 'مثال: خادم المجتمع' : 'e.g. Acme Community Discord'}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
                   />
                 </div>
 
                 <div>
                   <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                    Default Hub / Fallback Channel
+                    {isRtl ? 'القناة الافتراضية للمركز' : 'Default Hub / Fallback Channel'}
                   </label>
                   {discordChannels.length > 0 ? (
                     <select
@@ -1927,7 +1950,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                       }}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
                     >
-                      <option value="">-- Select Default Channel --</option>
+                      <option value="">{isRtl ? '-- اختر القناة الافتراضية --' : '-- Select Default Channel --'}</option>
                       {discordChannels.map((ch) => (
                         <option key={ch.id} value={ch.id}>
                           #{ch.name} ({ch.id})
@@ -1939,7 +1962,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                       type="text"
                       value={discordChannelInput}
                       onChange={(e) => setDiscordChannelInput(e.target.value)}
-                      placeholder="Channel ID (or click Load Text Channels)"
+                      placeholder={isRtl ? 'معرّف القناة (أو اضغط جلب قنوات الخادم)' : 'Channel ID (or click Load Text Channels)'}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
                     />
                   )}
@@ -2136,7 +2159,9 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-slate-500">
-                  Tip: Connect Discord to auto-list servers you manage, or paste Guild ID, then click Load Text Channels to route Requests, Tasks & Announcements.
+                  {isRtl
+                    ? 'تلميح: اربط ديسكورد لعرض الخوادم التي تديرها تلقائياً أو أدخل Guild ID ثم اضغط «جلب قنوات الخادم» لتوجيه الطلبات والمهام والإعلانات.'
+                    : 'Tip: Connect Discord to auto-list servers you manage, or paste Guild ID, then click Load Text Channels to route Requests, Tasks & Announcements.'}
                 </span>
                 <button
                   type="submit"
@@ -2329,7 +2354,9 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                   <span>{isRtl ? 'نشر القائمة التفاعلية داخل قناة ديسكورد' : 'Publish Persistent Interactive Hub to Discord Channel'}</span>
                 </h4>
                 <p className="text-xs text-slate-400 mt-1">
-                  Sends a rich Discord embed with interactive buttons (Help Requests, QuestLoop Tasks, Polls, Inbox, Passport).
+                  {isRtl
+                    ? 'يرسل بطاقة تفاعلية إلى قناة ديسكورد بأزرار مباشرة للطلبات، والمهام، والتصويتات، وصندوق الوارد، وجواز السفر.'
+                    : 'Sends a rich Discord embed with interactive buttons (Help Requests, QuestLoop Tasks, Polls, Inbox, Passport).'}
                 </p>
               </div>
               <button
@@ -2694,13 +2721,15 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
               <div className="rounded-xl border border-sky-500/40 bg-sky-950/30 p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-mono font-bold text-sky-300 uppercase tracking-wider">
-                    Single-Use Group Connection Command
+                    {isRtl ? 'أمر ربط المجموعة (للاستخدام مرة واحدة)' : 'Single-Use Group Connection Command'}
                   </span>
-                  <span className="text-[11px] text-slate-400 font-mono">Expires in 15 minutes</span>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {isRtl ? 'ينتهي خلال 15 دقيقة' : 'Expires in 15 minutes'}
+                  </span>
                 </div>
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 p-3 rounded-lg">
-                  <div className="font-mono text-sm sm:text-base font-bold text-white tracking-wide">
+                  <div className="font-mono text-sm sm:text-base font-bold text-white tracking-wide" dir="ltr">
                     {telegramChallenge.command}
                   </div>
                   <div className="flex items-center gap-2">
@@ -2710,7 +2739,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                       className="flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 transition-colors"
                     >
                       {copiedCode ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      <span>{copiedCode ? 'Copied!' : 'Copy Command'}</span>
+                      <span>{copiedCode ? (isRtl ? 'تم النسخ!' : 'Copied!') : (isRtl ? 'نسخ الأمر' : 'Copy Command')}</span>
                     </button>
                     <a
                       href={telegramChallenge.botLink}
@@ -2719,7 +2748,7 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                       className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:text-white"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      <span>Open Bot in Telegram</span>
+                      <span>{isRtl ? 'فتح البوت في تيلغرام' : 'Open Bot in Telegram'}</span>
                     </a>
                   </div>
                 </div>
@@ -2861,7 +2890,9 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                   <span>{isRtl ? 'نشر وتثبيت القائمة التفاعلية في مجموعة تيلغرام' : 'Publish & Pin Interactive Menu in Telegram Group'}</span>
                 </h4>
                 <p className="text-xs text-slate-400">
-                  Sends an inline keyboard hub message directly to your connected Telegram group.
+                  {isRtl
+                    ? 'يرسل رسالة قائمة أزرار تفاعلية مباشرة إلى مجموعة تيلغرام المربوطة.'
+                    : 'Sends an inline keyboard hub message directly to your connected Telegram group.'}
                 </p>
                 <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
                   <input

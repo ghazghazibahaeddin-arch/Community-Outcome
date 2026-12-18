@@ -54,7 +54,7 @@ export async function GET(req: NextRequest, _context?: any) {
     const res = await fetch(`${dcBase}/guilds/${encodeURIComponent(serverId)}/roles`, {
       headers: {
         Authorization: `Bot ${token}`,
-        'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+        'User-Agent': 'CommunityOS/1.0'
       }
     });
 

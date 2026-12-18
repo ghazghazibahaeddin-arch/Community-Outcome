@@ -164,7 +164,7 @@ export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
   };
 
   const handleCopy = async (slug: string) => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://community-outcome.ghazghazibahaeddin.workers.dev';
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const url = `${origin}/l/${slug}`;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -172,10 +172,10 @@ export const LinkManagerSection: React.FC<LinkManagerSectionProps> = ({
         setCopiedSlug(slug);
         setTimeout(() => setCopiedSlug(null), 2500);
       } else {
-        setFeedback({ type: 'error', text: `Copy URL manually: ${url}` });
+        setFeedback({ type: 'error', text: isRtl ? `انسخ الرابط يدوياً: ${url}` : `Copy URL manually: ${url}` });
       }
     } catch {
-      setFeedback({ type: 'error', text: `Clipboard restricted. Share URL: ${url}` });
+      setFeedback({ type: 'error', text: isRtl ? `النسخ مقيد. شارك الرابط: ${url}` : `Clipboard restricted. Share URL: ${url}` });
     }
   };
 

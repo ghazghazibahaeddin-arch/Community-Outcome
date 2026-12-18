@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { translations } from '@/lib/i18n';
-import { PlanTask, TaskHandoff, Intent, Community, User, Language } from '@/lib/types';
+import { PlanTask, TaskHandoff, Intent, Community, User, UserRole, Language } from '@/lib/types';
 import { CheckCircle2, Circle, ArrowRight, UserCheck, Shield, Plus, UploadCloud } from 'lucide-react';
 
 interface QuestLoopSectionProps {
@@ -11,6 +11,7 @@ interface QuestLoopSectionProps {
   intents: Intent[];
   community: Community;
   currentUser: User;
+  currentUserRole?: UserRole;
   users: User[];
   lang: Language;
   onRefresh: () => void;
@@ -23,6 +24,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
   intents,
   community,
   currentUser,
+  currentUserRole,
   users,
   lang,
   onRefresh,
@@ -34,7 +36,9 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
   const [activeTab, setActiveTab] = useState<'tasks' | 'handoffs' | 'intents'>('tasks');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id || null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [optimisticChecklist, setOptimisticChecklist] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState<number>(0);
 
   // Evidence submission state
   const [isSubmittingEvidence, setIsSubmittingEvidence] = useState(false);
@@ -55,6 +59,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
 
   useEffect(() => {
     const timer = setTimeout(() => {
+      setNowMs(Date.now());
       setSelectedTaskId((prev) => (prev && tasks.some((tk) => tk.id === prev) ? prev : (tasks[0]?.id || null)));
       setOptimisticChecklist({});
       setFeedback(null);
@@ -66,6 +71,10 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
     selectedTaskId && tasks.some((tk) => tk.id === selectedTaskId) ? selectedTaskId : (tasks[0]?.id || null);
 
   const selectedTask = tasks.find((tk) => tk.id === effectiveSelectedTaskId);
+  const isStaff =
+    currentUser.id === community.ownerId ||
+    currentUser.platformRole === 'platform_admin' ||
+    ['community_owner', 'admin', 'task_manager'].includes(currentUserRole || '');
 
   const handleToggleChecklist = async (taskId: string, checklistId: string, completed: boolean) => {
     setFeedback(null);
@@ -104,8 +113,9 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
 
   const handleSubmitEvidence = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectiveSelectedTaskId || !evidenceUrl.trim()) return;
+    if (!effectiveSelectedTaskId || !evidenceUrl.trim() || isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/data', {
@@ -124,23 +134,26 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to submit deliverable evidence.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر تسليم الدليل.' : 'Failed to submit deliverable evidence.') });
         return;
       }
       setIsSubmittingEvidence(false);
       setEvidenceUrl('');
       setEvidenceDesc('');
-      setFeedback({ type: 'success', text: 'Deliverable submitted to the Contribution Ledger for review.' });
+      setFeedback({ type: 'success', text: isAr ? 'تم رفع الدليل إلى سجل المساهمات بانتظار المراجعة.' : 'Deliverable submitted to the Contribution Ledger for review.' });
       onRefresh();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Network error submitting deliverable.' });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleCreateHandoff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectiveSelectedTaskId || !handoffNextOwner) return;
+    if (!effectiveSelectedTaskId || !handoffNextOwner || isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/data', {
@@ -161,20 +174,24 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to dispatch task handoff.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر إرسال طلب تسليم المهمة.' : 'Failed to dispatch task handoff.') });
         return;
       }
       setIsCreatingHandoff(false);
       setHandoffNotes('');
-      setFeedback({ type: 'success', text: 'MoveSure task handoff dispatched.' });
+      setFeedback({ type: 'success', text: isAr ? 'تم إرسال طلب تسليم المهمة عبر MoveSure.' : 'MoveSure task handoff dispatched.' });
       onRefresh();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Network error dispatching handoff.' });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleAcceptHandoff = async (handoffId: string) => {
+    if (isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/data', {
         method: 'POST',
@@ -187,20 +204,23 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to accept task handoff.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر قبول تسليم المهمة.' : 'Failed to accept task handoff.') });
         return;
       }
-      setFeedback({ type: 'success', text: 'Task handoff accepted!' });
+      setFeedback({ type: 'success', text: isAr ? 'تم قبول استلام المهمة بنجاح!' : 'Task handoff accepted!' });
       onRefresh();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Network error accepting handoff.' });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleDeclareIntent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!intentTitle.trim()) return;
+    if (!intentTitle.trim() || isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/data', {
@@ -220,15 +240,17 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to declare intent.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر تسجيل المبادرة.' : 'Failed to declare intent.') });
         return;
       }
       setIsDeclaringIntent(false);
       setIntentTitle('');
-      setFeedback({ type: 'success', text: 'Intent declared cleanly.' });
+      setFeedback({ type: 'success', text: isAr ? 'تم توثيق المبادرة بنجاح.' : 'Intent declared cleanly.' });
       onRefresh();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Network error declaring intent.' });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -305,21 +327,32 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                       <h3 className="text-sm font-semibold text-white line-clamp-1">
                         {task.title}
                       </h3>
-                      <span
-                        className={`text-[11px] font-mono capitalize px-2 py-0.5 rounded ${
-                          task.status === 'completed'
-                            ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/40'
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {nowMs > 0 && new Date(task.deadline).getTime() < nowMs && task.status !== 'completed' && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-950/70 text-rose-300 border border-rose-800/40">
+                            {isAr ? 'متأخرة' : 'OVERDUE'}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-mono capitalize px-2 py-0.5 rounded ${
+                            task.status === 'completed'
+                              ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/40'
+                              : task.status === 'under_review'
+                              ? 'bg-amber-950/60 text-amber-300 border border-amber-800/40'
+                              : task.status === 'in_progress'
+                              ? 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/40'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {task.status === 'completed'
+                            ? isAr ? 'مكتملة' : 'completed'
+                            : task.status === 'under_review'
+                            ? isAr ? 'قيد المراجعة' : 'under review'
                             : task.status === 'in_progress'
-                            ? 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/40'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {task.status === 'completed'
-                          ? isAr ? 'مكتملة' : 'completed'
-                          : task.status === 'in_progress'
-                          ? isAr ? 'قيد التنفيذ' : 'in progress'
-                          : isAr ? 'مفتوحة' : task.status.replace('_', ' ')}
-                      </span>
+                            ? isAr ? 'قيد التنفيذ' : 'in progress'
+                            : isAr ? 'مفتوحة' : task.status.replace('_', ' ')}
+                        </span>
+                      </div>
                     </div>
 
                     <p className="mt-1 text-xs text-slate-400 line-clamp-2 leading-relaxed">
@@ -411,15 +444,26 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
 
                 {/* Actions: MoveSure Handoff or Submit Evidence */}
                 <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    onClick={() => setIsCreatingHandoff(!isCreatingHandoff)}
-                    className="flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
-                  >
-                    <ArrowRight className="h-3.5 w-3.5" />
-                    <span>{isAr ? 'بدء تسليم المهمة (MoveSure)' : 'Initiate MoveSure Handoff'}</span>
-                  </button>
+                  {(selectedTask.assigneeId === currentUser.id || isStaff) && selectedTask.status !== 'completed' ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsCreatingHandoff(!isCreatingHandoff)}
+                      className="flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
+                    >
+                      <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
+                      <span>{isAr ? 'بدء تسليم المهمة (MoveSure)' : 'Initiate MoveSure Handoff'}</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-slate-500">
+                      {isAr ? 'تحويل المسؤولية متاح للمكلف أو المشرف' : 'Handoff restricted to assignee or staff'}
+                    </span>
+                  )}
 
-                  {selectedTask.status !== 'completed' ? (
+                  {selectedTask.status === 'under_review' ? (
+                    <span className="rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-1.5 text-xs font-semibold text-amber-300">
+                      {isAr ? '⏳ الإثبات مسلّم وبانتظار مراجعة المشرف' : '⏳ Evidence submitted — under review'}
+                    </span>
+                  ) : selectedTask.status !== 'completed' ? (
                     <button
                       type="button"
                       onClick={() => setIsSubmittingEvidence(!isSubmittingEvidence)}
@@ -437,7 +481,7 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                       >
                         <Shield className="h-3.5 w-3.5" />
                         <span>{isAr ? 'عرض في سجل المساهمات والثقة' : 'View in Contribution Ledger'}</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
                       </button>
                     )
                   )}
@@ -508,11 +552,13 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                         onChange={(e) => setHandoffNextOwner(e.target.value)}
                         className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                       >
-                        {users.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.name} ({u.passport.displayName})
-                          </option>
-                        ))}
+                        {users
+                          .filter((u) => u.id !== currentUser.id)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                            </option>
+                          ))}
                       </select>
                     </div>
                     <div>
@@ -538,7 +584,8 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                       </button>
                       <button
                         type="submit"
-                        className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                        disabled={isSubmitting}
+                        className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                       >
                         {isAr ? 'إرسال طلب التسليم' : 'Dispatch Handoff Request'}
                       </button>
@@ -571,12 +618,13 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
             handoffs.map((h) => {
               const prevUser = users.find((u) => u.id === h.previousOwnerId);
               const nextUser = users.find((u) => u.id === h.nextOwnerId);
+              const canAcceptHandoff = !h.accepted && (h.nextOwnerId === currentUser.id || isStaff);
               return (
                 <div key={h.id} className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-white">
                       <span>{prevUser?.name || h.previousOwnerId}</span>
-                      <ArrowRight className="h-3.5 w-3.5 text-indigo-400" />
+                      <ArrowRight className="h-3.5 w-3.5 text-indigo-400 rtl:rotate-180" />
                       <span>{nextUser?.name || h.nextOwnerId}</span>
                     </div>
                     <span
@@ -592,10 +640,12 @@ export const QuestLoopSection: React.FC<QuestLoopSectionProps> = ({
                   </p>
                   <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
                     <span>{isAr ? 'المهمة:' : 'Task:'} {h.taskId}</span>
-                    {!h.accepted && (
+                    {canAcceptHandoff && (
                       <button
+                        type="button"
+                        disabled={isSubmitting}
                         onClick={() => handleAcceptHandoff(h.id)}
-                        className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold"
+                        className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold disabled:opacity-50"
                       >
                         <UserCheck className="h-3 w-3" />
                         <span>{isAr ? 'قبول التسليم' : 'Accept Handoff'}</span>

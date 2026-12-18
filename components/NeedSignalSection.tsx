@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { translations } from '@/lib/i18n';
-import { NeedSignalRequest, Offer, Community, Language, User } from '@/lib/types';
+import { NeedSignalRequest, Offer, Community, Language, User, UserRole } from '@/lib/types';
 import { Plus, Clock, AlertCircle, CheckCircle, Send, Globe, ChevronRight } from 'lucide-react';
 
 interface NeedSignalSectionProps {
@@ -10,6 +10,7 @@ interface NeedSignalSectionProps {
   offers: Offer[];
   community: Community;
   currentUser: User;
+  currentUserRole?: UserRole;
   lang: Language;
   onRefresh: () => void;
   onRequestCreated: (req: any) => void;
@@ -21,6 +22,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
   offers,
   community,
   currentUser,
+  currentUserRole,
   lang,
   onRefresh,
   onRequestCreated,
@@ -66,6 +68,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isSubmittingOffer, setIsSubmittingOffer] = useState<boolean>(false);
   const [isCreatingRequest, setIsCreatingRequest] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // New Request Form State
@@ -79,7 +82,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
   // Offer Form State
   const [offerHelp, setOfferHelp] = useState('');
   const [offerSkills, setOfferSkills] = useState('');
-  const [offerAvailability, setOfferAvailability] = useState('Weekdays (10 hrs/week)');
+  const [offerAvailability, setOfferAvailability] = useState(isAr ? 'أيام الأسبوع' : 'Weekdays (10 hrs/week)');
   const [offerHours, setOfferHours] = useState('8');
 
   useEffect(() => {
@@ -104,7 +107,10 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
     selectedRequest &&
       (currentUser.id === selectedRequest.creatorId ||
         currentUser.id === community.ownerId ||
-        currentUser.platformRole === 'platform_admin')
+        currentUser.platformRole === 'platform_admin' ||
+        currentUserRole === 'community_owner' ||
+        currentUserRole === 'admin' ||
+        currentUserRole === 'task_manager')
   );
 
   const filteredRequests = requests.filter((r) => {
@@ -120,8 +126,9 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    if (!newTitle.trim() || isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/data', {
@@ -141,32 +148,35 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
             deadline: new Date(Date.now() + 14 * 86400000).toISOString(),
             status: 'open',
             visibility: newCrossCommunity ? 'cross_community' : 'community',
-            allowedCommunityIds: newCrossCommunity ? [community.id, 'comm_aicreators', 'comm_devforge', 'comm_civic'] : [community.id]
+            allowedCommunityIds: [community.id]
           }
         })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to create help request.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر إنشاء طلب المساعدة.' : 'Failed to create help request.') });
         return;
       }
       setIsCreatingRequest(false);
       setNewTitle('');
       setNewDesc('');
       setNewSkills('');
-      setFeedback({ type: 'success', text: 'Help request published cleanly.' });
+      setFeedback({ type: 'success', text: isAr ? 'تم نشر طلب المساعدة بنجاح.' : 'Help request published cleanly.' });
       onRequestCreated(data.result);
       setSelectedRequestId(data.result.id);
       onRefresh();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Network error creating request.' });
+      setFeedback({ type: 'error', text: err?.message || (isAr ? 'خطأ في الاتصال أثناء إنشاء الطلب.' : 'Network error creating request.') });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleSubmitOffer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectiveSelectedId || !offerHelp.trim()) return;
+    if (!effectiveSelectedId || !offerHelp.trim() || isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/data', {
@@ -190,20 +200,24 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to submit assistance offer.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر إرسال عرض المساعدة.' : 'Failed to submit assistance offer.') });
         return;
       }
       setIsSubmittingOffer(false);
       setOfferHelp('');
-      setFeedback({ type: 'success', text: 'Offer submitted cleanly.' });
+      setFeedback({ type: 'success', text: isAr ? 'تم إرسال عرضك بنجاح.' : 'Offer submitted cleanly.' });
       onRefresh();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Network error submitting offer.' });
+      setFeedback({ type: 'error', text: err?.message || (isAr ? 'خطأ في الاتصال أثناء إرسال العرض.' : 'Network error submitting offer.') });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleAcceptOffer = async (offerId: string) => {
+    if (isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/data', {
         method: 'POST',
@@ -216,18 +230,22 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to accept offer.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر قبول العرض.' : 'Failed to accept offer.') });
         return;
       }
-      setFeedback({ type: 'success', text: 'Offer accepted and QuestLoop task created!' });
+      setFeedback({ type: 'success', text: isAr ? 'تم قبول العرض وإنشاء مهمة في QuestLoop!' : 'Offer accepted and QuestLoop task created!' });
       onRefresh();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Network error accepting offer.' });
+      setFeedback({ type: 'error', text: err?.message || (isAr ? 'خطأ في الاتصال أثناء قبول العرض.' : 'Network error accepting offer.') });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleDeclineOffer = async (offerId: string) => {
+    if (isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/data', {
         method: 'POST',
@@ -240,18 +258,22 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to decline offer.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر رفض العرض.' : 'Failed to decline offer.') });
         return;
       }
-      setFeedback({ type: 'success', text: 'Offer declined and contributor notified.' });
+      setFeedback({ type: 'success', text: isAr ? 'تم رفض العرض وإشعار المساهم.' : 'Offer declined and contributor notified.' });
       onRefresh();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Network error declining offer.' });
+      setFeedback({ type: 'error', text: err?.message || (isAr ? 'خطأ في الاتصال أثناء رفض العرض.' : 'Network error declining offer.') });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleUpdateRequestStatus = async (requestId: string, status: 'open' | 'closed') => {
+    if (isSubmitting) return;
     setFeedback(null);
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/data', {
         method: 'POST',
@@ -287,6 +309,8 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
         type: 'error',
         text: err?.message || (isAr ? 'خطأ في الشبكة أثناء تحديث الحالة.' : 'Network error updating request status.')
       });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -543,7 +567,8 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                       </button>
                       <button
                         type="submit"
-                        className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                        disabled={isSubmitting}
+                        className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                       >
                         <Send className="h-3 w-3" />
                         <span>{t.common.submit}</span>
@@ -605,15 +630,17 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                               <>
                                 <button
                                   type="button"
+                                  disabled={isSubmitting}
                                   onClick={() => handleDeclineOffer(off.id)}
-                                  className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition-colors"
+                                  className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition-colors disabled:opacity-50"
                                 >
                                   {isAr ? 'رفض العرض' : 'Decline'}
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={isSubmitting}
                                   onClick={() => handleAcceptOffer(off.id)}
-                                  className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors"
+                                  className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors disabled:opacity-50"
                                 >
                                   <CheckCircle className="h-3 w-3" />
                                   <span>{t.matchOffer.acceptOffer}</span>
@@ -642,7 +669,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 transition-colors whitespace-nowrap"
                     >
                       <span>{isAr ? 'فتح المهام (QuestLoop)' : 'Open QuestLoop Tasks'}</span>
-                      <ChevronRight className="h-3.5 w-3.5" />
+                      <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
                     </button>
                   </div>
                 )}
@@ -677,7 +704,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Optimize Discord Interaction ACK Latency"
+                  placeholder={isAr ? 'مثال: تحسين زمن استجابة البوت' : 'e.g. Optimize Discord Interaction ACK Latency'}
                   className="w-full rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -691,7 +718,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   rows={3}
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Clearly state what outcome is expected..."
+                  placeholder={isAr ? 'اشرح بوضوح المخرج المتوقع من الطلب...' : 'Clearly state what outcome is expected...'}
                   className="w-full rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -708,7 +735,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   >
                     {community.contributionCategories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name}
+                        {isAr && c.nameAr ? c.nameAr : c.name}
                       </option>
                     ))}
                   </select>
@@ -720,12 +747,12 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                   <select
                     value={newPriority}
                     onChange={(e) => setNewPriority(e.target.value as any)}
-                    className="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-white capitalize"
+                    className="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="urgent">Urgent</option>
+                    <option value="low">{priorityLabel('low')}</option>
+                    <option value="medium">{priorityLabel('medium')}</option>
+                    <option value="high">{priorityLabel('high')}</option>
+                    <option value="urgent">{priorityLabel('urgent')}</option>
                   </select>
                 </div>
               </div>
@@ -766,7 +793,8 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                  disabled={isSubmitting}
+                  className="rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                 >
                   {t.common.create}
                 </button>

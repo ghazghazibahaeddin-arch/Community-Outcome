@@ -1109,7 +1109,7 @@ export default function TelegramMiniAppPage() {
                     </div>
                   )}
 
-                  {task.status !== 'completed' && (
+                  {!['completed', 'under_review'].includes(task.status) ? (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       {!task.assigneeId && (
                         <button
@@ -1132,7 +1132,11 @@ export default function TelegramMiniAppPage() {
                         </button>
                       )}
                     </div>
-                  )}
+                  ) : task.status === 'under_review' ? (
+                    <div className="text-[11px] text-amber-300 font-medium pt-1">
+                      {isAr ? '⏳ الإثبات مسلّم وبانتظار مراجعة المشرف' : '⏳ Evidence submitted and awaiting staff review'}
+                    </div>
+                  ) : null}
 
                   {evidenceTaskId === task.id && (
                     <form onSubmit={handleCompleteTask} className="pt-2 space-y-2 border-t border-slate-800">
@@ -1388,7 +1392,7 @@ export default function TelegramMiniAppPage() {
                 <span>{isAr ? 'جواز العضو' : 'Member Passport'}</span>
               </div>
               <Link href={`/p/${authUser.id}`} className="text-[11px] text-sky-400 hover:underline">
-                {isAr ? 'عرض الجواز الكامل →' : 'Full Passport →'}
+                {isAr ? 'عرض الجواز الكامل' : 'Full Passport'}
               </Link>
             </div>
             <div className="text-xs text-slate-300 leading-relaxed">

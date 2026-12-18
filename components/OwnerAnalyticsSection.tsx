@@ -38,7 +38,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
     ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(currentUserRole) ||
     community.ownerId === currentUser.id;
   const hasAdvancedAnalytics = entitlements ? Boolean(entitlements.advancedAnalytics) : !analyticsRestricted;
-  const hasAdvancedAutomations = entitlements ? Boolean(entitlements.advancedAutomations) : true;
+  const hasAdvancedAutomations = Boolean(entitlements?.advancedAutomations);
 
   const [activeSubTab, setActiveSubTab] = useState<'analytics' | 'recovery' | 'agentKits'>('analytics');
   const [executingAgentId, setExecutingAgentId] = useState<string | null>(null);

@@ -85,8 +85,9 @@ export function computeCommunityAnalytics(communityId: string): CommunityOutcome
   let totalTaskHours = 0;
   let taskCalculatedCount = 0;
   tasks.filter(t => t.status === 'completed').forEach(task => {
-    // Find contribution or updated time
-    const relatedContrib = contributions.find(c => c.relatedTaskId === task.id);
+    const relatedContrib = contributions.find(
+      c => c.relatedTaskId === task.id && c.reviewStatus === 'verified'
+    );
     if (relatedContrib) {
       const diffMs = new Date(relatedContrib.submissionDate).getTime() - new Date(task.createdAt).getTime();
       if (diffMs > 0) {

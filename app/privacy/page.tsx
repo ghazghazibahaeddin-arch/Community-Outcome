@@ -26,11 +26,29 @@ export default function PrivacyPage() {
   }, []);
 
   useEffect(() => {
+    try {
+      const saved = localStorage.getItem('cos_lang');
+      if (saved === 'ar' || saved === 'en') setLang(saved);
+    } catch {
+      // ignore
+    }
     const t = setTimeout(() => {
       loadUser();
     }, 0);
     return () => clearTimeout(t);
   }, [loadUser]);
+
+  const toggleLang = () => {
+    setLang((p) => {
+      const next: Language = p === 'en' ? 'ar' : 'en';
+      try {
+        localStorage.setItem('cos_lang', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const isRtl = lang === 'ar';
 
@@ -45,7 +63,7 @@ export default function PrivacyPage() {
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => setLang((p) => (p === 'en' ? 'ar' : 'en'))}
+              onClick={toggleLang}
               className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white whitespace-nowrap"
             >
               <Globe className="h-3.5 w-3.5 text-indigo-400" />
@@ -55,7 +73,7 @@ export default function PrivacyPage() {
               href="/"
               className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
+              <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
               <span>{isRtl ? 'العودة للمنصة' : 'Back to Platform'}</span>
             </Link>
           </div>

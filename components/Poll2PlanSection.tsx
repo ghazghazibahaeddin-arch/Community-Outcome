@@ -405,7 +405,7 @@ export const Poll2PlanSection: React.FC<Poll2PlanSectionProps> = ({
           {convertingPollId && (
             <form onSubmit={handleConvertToPlan} className="rounded-xl border border-indigo-600/60 bg-indigo-950/20 p-4 space-y-3">
               <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <ArrowRight className="h-3.5 w-3.5 text-indigo-400" />
+                <ArrowRight className="h-3.5 w-3.5 text-indigo-400 rtl:rotate-180" />
                 <span>{isRtl ? 'تحويل نتيجة التصويت إلى خطة تنفيذ' : 'Convert Poll Decision into Execution Plan'}</span>
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -551,7 +551,7 @@ export const Poll2PlanSection: React.FC<Poll2PlanSectionProps> = ({
                             }}
                             className="flex items-center gap-1.5 font-semibold text-indigo-400 hover:text-indigo-300"
                           >
-                            <ArrowRight className="h-3.5 w-3.5" />
+                            <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
                             <span>{isRtl ? 'تحويل القرار إلى خطة تنفيذ' : 'Convert Decision to Execution Plan'}</span>
                           </button>
                         </div>
@@ -612,7 +612,7 @@ export const Poll2PlanSection: React.FC<Poll2PlanSectionProps> = ({
                   >
                     {users.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.name} ({u.passport.displayName})
+                        {u.name}
                       </option>
                     ))}
                   </select>

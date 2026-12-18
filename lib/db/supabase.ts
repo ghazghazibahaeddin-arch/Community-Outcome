@@ -537,7 +537,20 @@ const FULL_SNAPSHOT_DOMAIN_KEYS = [
   'webhookDeliveries',
   'webhookEvents',
   'botConversationStates',
-  'botInteractionLogs'
+  'botInteractionLogs',
+  'experienceSettings',
+  'dailyCheckIns',
+  'dailyQuestCompletions',
+  'qotdPrompts',
+  'qotdResponses',
+  'kudosRecords',
+  'communityChallenges',
+  'challengeParticipants',
+  'communityTeams',
+  'customBadges',
+  'earnedBadges',
+  'memberExperiencePrefs',
+  'meetMatches'
 ] as const;
 
 const tableSyncSignatures = new Map<string, string>();
@@ -669,11 +682,15 @@ export async function syncDatabaseToSupabase(
     syncErrors?: string[]
   ): Promise<number> => {
     const rawCollection = dbData?.[collectionKey];
+    const sigKey = `${urlPrefix}::${collectionKey}`;
     if (!Array.isArray(rawCollection) || rawCollection.length === 0) {
+      const emptyDigest = computeCollectionDigest([]);
+      if (tableSyncSignatures.get(sigKey) !== emptyDigest) {
+        nextDigestsToCommit.push({ key: sigKey, digest: emptyDigest });
+      }
       return 0;
     }
     const nextDigest = computeCollectionDigest(rawCollection);
-    const sigKey = `${urlPrefix}::${collectionKey}`;
     if (tableSyncSignatures.get(sigKey) === nextDigest) {
       return 0;
     }
@@ -1012,7 +1029,7 @@ export async function syncDatabaseToSupabase(
       () => {
         const deduped = new Map<string, any>();
         for (const e of dbData.monthlyActiveMembersLedger || []) {
-          const key = `${e.workspaceId}:${e.monthKey}:${e.identityKey}`;
+          const key = `${e.workspaceId}:${e.monthKey}:${e.identityKey}:${e.scopeKey || ''}`;
           const prev = deduped.get(key);
           if (!prev || String(e.lastSeenAt || '') >= String(prev.lastSeenAt || '')) {
             deduped.set(key, e);
@@ -1024,6 +1041,7 @@ export async function syncDatabaseToSupabase(
           owner_user_id: e.ownerUserId,
           month_key: e.monthKey,
           identity_key: e.identityKey,
+          scope_key: e.scopeKey || null,
           user_id: e.userId || null,
           platform: e.platform || 'web',
           external_user_id: e.externalUserId || null,
@@ -1032,7 +1050,7 @@ export async function syncDatabaseToSupabase(
           last_seen_at: e.lastSeenAt || new Date().toISOString()
         }));
       },
-      'workspace_id,month_key,identity_key'
+      'id'
     );
 
     count += await syncCollectionIfDirty(
@@ -1165,7 +1183,7 @@ export async function syncDatabaseToSupabase(
             evidence_url:
               cnt.evidenceUrl ||
               (Array.isArray(cnt.evidence) && cnt.evidence[0]?.url) ||
-              'https://community-outcome.ghazghazibahaeddin.workers.dev',
+              '',
             status: cnt.reviewStatus || cnt.status || 'pending',
             peer_reviews: cnt.evidence || cnt.peerReviews || [],
             submitted_at: cnt.submissionDate || cnt.submittedAt || cnt.createdAt || new Date().toISOString()
@@ -1675,6 +1693,235 @@ export async function syncDatabaseToSupabase(
         metadata: l.metadata || {},
         created_at: l.createdAt || new Date().toISOString()
       }))
+    );
+
+    count += await syncCollectionIfDirty('experienceSettings', 'community_experience_settings', () =>
+      (dbData.experienceSettings || [])
+        .filter((s: any) => commIds.has(s.communityId))
+        .map((s: any) => ({
+          id: s.id,
+          community_id: s.communityId,
+          enabled: s.enabled !== false,
+          timezone: s.timezone || 'UTC',
+          enable_check_in: s.enableCheckIn !== false,
+          enable_daily_quest: s.enableDailyQuest !== false,
+          enable_leaderboard: s.enableLeaderboard !== false,
+          default_leaderboard_opt_in: Boolean(s.defaultLeaderboardOptIn),
+          enable_challenges: s.enableChallenges !== false,
+          enable_badges: s.enableBadges !== false,
+          enable_team_competitions: s.enableTeamCompetitions !== false,
+          enable_kudos: s.enableKudos !== false,
+          enable_meet_someone: s.enableMeetSomeone !== false,
+          enable_qotd: s.enableQotd !== false,
+          skill_of_the_week: s.skillOfTheWeek || null,
+          skill_of_the_week_reason: s.skillOfTheWeekReason || null,
+          active_qotd_prompt: s.activeQotdPrompt || null,
+          active_qotd_prompt_ar: s.activeQotdPromptAr || null,
+          featured_memory_ids: s.featuredMemoryIds || [],
+          updated_at: s.updatedAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('dailyCheckIns', 'daily_check_ins', () =>
+      (dbData.dailyCheckIns || [])
+        .filter((c: any) => commIds.has(c.communityId) && userIds.has(c.userId))
+        .map((c: any) => ({
+          id: c.id,
+          community_id: c.communityId,
+          user_id: c.userId,
+          date_key: c.dateKey,
+          streak_count: c.streakCount || 1,
+          longest_streak: c.longestStreak || 1,
+          note: c.note || null,
+          created_at: c.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('dailyQuestCompletions', 'daily_quest_completions', () =>
+      (dbData.dailyQuestCompletions || [])
+        .filter((q: any) => commIds.has(q.communityId) && userIds.has(q.userId))
+        .map((q: any) => ({
+          id: q.id,
+          community_id: q.communityId,
+          user_id: q.userId,
+          date_key: q.dateKey,
+          quest_key: q.questKey,
+          quest_title: q.questTitle,
+          quest_title_ar: q.questTitleAr || null,
+          linked_entity_type: q.linkedEntityType,
+          linked_entity_id: q.linkedEntityId || null,
+          verified_at: q.verifiedAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('qotdPrompts', 'qotd_prompts', () =>
+      (dbData.qotdPrompts || [])
+        .filter((p: any) => commIds.has(p.communityId))
+        .map((p: any) => ({
+          id: p.id,
+          community_id: p.communityId,
+          date_key: p.dateKey,
+          prompt: p.prompt,
+          prompt_ar: p.promptAr || null,
+          created_by: p.createdBy,
+          created_at: p.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('qotdResponses', 'qotd_responses', () =>
+      (dbData.qotdResponses || [])
+        .filter((r: any) => commIds.has(r.communityId) && userIds.has(r.userId))
+        .map((r: any) => ({
+          id: r.id,
+          community_id: r.communityId,
+          prompt_id: r.promptId,
+          date_key: r.dateKey,
+          user_id: r.userId,
+          answer: r.answer,
+          created_at: r.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('kudosRecords', 'kudos_records', () =>
+      (dbData.kudosRecords || [])
+        .filter((k: any) => commIds.has(k.communityId) && userIds.has(k.fromUserId) && userIds.has(k.toUserId))
+        .map((k: any) => ({
+          id: k.id,
+          community_id: k.communityId,
+          from_user_id: k.fromUserId,
+          to_user_id: k.toUserId,
+          linked_entity_type: k.linkedEntityType,
+          linked_entity_id: k.linkedEntityId,
+          category: k.category,
+          message: k.message,
+          created_at: k.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('communityChallenges', 'community_challenges', () =>
+      (dbData.communityChallenges || [])
+        .filter((ch: any) => commIds.has(ch.communityId))
+        .map((ch: any) => ({
+          id: ch.id,
+          community_id: ch.communityId,
+          title: ch.title,
+          title_ar: ch.titleAr || null,
+          description: ch.description || '',
+          description_ar: ch.descriptionAr || null,
+          mode: ch.mode || 'collective',
+          schedule: ch.schedule || 'weekly',
+          metric: ch.metric || 'verified_contributions',
+          target_count: ch.targetCount || 5,
+          start_date: ch.startDate,
+          end_date: ch.endDate,
+          status: ch.status || 'active',
+          is_pro_feature: Boolean(ch.isProFeature),
+          created_by: ch.createdBy,
+          created_at: ch.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('challengeParticipants', 'challenge_participants', () =>
+      (dbData.challengeParticipants || [])
+        .filter((p: any) => commIds.has(p.communityId) && userIds.has(p.userId))
+        .map((p: any) => ({
+          id: p.id,
+          challenge_id: p.challengeId,
+          community_id: p.communityId,
+          user_id: p.userId,
+          team_id: p.teamId || null,
+          joined_at: p.joinedAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('communityTeams', 'community_teams', () =>
+      (dbData.communityTeams || [])
+        .filter((t: any) => commIds.has(t.communityId))
+        .map((t: any) => ({
+          id: t.id,
+          community_id: t.communityId,
+          name: t.name,
+          name_ar: t.nameAr || null,
+          color: t.color || '#6366f1',
+          member_ids: t.memberIds || [],
+          created_by: t.createdBy,
+          created_at: t.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('customBadges', 'custom_badges', () =>
+      (dbData.customBadges || [])
+        .filter((b: any) => commIds.has(b.communityId))
+        .map((b: any) => ({
+          id: b.id,
+          community_id: b.communityId,
+          badge_key: b.badgeKey,
+          title: b.title,
+          title_ar: b.titleAr || null,
+          description: b.description || '',
+          description_ar: b.descriptionAr || null,
+          icon: b.icon || 'Award',
+          criteria_type: b.criteriaType,
+          threshold: b.threshold ?? null,
+          is_active: b.isActive !== false,
+          created_by: b.createdBy,
+          created_at: b.createdAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('earnedBadges', 'earned_badges', () =>
+      (dbData.earnedBadges || [])
+        .filter((b: any) => commIds.has(b.communityId) && userIds.has(b.userId))
+        .map((b: any) => ({
+          id: b.id,
+          community_id: b.communityId,
+          user_id: b.userId,
+          badge_key: b.badgeKey,
+          title: b.title,
+          title_ar: b.titleAr || null,
+          description: b.description || '',
+          description_ar: b.descriptionAr || null,
+          icon: b.icon || 'Award',
+          criteria_type: b.criteriaType,
+          tier_source: b.tierSource || 'core',
+          awarded_at: b.awardedAt || new Date().toISOString(),
+          period_key: b.periodKey || null
+        }))
+    );
+
+    count += await syncCollectionIfDirty('memberExperiencePrefs', 'member_experience_prefs', () =>
+      (dbData.memberExperiencePrefs || [])
+        .filter((p: any) => commIds.has(p.communityId) && userIds.has(p.userId))
+        .map((p: any) => ({
+          id: p.id,
+          community_id: p.communityId,
+          user_id: p.userId,
+          leaderboard_opt_in: Boolean(p.leaderboardOptIn),
+          meet_someone_opt_in: Boolean(p.meetSomeoneOptIn),
+          public_cards_opt_in: p.publicCardsOptIn !== false,
+          preferred_topics: p.preferredTopics || [],
+          updated_at: p.updatedAt || new Date().toISOString()
+        }))
+    );
+
+    count += await syncCollectionIfDirty('meetMatches', 'meet_matches', () =>
+      (dbData.meetMatches || [])
+        .filter((m: any) => commIds.has(m.communityId) && userIds.has(m.userOneId) && userIds.has(m.userTwoId))
+        .map((m: any) => ({
+          id: m.id,
+          community_id: m.communityId,
+          week_key: m.weekKey,
+          user_one_id: m.userOneId,
+          user_two_id: m.userTwoId,
+          shared_skills: m.sharedSkills || [],
+          reason: m.reason || '',
+          reason_ar: m.reasonAr || null,
+          user_one_accepted: Boolean(m.userOneAccepted),
+          user_two_accepted: Boolean(m.userTwoAccepted),
+          status: m.status || 'suggested',
+          created_at: m.createdAt || new Date().toISOString(),
+          matched_at: m.matchedAt || null
+        }))
     );
 
     }
@@ -2271,7 +2518,20 @@ export async function hydrateDatabaseFromSupabase(
         webhookDeliveries: Array.isArray(snap.webhookDeliveries) ? snap.webhookDeliveries : [],
         webhookEvents: Array.isArray(snap.webhookEvents) ? snap.webhookEvents : [],
         botConversationStates: Array.isArray(snap.botConversationStates) ? snap.botConversationStates : [],
-        botInteractionLogs: Array.isArray(snap.botInteractionLogs) ? snap.botInteractionLogs : []
+        botInteractionLogs: Array.isArray(snap.botInteractionLogs) ? snap.botInteractionLogs : [],
+        experienceSettings: Array.isArray(snap.experienceSettings) ? snap.experienceSettings : [],
+        dailyCheckIns: Array.isArray(snap.dailyCheckIns) ? snap.dailyCheckIns : [],
+        dailyQuestCompletions: Array.isArray(snap.dailyQuestCompletions) ? snap.dailyQuestCompletions : [],
+        qotdPrompts: Array.isArray(snap.qotdPrompts) ? snap.qotdPrompts : [],
+        qotdResponses: Array.isArray(snap.qotdResponses) ? snap.qotdResponses : [],
+        kudosRecords: Array.isArray(snap.kudosRecords) ? snap.kudosRecords : [],
+        communityChallenges: Array.isArray(snap.communityChallenges) ? snap.communityChallenges : [],
+        challengeParticipants: Array.isArray(snap.challengeParticipants) ? snap.challengeParticipants : [],
+        communityTeams: Array.isArray(snap.communityTeams) ? snap.communityTeams : [],
+        customBadges: Array.isArray(snap.customBadges) ? snap.customBadges : [],
+        earnedBadges: Array.isArray(snap.earnedBadges) ? snap.earnedBadges : [],
+        memberExperiencePrefs: Array.isArray(snap.memberExperiencePrefs) ? snap.memberExperiencePrefs : [],
+        meetMatches: Array.isArray(snap.meetMatches) ? snap.meetMatches : []
       };
     }
 

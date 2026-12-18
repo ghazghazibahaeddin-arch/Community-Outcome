@@ -1,5 +1,5 @@
-// Community OS — Modular Payment Providers Integration
-// Supports Whop (Standard Webhooks v1,<b64> + plan/workspace correlation + paid-through cancel) + Gumroad modular fallback
+// Community OS — Whop Billing Verification & Idempotent Webhook Processor
+// Strict Standard Webhooks v1,<b64> Signature Checks, Owner/Plan Correlation & Paid-Through Lifecycle
 import crypto from 'crypto';
 import { PaymentProvider, PlanTier, SubscriptionStatus } from '@/lib/types';
 import { applySubscriptionUpdate, downgradeToFree } from './subscriptionService';
@@ -239,14 +239,34 @@ export function verifyWhopWebhook(
     tier = 'pro';
     status = 'active';
   } else if (CANCEL_AT_PERIOD_END_ACTIONS.has(action)) {
+    const payloadStatus = String(payload.data?.status || '').trim().toLowerCase();
+    const payloadValid = payload.data?.valid;
     if (cancelAtEndFlag) {
       tier = periodEnd && new Date(periodEnd) > new Date() ? 'pro' : 'free';
       status = 'canceled';
       cancelAtPeriodEnd = true;
-    } else {
+    } else if (payloadStatus === 'past_due') {
+      tier = 'pro';
+      status = 'past_due';
+      cancelAtPeriodEnd = false;
+    } else if (
+      payloadValid === false ||
+      ['expired', 'canceled', 'cancelled', 'invalid', 'completed', 'terminated'].includes(payloadStatus)
+    ) {
+      tier = 'free';
+      status = 'canceled';
+      cancelAtPeriodEnd = false;
+    } else if (payloadValid === true || payloadStatus === 'active' || payloadStatus === 'trialing') {
       tier = 'pro';
       status = 'active';
       cancelAtPeriodEnd = false;
+    } else {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 400,
+        error: `Unverified Whop membership update status: ${payloadStatus || 'unknown'}`
+      };
     }
   } else if (CANCELED_ACTIONS.has(action)) {
     // Paid-through cancellation stays Pro until currentPeriodEnd unless period already ended or immediate revocation
@@ -477,51 +497,6 @@ export function verifyWhopWebhook(
     periodStart,
     periodEnd,
     rawPayload: payload
-  };
-}
-
-/**
- * Verify Gumroad Webhook as modular backup
- */
-export function verifyGumroadWebhook(formData: Record<string, any>, explicitEnv?: CloudflareEnv): WebhookVerificationResult {
-  const env = getRuntimeEnv(explicitEnv);
-  const sellerId = env.GUMROAD_SELLER_ID;
-  if (env.NODE_ENV === 'production' && !sellerId) {
-    return { valid: false, provider: 'gumroad', statusCode: 503, error: 'GUMROAD_SELLER_ID not configured' };
-  }
-  if (sellerId && formData.seller_id !== sellerId) {
-    return { valid: false, provider: 'gumroad', statusCode: 401, error: 'Seller ID mismatch' };
-  }
-
-  const customFields = formData.url_params || {};
-  const communityId = customFields.community_id || formData.custom_community_id;
-  const scopeKey = customFields.scope_key || formData.custom_scope_key || undefined;
-  if (!communityId) {
-    return { valid: false, provider: 'gumroad', statusCode: 422, error: 'Missing community_id on Gumroad webhook' };
-  }
-  const isRefunded = formData.refunded === 'true' || formData.refunded === true;
-  const isDisputed = formData.disputed === 'true' || formData.disputed === true;
-
-  let status: SubscriptionStatus = 'active';
-  let tier: PlanTier = 'pro';
-
-  if (isRefunded || isDisputed || formData.cancelled === 'true') {
-    status = 'canceled';
-    tier = 'free';
-  }
-
-  return {
-    valid: true,
-    provider: 'gumroad',
-    eventType: formData.event || (isRefunded ? 'sale.refunded' : 'sale.completed'),
-    eventId: formData.sale_id || `gum_${Date.now()}`,
-    communityId,
-    scopeKey,
-    tier,
-    status,
-    providerSubscriptionId: formData.subscription_id || formData.sale_id,
-    providerCustomerId: formData.purchaser_id || formData.email,
-    rawPayload: formData
   };
 }
 

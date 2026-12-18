@@ -64,7 +64,7 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        setError(data.error || 'Failed to create community');
+        setError(data.error || (isRtl ? 'تعذر إنشاء المجتمع' : 'Failed to create community'));
         if (data.upgradeUrl) setUpgradeUrl(data.upgradeUrl);
         return;
       }
@@ -75,7 +75,7 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
       onCreated(data.result);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Network error');
+      setError(err instanceof Error ? err.message : isRtl ? 'خطأ في الاتصال بالشبكة' : 'Network error');
     } finally {
       setIsLoading(false);
     }
@@ -143,23 +143,28 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div>
-            <label className="block font-medium text-slate-300 mb-1">Community Name</label>
+            <label className="block font-medium text-slate-300 mb-1">
+              {isRtl ? 'اسم المجتمع' : 'Community Name'}
+            </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => handleNameChange(e.target.value)}
-              placeholder="e.g. Distributed AI Builders"
+              placeholder={isRtl ? 'مثال: مجتمع بناة الذكاء الاصطناعي' : 'e.g. Distributed AI Builders'}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-300 mb-1">URL Identifier (Slug)</label>
+              <label className="block font-medium text-slate-300 mb-1">
+                {isRtl ? 'المعرّف المختصر (Slug)' : 'URL Identifier (Slug)'}
+              </label>
               <input
                 type="text"
                 required
+                dir="ltr"
                 value={slug}
                 onChange={(e) => setSlug(e.target.value)}
                 placeholder="distributed-ai-builders"
@@ -168,34 +173,40 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
             </div>
 
             <div>
-              <label className="block font-medium text-slate-300 mb-1">Category</label>
+              <label className="block font-medium text-slate-300 mb-1">
+                {isRtl ? 'التصنيف' : 'Category'}
+              </label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-200 focus:border-indigo-500 focus:outline-none"
               >
-                <option value="Open Source Engineering">Open Source Engineering</option>
-                <option value="AI Safety & Benchmarks">AI Safety & Benchmarks</option>
-                <option value="Civic Action & Public Goods">Civic Action & Public Goods</option>
-                <option value="Research & Education">Research & Education</option>
+                <option value="Open Source Engineering">{isRtl ? 'الهندسة والمصادر المفتوحة' : 'Open Source Engineering'}</option>
+                <option value="AI Safety & Benchmarks">{isRtl ? 'الذكاء الاصطناعي والاختبارات' : 'AI Safety & Benchmarks'}</option>
+                <option value="Civic Action & Public Goods">{isRtl ? 'المبادرات المجتمعية والمنفعة العامة' : 'Civic Action & Public Goods'}</option>
+                <option value="Research & Education">{isRtl ? 'البحث العلمي والتعليم' : 'Research & Education'}</option>
               </select>
             </div>
           </div>
 
           <div>
-            <label className="block font-medium text-slate-300 mb-1">Mission / Description</label>
+            <label className="block font-medium text-slate-300 mb-1">
+              {isRtl ? 'الرسالة / الوصف' : 'Mission / Description'}
+            </label>
             <textarea
               rows={2}
               required
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What collective outcomes does this community coordinate?"
+              placeholder={isRtl ? 'ما النتائج الجماعية التي ينسقها هذا المجتمع؟' : 'What collective outcomes does this community coordinate?'}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block font-medium text-slate-300 mb-1">Community Rules (One per line)</label>
+            <label className="block font-medium text-slate-300 mb-1">
+              {isRtl ? 'قواعد المجتمع (قاعدة في كل سطر)' : 'Community Rules (One per line)'}
+            </label>
             <textarea
               rows={3}
               value={rules}
@@ -210,7 +221,7 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
               onClick={onClose}
               className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 transition-colors"
             >
-              Cancel
+              {isRtl ? 'إلغاء' : 'Cancel'}
             </button>
             <button
               type="submit"
@@ -218,7 +229,11 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
               className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>{isLoading ? 'Creating Community...' : 'Create Community'}</span>
+              <span>
+                {isLoading
+                  ? isRtl ? 'جاري إنشاء المجتمع...' : 'Creating Community...'
+                  : isRtl ? 'إنشاء المجتمع' : 'Create Community'}
+              </span>
             </button>
           </div>
         </form>

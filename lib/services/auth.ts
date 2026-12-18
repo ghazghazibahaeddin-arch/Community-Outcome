@@ -573,8 +573,6 @@ export async function requestPasswordReset(
 ): Promise<{
   success: boolean;
   message: string;
-  devToken?: string;
-  devResetUrl?: string;
   deliveredVia: 'dev_mock' | 'resend';
 }> {
   const db = getDatabase();
@@ -585,8 +583,7 @@ export async function requestPasswordReset(
   const env = getRuntimeEnv(explicitEnv);
   const isProd = env.NODE_ENV === 'production';
   const resendApiKey = env.RESEND_API_KEY?.trim();
-  const emailFrom =
-    env.EMAIL_FROM?.trim() || 'Community OS <noreply@community-outcome.ghazghazibahaeddin.workers.dev>';
+  const emailFrom = env.EMAIL_FROM?.trim() || 'Community OS <noreply@community-os.app>';
 
   const account = db.authAccounts.find((a) => a.email.toLowerCase() === normalizedEmail);
 
@@ -646,16 +643,19 @@ export async function requestPasswordReset(
       id: `eml_${Date.now()}`,
       to: normalizedEmail,
       subject: 'Community OS — Password Reset Request',
-      html,
-      text,
-      resetUrl,
-      resetToken,
+      html: '<p>Password reset email dispatched. Reset link redacted from database log.</p>',
+      text: 'Password reset email dispatched. Reset link redacted from database log.',
+      resetUrl: '[REDACTED]',
+      resetToken: '[REDACTED]',
       deliveryProvider: deliveredViaResend ? 'resend' : 'dev_inbox',
       deliveryStatus: deliveredViaResend ? 'sent' : deliveryError ? 'failed' : 'queued',
       deliveryError,
       sentAt: new Date().toISOString()
     };
     db.devEmails.unshift(devEmail);
+    if (db.devEmails.length > 50) {
+      db.devEmails = db.devEmails.slice(0, 50);
+    }
   }
   saveDatabase(db);
 
@@ -663,10 +663,7 @@ export async function requestPasswordReset(
     success: true,
     message: deliveredViaResend
       ? 'Password reset instructions have been dispatched to your email address.'
-      : isProd
-      ? 'If that email address is registered, password reset instructions have been queued.'
-      : 'Password reset link generated. (External email provider not configured; viewable via development email inspector).',
-    ...(isProd ? {} : { devToken: resetToken, devResetUrl: resetUrl }),
+      : 'If that email address is registered, password reset instructions have been queued.',
     deliveredVia: deliveredViaResend ? 'resend' : 'dev_mock'
   };
 }

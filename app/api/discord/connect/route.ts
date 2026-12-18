@@ -51,7 +51,13 @@ export async function GET(req: NextRequest, _context?: any) {
       }
     }
 
-    const appId = env.DISCORD_APPLICATION_ID || '1565501338597462099';
+    const appId = (env.DISCORD_APPLICATION_ID || '').trim();
+    if (!appId) {
+      return NextResponse.json(
+        { success: false, error: 'DISCORD_APPLICATION_ID is not configured in server runtime environment.' },
+        { status: 503 }
+      );
+    }
     const permissions = (
       BigInt('277025774752') |
       BigInt(0x10000000) | // MANAGE_ROLES
@@ -198,13 +204,13 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const token = (env.DISCORD_BOT_TOKEN || '').trim();
-    const appId = (env.DISCORD_APPLICATION_ID || '1565501338597462099').trim();
+    const appId = (env.DISCORD_APPLICATION_ID || '').trim();
     const discordApiBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
-    if (!token) {
+    if (!token || !appId) {
       return NextResponse.json(
         {
           success: false,
-          error: 'DISCORD_BOT_TOKEN is not configured; cannot verify live Discord server membership.'
+          error: 'DISCORD_BOT_TOKEN or DISCORD_APPLICATION_ID is not configured; cannot verify live Discord server membership.'
         },
         { status: 503 }
       );

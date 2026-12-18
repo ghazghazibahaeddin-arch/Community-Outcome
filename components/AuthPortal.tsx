@@ -1123,9 +1123,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   {telegramConfig?.redirectUri ||
                     `${
                       telegramConfig?.appUrl ||
-                      (typeof window !== 'undefined'
-                        ? window.location.origin
-                        : 'https://community-outcome.ghazghazibahaeddin.workers.dev')
+                      (typeof window !== 'undefined' ? window.location.origin : '')
                     }/api/auth/telegram/callback`}
                 </div>
                 <div className="text-[11px] text-slate-400 space-y-1 font-mono">

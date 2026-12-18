@@ -257,6 +257,30 @@ const DISCORD_SLASH_COMMANDS = [
     ]
   },
   {
+    name: 'experts',
+    description: 'Browse community experts & book 1:1 office hours',
+    options: [
+      {
+        name: 'expert',
+        description: 'Optional expert number, name, or profile ID to book',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'slot',
+        description: 'Requested date/time slot',
+        type: 3,
+        required: false
+      },
+      {
+        name: 'topic',
+        description: 'Topic for your 1:1 session',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
     name: 'event-create',
     description: 'Schedule a new community event and notify channels (organizers & staff)',
     options: [
@@ -279,6 +303,42 @@ const DISCORD_SLASH_COMMANDS = [
         required: false
       }
     ]
+  },
+  {
+    name: 'discover',
+    description: 'Open Discover & Play: daily check-in, mini quest, challenges, badges & QOTD'
+  },
+  {
+    name: 'checkin',
+    description: 'Record your optional daily check-in and view your streak',
+    options: [
+      {
+        name: 'note',
+        description: 'Optional focus or check-in note for today',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'qotd',
+    description: 'View or answer today’s Question of the Day',
+    options: [
+      {
+        name: 'answer',
+        description: 'Your answer (omit to view QOTD or open answer modal)',
+        type: 3,
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'kudos',
+    description: 'Send appreciation linked to a real contribution, task, offer, or outcome'
+  },
+  {
+    name: 'leaderboard',
+    description: 'View weekly opt-in leaderboard weighted by verified outcomes'
   },
   {
     name: 'status',
@@ -361,7 +421,7 @@ export async function POST(req: NextRequest, _context?: any) {
       headers: {
         Authorization: `Bot ${token}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+        'User-Agent': 'CommunityOS/1.0'
       },
       body: JSON.stringify(commands)
     });

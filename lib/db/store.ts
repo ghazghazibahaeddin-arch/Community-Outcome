@@ -82,7 +82,20 @@ import {
   BotReadinessChecklist,
   BillingWorkspace,
   MonthlyActiveMemberEntry,
-  MonthlyActiveWarning
+  MonthlyActiveWarning,
+  CommunityExperienceSettings,
+  DailyCheckIn,
+  DailyQuestCompletion,
+  QuestionPrompt,
+  QuestionResponse,
+  KudosRecord,
+  CommunityChallenge,
+  ChallengeParticipant,
+  CommunityTeam,
+  CustomBadgeDefinition,
+  EarnedBadge,
+  MemberExperiencePreference,
+  MeetMatch
 } from '../types';
 
 export interface DatabaseSchema {
@@ -138,6 +151,19 @@ export interface DatabaseSchema {
   webhookDeliveries?: WebhookDelivery[];
   botConversationStates?: BotConversationState[];
   botInteractionLogs?: BotInteractionLog[];
+  experienceSettings?: CommunityExperienceSettings[];
+  dailyCheckIns?: DailyCheckIn[];
+  dailyQuestCompletions?: DailyQuestCompletion[];
+  qotdPrompts?: QuestionPrompt[];
+  qotdResponses?: QuestionResponse[];
+  kudosRecords?: KudosRecord[];
+  communityChallenges?: CommunityChallenge[];
+  challengeParticipants?: ChallengeParticipant[];
+  communityTeams?: CommunityTeam[];
+  customBadges?: CustomBadgeDefinition[];
+  earnedBadges?: EarnedBadge[];
+  memberExperiencePrefs?: MemberExperiencePreference[];
+  meetMatches?: MeetMatch[];
   processedInteractionIds?: string[];
   dataMode?: DataMode;
 }
@@ -1469,6 +1495,19 @@ function getInitialSeedData(): DatabaseSchema {
     ],
     moderationActions: [],
     identityChallenges: [],
+    experienceSettings: [],
+    dailyCheckIns: [],
+    dailyQuestCompletions: [],
+    qotdPrompts: [],
+    qotdResponses: [],
+    kudosRecords: [],
+    communityChallenges: [],
+    challengeParticipants: [],
+    communityTeams: [],
+    customBadges: [],
+    earnedBadges: [],
+    memberExperiencePrefs: [],
+    meetMatches: [],
     dataMode: 'demo'
   };
 }
@@ -1532,6 +1571,19 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     webhookDeliveries: [],
     botConversationStates: [],
     botInteractionLogs: [],
+    experienceSettings: [],
+    dailyCheckIns: [],
+    dailyQuestCompletions: [],
+    qotdPrompts: [],
+    qotdResponses: [],
+    kudosRecords: [],
+    communityChallenges: [],
+    challengeParticipants: [],
+    communityTeams: [],
+    customBadges: [],
+    earnedBadges: [],
+    memberExperiencePrefs: [],
+    meetMatches: [],
     processedInteractionIds: [],
     dataMode: 'production'
   };
@@ -1546,6 +1598,21 @@ function isWorkspaceProActive(db: DatabaseSchema, ownerUserId: string): boolean 
   return true;
 }
 
+function hasAnyOwnerProSubscription(db: DatabaseSchema, ownerUserId: string): boolean {
+  if (!ownerUserId) return false;
+  if (isWorkspaceProActive(db, ownerUserId)) return true;
+  const ownedCommIds = new Set(
+    (db.communities || []).filter((c) => c.ownerId === ownerUserId).map((c) => c.id)
+  );
+  return (db.subscriptions || []).some((s) => {
+    if (!ownedCommIds.has(s.communityId) || s.tier !== 'pro') return false;
+    const activeStatus = s.status === 'active' || (s.status === 'canceled' && Boolean(s.cancelAtPeriodEnd));
+    if (!activeStatus) return false;
+    if (s.currentPeriodEnd && new Date(s.currentPeriodEnd) < new Date()) return false;
+    return true;
+  });
+}
+
 function isCommunityProActive(db: DatabaseSchema, communityId: string, scopeKey?: string): boolean {
   const cleanScope = scopeKey?.trim();
   const matchingSub = cleanScope
@@ -1554,23 +1621,18 @@ function isCommunityProActive(db: DatabaseSchema, communityId: string, scopeKey?
         (s) => s.communityId === communityId && (!s.scopeKey || s.scopeKey === `community:${communityId}`)
       );
 
-  if (matchingSub) {
-    if (matchingSub.tier !== 'pro') return false;
+  if (matchingSub && matchingSub.tier === 'pro') {
     const activeStatus =
       matchingSub.status === 'active' ||
       (matchingSub.status === 'canceled' && Boolean(matchingSub.cancelAtPeriodEnd));
-    if (!activeStatus) return false;
-    if (matchingSub.currentPeriodEnd && new Date(matchingSub.currentPeriodEnd) < new Date()) return false;
-    return true;
+    if (activeStatus && (!matchingSub.currentPeriodEnd || new Date(matchingSub.currentPeriodEnd) >= new Date())) {
+      return true;
+    }
   }
 
-  // Fallback only if community has no dedicated subscription row and owner only has 1 community
   const comm = (db.communities || []).find((c) => c.id === communityId);
-  if (!cleanScope && comm?.ownerId) {
-    const ownedCount = (db.communities || []).filter((c) => c.ownerId === comm.ownerId).length;
-    if (ownedCount <= 1 && (db.billingWorkspaces || []).some((w) => w.ownerUserId === comm.ownerId)) {
-      return isWorkspaceProActive(db, comm.ownerId);
-    }
+  if (comm?.ownerId && hasAnyOwnerProSubscription(db, comm.ownerId)) {
+    return true;
   }
   return false;
 }
@@ -1782,7 +1844,7 @@ export async function ensureDatabaseHydrated(
           );
           const mamMap = new Map<string, (typeof combined)[number]>();
           for (const entry of combined) {
-            const k = `${entry.workspaceId}:${entry.monthKey}:${entry.identityKey}`;
+            const k = `${entry.workspaceId}:${entry.monthKey}:${entry.identityKey}:${entry.scopeKey || ''}`;
             const prev = mamMap.get(k);
             if (!prev || (Date.parse(entry.lastSeenAt || '') || 0) >= (Date.parse(prev.lastSeenAt || '') || 0)) {
               mamMap.set(k, entry);
@@ -1846,6 +1908,45 @@ export async function ensureDatabaseHydrated(
         }
         if (remote.membershipEntryTickets?.length) {
           db.membershipEntryTickets = mergeById(db.membershipEntryTickets || [], remote.membershipEntryTickets, 'id');
+        }
+        if (remote.experienceSettings?.length) {
+          db.experienceSettings = mergeById(db.experienceSettings || [], remote.experienceSettings, 'id');
+        }
+        if (remote.dailyCheckIns?.length) {
+          db.dailyCheckIns = mergeById(db.dailyCheckIns || [], remote.dailyCheckIns, 'id');
+        }
+        if (remote.dailyQuestCompletions?.length) {
+          db.dailyQuestCompletions = mergeById(db.dailyQuestCompletions || [], remote.dailyQuestCompletions, 'id');
+        }
+        if (remote.qotdPrompts?.length) {
+          db.qotdPrompts = mergeById(db.qotdPrompts || [], remote.qotdPrompts, 'id');
+        }
+        if (remote.qotdResponses?.length) {
+          db.qotdResponses = mergeById(db.qotdResponses || [], remote.qotdResponses, 'id');
+        }
+        if (remote.kudosRecords?.length) {
+          db.kudosRecords = mergeById(db.kudosRecords || [], remote.kudosRecords, 'id');
+        }
+        if (remote.communityChallenges?.length) {
+          db.communityChallenges = mergeById(db.communityChallenges || [], remote.communityChallenges, 'id');
+        }
+        if (remote.challengeParticipants?.length) {
+          db.challengeParticipants = mergeById(db.challengeParticipants || [], remote.challengeParticipants, 'id');
+        }
+        if (remote.communityTeams?.length) {
+          db.communityTeams = mergeById(db.communityTeams || [], remote.communityTeams, 'id');
+        }
+        if (remote.customBadges?.length) {
+          db.customBadges = mergeById(db.customBadges || [], remote.customBadges, 'id');
+        }
+        if (remote.earnedBadges?.length) {
+          db.earnedBadges = mergeById(db.earnedBadges || [], remote.earnedBadges, 'id');
+        }
+        if (remote.memberExperiencePrefs?.length) {
+          db.memberExperiencePrefs = mergeById(db.memberExperiencePrefs || [], remote.memberExperiencePrefs, 'id');
+        }
+        if (remote.meetMatches?.length) {
+          db.meetMatches = mergeById(db.meetMatches || [], remote.meetMatches, 'id');
         }
         if (Array.isArray(remote.processedInteractionIds) && remote.processedInteractionIds.length > 0) {
           db.processedInteractionIds = Array.from(
@@ -1926,6 +2027,19 @@ export function getDatabase(): DatabaseSchema {
     if (!db.webhookDeliveries) db.webhookDeliveries = [];
     if (!db.botConversationStates) db.botConversationStates = [];
     if (!db.botInteractionLogs) db.botInteractionLogs = [];
+    if (!db.experienceSettings) db.experienceSettings = [];
+    if (!db.dailyCheckIns) db.dailyCheckIns = [];
+    if (!db.dailyQuestCompletions) db.dailyQuestCompletions = [];
+    if (!db.qotdPrompts) db.qotdPrompts = [];
+    if (!db.qotdResponses) db.qotdResponses = [];
+    if (!db.kudosRecords) db.kudosRecords = [];
+    if (!db.communityChallenges) db.communityChallenges = [];
+    if (!db.challengeParticipants) db.challengeParticipants = [];
+    if (!db.communityTeams) db.communityTeams = [];
+    if (!db.customBadges) db.customBadges = [];
+    if (!db.earnedBadges) db.earnedBadges = [];
+    if (!db.memberExperiencePrefs) db.memberExperiencePrefs = [];
+    if (!db.meetMatches) db.meetMatches = [];
 
     // Backfill membership lifecycle fields non-destructively
     for (const m of db.memberships || []) {
@@ -2587,6 +2701,11 @@ export const dbOperations = {
     }
 
     offer.status = 'accepted';
+    db.offers.forEach(o => {
+      if (o.requestId === offer.requestId && o.id !== offer.id && o.status === 'pending') {
+        o.status = 'declined';
+      }
+    });
 
     if (req) {
       req.status = 'in_progress';
@@ -2953,7 +3072,7 @@ export const dbOperations = {
   completeTaskWithEvidence: (taskId: string, evidenceUrl: string, description: string, memberId: string) => {
     const db = getDatabase();
     const task = db.tasks.find(t => t.id === taskId);
-    if (!task || task.status === 'completed') return null;
+    if (!task || task.status === 'completed' || task.status === 'under_review') return null;
 
     const urlCheck = validateEvidenceUrl(evidenceUrl);
     if (!urlCheck.valid || !urlCheck.normalized) {
@@ -2967,7 +3086,8 @@ export const dbOperations = {
       return { error: 'An active or verified contribution already exists for this task.' };
     }
 
-    task.status = 'completed';
+    task.status = 'under_review';
+    task.deliverableUrl = urlCheck.normalized;
 
     // Create contribution in Contribution Ledger
     const newContribution: Contribution = {
@@ -2996,7 +3116,7 @@ export const dbOperations = {
     db.contributions.unshift(newContribution);
     task.evidenceIds.push(newContribution.id);
 
-    // Fulfill corresponding commitment (preferring exact request/task match)
+    // Record deliverable submission on matching commitment (remains active until peer review verifies)
     const commitment =
       db.commitments.find(
         c =>
@@ -3008,10 +3128,9 @@ export const dbOperations = {
       ) ||
       db.commitments.find(c => c.committedById === memberId && c.communityId === task.communityId && c.status === 'active');
     if (commitment) {
-      commitment.status = 'fulfilled';
       commitment.history.push({
         timestamp: new Date().toISOString(),
-        note: `Fulfillment submitted via contribution ${newContribution.id}`,
+        note: `Deliverable submitted for review (${newContribution.id})`,
         authorId: memberId
       });
     }
@@ -3204,7 +3323,10 @@ export const dbOperations = {
 
     if (contribution.relatedTaskId) {
       const task = db.tasks.find(t => t.id === contribution.relatedTaskId);
-      if (task) task.status = 'completed';
+      if (task) {
+        task.status = 'under_review';
+        task.deliverableUrl = urlCheck.normalized;
+      }
     }
 
     const comm = db.communities.find(c => c.id === contribution.communityId);
@@ -3268,6 +3390,43 @@ export const dbOperations = {
       contribution.secondPartyConfirmed = true;
       contribution.lockedAt = now;
 
+      if (contribution.relatedTaskId) {
+        const linkedTask = db.tasks.find(t => t.id === contribution.relatedTaskId);
+        if (linkedTask) {
+          linkedTask.status = 'completed';
+          const linkedCommitment =
+            db.commitments.find(
+              c =>
+                c.committedById === contribution.memberId &&
+                c.status === 'active' &&
+                ((linkedTask.requestId && c.relatedRequestId === linkedTask.requestId) ||
+                  linkedTask.title.toLowerCase().includes(c.agreedWhat.toLowerCase()) ||
+                  c.agreedWhat.toLowerCase().includes(linkedTask.title.replace(/^Deliver:\s*/i, '').toLowerCase()))
+            ) ||
+            db.commitments.find(
+              c => c.committedById === contribution.memberId && c.communityId === contribution.communityId && c.status === 'active'
+            );
+          if (linkedCommitment) {
+            linkedCommitment.status = 'fulfilled';
+            linkedCommitment.history.push({
+              timestamp: now,
+              note: `Verified by reviewer ${reviewerId} via contribution ${contribution.id}`,
+              authorId: reviewerId
+            });
+          }
+          if (linkedTask.requestId) {
+            const reqTasks = db.tasks.filter(t => t.requestId === linkedTask.requestId);
+            if (reqTasks.length > 0 && reqTasks.every(t => t.status === 'completed')) {
+              const req = db.requests.find(r => r.id === linkedTask.requestId);
+              if (req && req.status === 'in_progress') {
+                req.status = 'completed';
+                req.updatedAt = now;
+              }
+            }
+          }
+        }
+      }
+
       // Respect member privacy preference for cross-community sharing if set
       const memberUser = db.users.find(u => u.id === contribution.memberId);
       const allowCross = Boolean(memberUser?.privacy?.allowCrossCommunitySharing);
@@ -3329,6 +3488,12 @@ export const dbOperations = {
       });
     } else if (decision === 'rejected') {
       contribution.secondPartyConfirmed = false;
+      if (contribution.relatedTaskId) {
+        const linkedTask = db.tasks.find(t => t.id === contribution.relatedTaskId);
+        if (linkedTask && linkedTask.status === 'under_review') {
+          linkedTask.status = 'in_progress';
+        }
+      }
       db.auditLogs.unshift({
         id: `aud_${Date.now()}`,
         communityId: contribution.communityId,
@@ -3450,29 +3615,47 @@ export const dbOperations = {
     saveDatabase(db);
     return newDispute;
   },
-  resolveDispute: (disputeId: string, reviewerId: string, resolution: string, decision: 'resolved' | 'appealed') => {
+  resolveDispute: (
+    disputeId: string,
+    reviewerId: string,
+    resolution: string,
+    decision: 'resolved' | 'appealed',
+    contributionOutcome?: 'verified' | 'rejected' | 'keep_disputed'
+  ) => {
     const db = getDatabase();
     const disp = db.disputes.find(d => d.id === disputeId);
     if (!disp) return null;
+    const now = new Date().toISOString();
     disp.status = decision;
     disp.resolutionNotes = resolution;
     disp.assignedReviewerId = reviewerId;
     disp.auditTrail.push({
-      timestamp: new Date().toISOString(),
+      timestamp: now,
       action: `Dispute ${decision}: ${resolution}`,
       actorId: reviewerId
     });
 
-    // Synchronize linked Contribution status when dispute resolves
+    // Synchronize linked Contribution & Task status when dispute resolves
     const cnt = db.contributions.find(c => c.id === disp.contributionId);
-    if (cnt && decision === 'resolved' && cnt.reviewStatus === 'disputed') {
+    if (cnt && decision === 'resolved' && cnt.reviewStatus === 'disputed' && contributionOutcome !== 'keep_disputed') {
       const lowerRes = (resolution || '').toLowerCase();
-      const shouldReject = lowerRes.includes('reject') || lowerRes.includes('upheld rejection') || lowerRes.includes('invalid');
+      const shouldReject = contributionOutcome
+        ? contributionOutcome === 'rejected'
+        : lowerRes.includes('reject') || lowerRes.includes('upheld rejection') || lowerRes.includes('invalid');
       cnt.reviewStatus = shouldReject ? 'rejected' : 'verified';
       cnt.reviewerId = reviewerId;
       cnt.decisionReason = resolution;
+      if (cnt.relatedTaskId) {
+        const linkedTask = db.tasks.find(t => t.id === cnt.relatedTaskId);
+        if (linkedTask) {
+          linkedTask.status = shouldReject ? 'in_progress' : 'completed';
+        }
+      }
       if (!shouldReject) {
         cnt.secondPartyConfirmed = true;
+        cnt.lockedAt = now;
+        const memberUser = db.users.find(u => u.id === cnt.memberId);
+        const allowCross = Boolean(memberUser?.privacy?.allowCrossCommunitySharing);
         const alreadyHasOutcome = db.outcomes.some(
           o => o.communityId === cnt.communityId && o.objective === cnt.title && o.participatingMemberIds.includes(cnt.memberId)
         );
@@ -3485,7 +3668,7 @@ export const dbOperations = {
             deliveredResult: cnt.description,
             confirmationStatus: 'verified',
             evidenceUrls: cnt.evidence.map(e => e.url),
-            date: new Date().toISOString().split('T')[0],
+            date: now.split('T')[0],
             shareable: true
           };
           db.outcomes.unshift(newOutcome);
@@ -3497,9 +3680,11 @@ export const dbOperations = {
             roleDescription: 'Verified Contributor',
             communityName: db.communities.find(c => c.id === cnt.communityId)?.name || 'Community OS',
             featured: true,
-            isPublic: true
+            isPublic: allowCross || Boolean(memberUser?.passport?.isPublic)
           });
         }
+      } else {
+        cnt.secondPartyConfirmed = false;
       }
     }
 
@@ -4255,12 +4440,37 @@ export const dbOperations = {
     const db = getDatabase();
     const kit = db.agentKits.find(a => a.id === agentKitId);
     if (!kit) return null;
+    const nowIso = new Date().toISOString();
     kit.executionCount += 1;
-    kit.lastExecutedAt = new Date().toISOString();
+    kit.lastExecutedAt = nowIso;
+    if (!kit.actionLog) kit.actionLog = [];
     kit.actionLog.unshift({
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       action: `Executed automated workflow: ${kit.name}`,
       outcome: outcomeDesc
+    });
+    const comm = db.communities.find(c => c.id === kit.communityId);
+    if (comm?.ownerId) {
+      db.notifications.unshift({
+        id: `ntf_kit_${Date.now()}`,
+        userId: comm.ownerId,
+        communityId: kit.communityId,
+        title: `Workflow Executed: ${kit.name}`,
+        message: outcomeDesc,
+        linkUrl: '/?tab=owner',
+        type: 'task',
+        read: false,
+        channelAttempts: { inApp: true, discord: false, telegram: false },
+        createdAt: nowIso
+      });
+    }
+    db.auditLogs.unshift({
+      id: `aud_kit_${Date.now()}`,
+      communityId: kit.communityId,
+      actorId: comm?.ownerId || 'system',
+      action: 'agent_kit_executed',
+      details: `${kit.name}: ${outcomeDesc}`,
+      timestamp: nowIso
     });
     saveDatabase(db);
     return kit;
@@ -4280,7 +4490,7 @@ export const dbOperations = {
     const targetComm = communityId ? db.communities.find(c => c.id === communityId) : db.communities[0];
     const cid = targetComm?.id || 'all';
     const actor = actorUserId ? db.users.find(u => u.id === actorUserId) : undefined;
-    const appUrl = (getRuntimeEnv().APP_URL || 'https://community-outcome.ghazghazibahaeddin.workers.dev').replace(/\/$/, '');
+    const appUrl = (getRuntimeEnv().APP_URL || '').replace(/\/$/, '');
 
     let resultMessage = '';
     const passed = Boolean(targetComm);
@@ -4290,7 +4500,7 @@ export const dbOperations = {
     } else if (commandName === '/help-request') {
       const openReqs = db.requests.filter(r => r.communityId === cid && r.status !== 'closed' && r.status !== 'completed').length;
       const hubSlug = getCommunityHubSlug(targetComm, db.links);
-      resultMessage = `[Discord Bot] Community "${targetComm.name}" currently tracks ${openReqs} active NeedSignal request(s). Target channel: ${targetComm.discordConfig.requestsChannelId || targetComm.discordConfig.channelId || 'unconfigured'}. Hub Link: ${appUrl}/l/${hubSlug}`;
+      resultMessage = `[Discord Bot] Community "${targetComm.name}" currently tracks ${openReqs} active NeedSignal request(s). Target channel: ${targetComm.discordConfig.requestsChannelId || targetComm.discordConfig.channelId || 'unconfigured'}. Hub Link: ${appUrl ? `${appUrl}/l/${hubSlug}` : `/l/${hubSlug}`}`;
     } else if (commandName === '/my-tasks') {
       const activeTasks = db.tasks.filter(t => t.communityId === cid && t.status !== 'completed').length;
       const userTasks = actor ? db.tasks.filter(t => t.communityId === cid && t.assigneeId === actor.id && t.status !== 'completed').length : 0;
@@ -4298,7 +4508,8 @@ export const dbOperations = {
     } else if (commandName === '/passport') {
       const skillCount = actor?.passport?.skills?.length ?? 0;
       const verifiedCount = actor ? db.contributions.filter(c => c.communityId === cid && c.memberId === actor.id && c.reviewStatus === 'verified').length : 0;
-      resultMessage = `[Discord Bot] Passport preview for ${actor?.name || 'member'}: ${skillCount} declared skill(s), ${verifiedCount} verified outcome(s) in ${targetComm.name}. Card: ${appUrl}/p/${actor?.id || 'guest'}`;
+      const cardPath = `/p/${actor?.id || 'guest'}`;
+      resultMessage = `[Discord Bot] Passport preview for ${actor?.name || 'member'}: ${skillCount} declared skill(s), ${verifiedCount} verified outcome(s) in ${targetComm.name}. Card: ${appUrl ? `${appUrl}${cardPath}` : cardPath}`;
     } else if (commandName === '/status') {
       const connectedGuilds = db.communities.filter(c => c.discordConfig?.connected).length;
       const guildName = targetComm.discordConfig.serverName || targetComm.discordConfig.serverId || 'Not Linked';
@@ -4325,12 +4536,12 @@ export const dbOperations = {
   // Member Recovery Signals
   getMemberRecoveryCandidates: (communityId: string) => {
     const db = getDatabase();
-    // Real calculation: members who have no activity recorded in past 14 days
-    const communityMembers = db.memberships.filter(m => m.communityId === communityId);
+    // Real calculation: members scoped strictly to target community
+    const communityMembers = db.memberships.filter(m => m.communityId === communityId && isMembershipActive(m));
     return communityMembers.map(m => {
       const user = db.users.find(u => u.id === m.userId);
-      const userTasks = db.tasks.filter(t => t.assigneeId === m.userId);
-      const userContributions = db.contributions.filter(c => c.memberId === m.userId);
+      const userTasks = db.tasks.filter(t => t.communityId === communityId && t.assigneeId === m.userId);
+      const userContributions = db.contributions.filter(c => c.communityId === communityId && c.memberId === m.userId);
       const lastActive = userContributions[0]?.submissionDate || m.joinedAt;
       return {
         user,
@@ -4380,6 +4591,7 @@ export const dbOperations = {
     const db = getDatabase();
     db.dataMode = 'production';
     if (communityId && communityId !== 'all') {
+      const removedOutcomeIds = new Set(db.outcomes.filter(o => o.communityId === communityId).map(o => o.id));
       db.requests = db.requests.filter(r => r.communityId !== communityId);
       db.offers = db.offers.filter(o => o.communityId !== communityId);
       db.tasks = db.tasks.filter(t => t.communityId !== communityId);
@@ -4388,11 +4600,31 @@ export const dbOperations = {
       db.attestations = db.attestations.filter(a => a.communityId !== communityId);
       db.disputes = db.disputes.filter(d => d.communityId !== communityId);
       db.outcomes = db.outcomes.filter(o => o.communityId !== communityId);
+      db.portfolioItems = db.portfolioItems.filter(p => !removedOutcomeIds.has(p.outcomeRecordId));
+      db.plans = db.plans.filter(p => p.communityId !== communityId);
+      db.expertProfiles = db.expertProfiles.filter(e => e.communityId !== communityId);
+      db.appointments = db.appointments.filter(a => a.communityId !== communityId);
+      db.handoffs = db.handoffs.filter(h => h.communityId !== communityId);
+      db.intents = db.intents.filter(i => i.communityId !== communityId);
+      db.knowledge = db.knowledge.filter(k => k.communityId !== communityId);
+      db.sourceCards = db.sourceCards.filter(s => s.communityId !== communityId);
       db.polls = db.polls.filter(p => p.communityId !== communityId);
       db.events = db.events.filter(e => e.communityId !== communityId);
       db.announcements = (db.announcements || []).filter(a => a.communityId !== communityId);
       db.inviteCodes = (db.inviteCodes || []).filter(i => i.communityId !== communityId);
       db.moderationActions = (db.moderationActions || []).filter(m => m.communityId !== communityId);
+      db.notifications = (db.notifications || []).filter(n => n.communityId !== communityId);
+      db.scheduledPosts = (db.scheduledPosts || []).filter(sp => sp.communityId !== communityId);
+      db.dailyCheckIns = (db.dailyCheckIns || []).filter(d => d.communityId !== communityId);
+      db.dailyQuestCompletions = (db.dailyQuestCompletions || []).filter(d => d.communityId !== communityId);
+      db.qotdPrompts = (db.qotdPrompts || []).filter(q => q.communityId !== communityId);
+      db.qotdResponses = (db.qotdResponses || []).filter(q => q.communityId !== communityId);
+      db.kudosRecords = (db.kudosRecords || []).filter(k => k.communityId !== communityId);
+      db.communityChallenges = (db.communityChallenges || []).filter(c => c.communityId !== communityId);
+      db.challengeParticipants = (db.challengeParticipants || []).filter(c => c.communityId !== communityId);
+      db.communityTeams = (db.communityTeams || []).filter(t => t.communityId !== communityId);
+      db.earnedBadges = (db.earnedBadges || []).filter(b => b.communityId !== communityId);
+      db.meetMatches = (db.meetMatches || []).filter(m => m.communityId !== communityId);
     } else {
       db.requests = [];
       db.offers = [];
@@ -4402,11 +4634,31 @@ export const dbOperations = {
       db.attestations = [];
       db.disputes = [];
       db.outcomes = [];
+      db.portfolioItems = [];
+      db.plans = [];
+      db.expertProfiles = [];
+      db.appointments = [];
+      db.handoffs = [];
+      db.intents = [];
+      db.knowledge = [];
+      db.sourceCards = [];
       db.polls = [];
       db.events = [];
       db.announcements = [];
       db.inviteCodes = [];
       db.moderationActions = [];
+      db.notifications = [];
+      db.scheduledPosts = [];
+      db.dailyCheckIns = [];
+      db.dailyQuestCompletions = [];
+      db.qotdPrompts = [];
+      db.qotdResponses = [];
+      db.kudosRecords = [];
+      db.communityChallenges = [];
+      db.challengeParticipants = [];
+      db.communityTeams = [];
+      db.earnedBadges = [];
+      db.meetMatches = [];
     }
     saveDatabase(db);
     return db;
@@ -4455,13 +4707,15 @@ export const dbOperations = {
     if (!user) {
       return { success: false, message: 'User not found' };
     }
-    const cleanPlatId = String(platformUserId).trim();
+    const rawPlatId = String(platformUserId).trim();
+    const cleanPlatId =
+      challenge.platform === 'telegram' ? rawPlatId.replace(/^tg_/i, '') : rawPlatId.replace(/^discord_/i, '');
     const conflictUser = db.users.find(
       u =>
         u.id !== user.id &&
         (challenge.platform === 'discord'
-          ? u.identities?.discordId === cleanPlatId
-          : u.identities?.telegramId === cleanPlatId)
+          ? String(u.identities?.discordId || '').replace(/^discord_/i, '') === cleanPlatId
+          : String(u.identities?.telegramId || '').replace(/^tg_/i, '') === cleanPlatId)
     );
     if (conflictUser) {
       const hasActivity =
@@ -4488,6 +4742,7 @@ export const dbOperations = {
     }
 
     if (!user.identities) user.identities = {};
+    const linkedAt = new Date().toISOString();
     if (challenge.platform === 'discord') {
       user.identities.discordId = cleanPlatId;
       user.identities.discordUsername = platformUsername;
@@ -4495,14 +4750,36 @@ export const dbOperations = {
       user.identities.telegramId = cleanPlatId;
       user.identities.telegramUsername = platformUsername;
     }
-    user.identities.linkedAt = new Date().toISOString();
+    user.identities.linkedAt = linkedAt;
+
+    if (!db.externalAuthAccounts) db.externalAuthAccounts = [];
+    const extProvider = challenge.platform === 'discord' ? 'discord' : 'telegram';
+    const existingExt = db.externalAuthAccounts.find(
+      a => a.provider === extProvider && a.providerUserId === cleanPlatId
+    );
+    if (existingExt) {
+      existingExt.userId = user.id;
+      existingExt.providerUsername = platformUsername;
+      existingExt.lastAuthenticatedAt = linkedAt;
+    } else {
+      db.externalAuthAccounts.push({
+        id: `ext_${extProvider}_${cleanPlatId}`,
+        userId: user.id,
+        provider: extProvider,
+        providerUserId: cleanPlatId,
+        providerUsername: platformUsername,
+        linkedAt,
+        lastAuthenticatedAt: linkedAt
+      });
+    }
+
     db.auditLogs.unshift({
       id: `aud_${Date.now()}`,
       communityId: 'all',
       actorId: user.id,
       action: 'identity_linked',
       details: `Linked verified ${challenge.platform} account (@${platformUsername}) via one-time challenge`,
-      timestamp: new Date().toISOString()
+      timestamp: linkedAt
     });
     saveDatabase(db);
     return { success: true, user, platform: challenge.platform };
@@ -5230,78 +5507,119 @@ export const dbOperations = {
       telegram: 'skipped_not_configured'
     };
 
-    // Real Discord broadcast when enabled and community + token configured
+    const { isExternalConnectionPausedForCommunity } = await import('../services/subscriptionService');
+
+    // Real Discord broadcast across all active non-paused connected servers
     if (channels.discord) {
       const dcToken = env.DISCORD_BOT_TOKEN?.trim();
-      const dcChannelId = (
-        comm?.discordConfig?.announcementsChannelId || comm?.discordConfig?.channelId || ''
-      ).trim();
       const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
-      if (dcToken && dcChannelId && /^\d{17,20}$/.test(dcChannelId)) {
-        try {
-          const dcRes = await fetch(`${dcBase}/channels/${dcChannelId}/messages`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bot ${dcToken}`,
-              'Content-Type': 'application/json',
-              'User-Agent': 'CommunityOS/1.0'
-            },
-            body: JSON.stringify({
-              embeds: [
-                {
-                  title: `📢 ${input.title}`,
-                  description: input.message,
-                  color: input.category === 'urgent' ? 0xef4444 : 0x6366f1,
-                  footer: { text: `${comm?.name || 'Community OS'} · Announcement` },
-                  timestamp: new Date().toISOString()
-                }
-              ]
-            })
-          });
-          if (dcRes.ok) {
-            deliveryStatus.discord = 'sent';
-          } else {
-            const errJson = ((await dcRes.json().catch(() => ({}))) || {}) as any;
-            deliveryStatus.discord = 'error';
-            deliveryStatus.discordError = errJson.message || `HTTP ${dcRes.status}`;
+      const dcTargets = new Map<string, string>();
+      if (comm?.discordConfig?.serverId) {
+        const ch = (comm.discordConfig.announcementsChannelId || comm.discordConfig.channelId || '').trim();
+        if (ch && /^\d{17,20}$/.test(ch)) dcTargets.set(comm.discordConfig.serverId, ch);
+      }
+      for (const srv of comm?.connectedDiscordServers || []) {
+        if (srv.status !== 'disconnected') {
+          const ch = (srv.channelId || comm?.discordConfig?.announcementsChannelId || comm?.discordConfig?.channelId || '').trim();
+          if (ch && /^\d{17,20}$/.test(ch) && !dcTargets.has(srv.serverId)) {
+            dcTargets.set(srv.serverId, ch);
           }
-        } catch (err: any) {
+        }
+      }
+      if (dcToken && dcTargets.size > 0) {
+        let anySent = false;
+        let lastErr = '';
+        for (const [serverId, dcChannelId] of dcTargets.entries()) {
+          if (isExternalConnectionPausedForCommunity(input.communityId, 'discord', serverId)) continue;
+          try {
+            const dcRes = await fetch(`${dcBase}/channels/${dcChannelId}/messages`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bot ${dcToken}`,
+                'Content-Type': 'application/json',
+                'User-Agent': 'CommunityOS/1.0'
+              },
+              body: JSON.stringify({
+                embeds: [
+                  {
+                    title: `📢 ${input.title}`,
+                    description: input.message,
+                    color: input.category === 'urgent' ? 0xef4444 : 0x6366f1,
+                    footer: { text: `${comm?.name || 'Community OS'} · Announcement` },
+                    timestamp: new Date().toISOString()
+                  }
+                ]
+              })
+            });
+            if (dcRes.ok) {
+              anySent = true;
+            } else {
+              const errJson = ((await dcRes.json().catch(() => ({}))) || {}) as any;
+              lastErr = errJson.message || `HTTP ${dcRes.status}`;
+            }
+          } catch (err: any) {
+            lastErr = err?.message || 'Discord network error';
+          }
+        }
+        if (anySent) {
+          deliveryStatus.discord = 'sent';
+        } else if (lastErr) {
           deliveryStatus.discord = 'error';
-          deliveryStatus.discordError = err?.message || 'Discord network error';
+          deliveryStatus.discordError = lastErr;
         }
       }
     }
 
-    // Real Telegram broadcast when enabled and community + token configured
+    // Real Telegram broadcast across all active non-paused connected groups (honoring announcementsTopicId)
     if (channels.telegram) {
       const tgToken = env.TELEGRAM_BOT_TOKEN?.trim();
-      const tgGroupId = comm?.telegramConfig?.groupId?.trim();
-      if (tgToken && tgGroupId && /^-?\d+$/.test(tgGroupId)) {
-        try {
-          const escapeTgHtml = (val: string) =>
-            String(val)
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/>/g, '&gt;');
-          const tgRes = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              chat_id: tgGroupId,
-              text: `📢 <b>${escapeTgHtml(input.title)}</b>\n\n${escapeTgHtml(input.message)}`,
-              parse_mode: 'HTML'
-            })
-          });
-          const tgJson = (await tgRes.json().catch(() => ({}))) as any;
-          if (tgRes.ok && tgJson.ok) {
-            deliveryStatus.telegram = 'sent';
-          } else {
-            deliveryStatus.telegram = 'error';
-            deliveryStatus.telegramError = tgJson.description || `HTTP ${tgRes.status}`;
+      const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/$/, '');
+      const tgGroupIds = new Set<string>();
+      if (comm?.telegramConfig?.groupId?.trim()) tgGroupIds.add(comm.telegramConfig.groupId.trim());
+      for (const grp of comm?.connectedTelegramGroups || []) {
+        if (grp.status !== 'disconnected' && grp.groupId?.trim()) tgGroupIds.add(grp.groupId.trim());
+      }
+      if (tgToken && tgGroupIds.size > 0) {
+        const escapeTgHtml = (val: string) =>
+          String(val)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        let anySent = false;
+        let lastErr = '';
+        for (const tgGroupId of tgGroupIds) {
+          if (!/^-?\d+$/.test(tgGroupId)) continue;
+          if (isExternalConnectionPausedForCommunity(input.communityId, 'telegram', tgGroupId)) continue;
+          const topicId =
+            comm?.telegramConfig?.groupId === tgGroupId && comm?.telegramConfig?.announcementsTopicId
+              ? comm.telegramConfig.announcementsTopicId
+              : undefined;
+          try {
+            const tgRes = await fetch(`${tgBase}/bot${tgToken}/sendMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: tgGroupId,
+                ...(topicId ? { message_thread_id: topicId } : {}),
+                text: `📢 <b>${escapeTgHtml(input.title)}</b>\n\n${escapeTgHtml(input.message)}`,
+                parse_mode: 'HTML'
+              })
+            });
+            const tgJson = (await tgRes.json().catch(() => ({}))) as any;
+            if (tgRes.ok && tgJson.ok) {
+              anySent = true;
+            } else {
+              lastErr = tgJson.description || `HTTP ${tgRes.status}`;
+            }
+          } catch (err: any) {
+            lastErr = err?.message || 'Telegram network error';
           }
-        } catch (err: any) {
+        }
+        if (anySent) {
+          deliveryStatus.telegram = 'sent';
+        } else if (lastErr) {
           deliveryStatus.telegram = 'error';
-          deliveryStatus.telegramError = err?.message || 'Telegram network error';
+          deliveryStatus.telegramError = lastErr;
         }
       }
     }
@@ -5321,12 +5639,12 @@ export const dbOperations = {
 
     db.announcements.unshift(announcement);
 
-    // Push in-app notification to all community members
+    // Push in-app notification to all active community members
     if (channels.inApp) {
       const memberIds = Array.from(
         new Set(
           db.memberships
-            .filter(m => m.communityId === input.communityId)
+            .filter(m => m.communityId === input.communityId && isMembershipActive(m))
             .map(m => m.userId)
         )
       );
@@ -6281,7 +6599,7 @@ export const dbOperations = {
       let movedMeta: { groupTitle?: string; channelId?: string; status?: any; permissions?: string[]; botIsAdmin?: boolean; botMembership?: boolean; connectedAt?: string } = {};
       for (const sc of sourceComms) {
         if (sc.id === targetComm.id) {
-          return { success: true, community: targetComm };
+          continue;
         }
         const entry = (sc.connectedTelegramGroups || []).find((g) => g.groupId === extId);
         if (entry) {
@@ -6362,7 +6680,7 @@ export const dbOperations = {
       let movedMeta: { serverName?: string; channelId?: string; status?: any; permissions?: string[]; missingPermissions?: string[]; botPresence?: boolean; connectedAt?: string } = {};
       for (const sc of sourceComms) {
         if (sc.id === targetComm.id) {
-          return { success: true, community: targetComm };
+          continue;
         }
         const entry = (sc.connectedDiscordServers || []).find((s) => s.serverId === extId);
         if (entry) {

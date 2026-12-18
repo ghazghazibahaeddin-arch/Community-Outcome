@@ -66,7 +66,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     if (platform === 'discord') {
       const token = (customToken || env.DISCORD_BOT_TOKEN || '').trim();
-      const appId = (customAppId || env.DISCORD_APPLICATION_ID || '1565501338597462099').trim();
+      const appId = (customAppId || env.DISCORD_APPLICATION_ID || '').trim();
       const hasPublicKey = Boolean((env.DISCORD_PUBLIC_KEY || '').trim());
 
       if (!token) {
@@ -86,7 +86,7 @@ export async function POST(req: NextRequest, _context?: any) {
       try {
         const headers = {
           Authorization: `Bot ${token}`,
-          'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+          'User-Agent': 'CommunityOS/1.0'
         };
         const apiRes = await fetch(`${discordApiBase}/users/@me`, { headers });
 

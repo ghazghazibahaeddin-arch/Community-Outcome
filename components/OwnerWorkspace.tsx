@@ -21,7 +21,6 @@ import {
   Language,
   OwnerActionItem,
   UserRole,
-  DataMode,
   BillingWorkspace,
   CommunitySubscription,
   PlanEntitlements,
@@ -30,8 +29,10 @@ import {
   OutboundWebhook,
   WebhookDelivery,
   WorkspaceSummary,
-  BillingTargetSummary
+  BillingTargetSummary,
+  CommunityExperienceState
 } from '@/lib/types';
+import { OwnerExperiencePanel } from './OwnerExperiencePanel';
 import {
   ShieldAlert,
   CheckCircle2,
@@ -75,10 +76,6 @@ const CommunityConnectionCenter = dynamic(
   () => import('./CommunityConnectionCenter').then((m) => m.CommunityConnectionCenter),
   { ssr: false }
 );
-const PricingPlansSection = dynamic(
-  () => import('./PricingPlansSection').then((m) => m.PricingPlansSection),
-  { ssr: false }
-);
 
 interface OwnerWorkspaceProps {
   community: Community;
@@ -103,7 +100,6 @@ interface OwnerWorkspaceProps {
   outboundWebhooks?: OutboundWebhook[];
   webhookDeliveries?: WebhookDelivery[];
   ownerActionItems: OwnerActionItem[];
-  dataMode: DataMode;
   lang: Language;
   subscription?: CommunitySubscription;
   entitlements?: PlanEntitlements & {
@@ -127,6 +123,7 @@ interface OwnerWorkspaceProps {
   onSelectTab: (tab: string) => void;
   onSwitchToMemberSpace?: () => void;
   onOpenPrivacy?: () => void;
+  onOpenBilling?: () => void;
   onOpenCreateCommunity?: () => void;
   previewOutcomeId?: string;
   initialSection?:
@@ -140,8 +137,8 @@ interface OwnerWorkspaceProps {
     | 'config'
     | 'audit'
     | 'pro_studio'
-    | 'connect'
-    | 'pricing';
+    | 'connect';
+  experienceState?: CommunityExperienceState | null;
 }
 
 export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
@@ -166,7 +163,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   outboundWebhooks = [],
   webhookDeliveries = [],
   ownerActionItems,
-  dataMode: _dataMode,
   lang,
   subscription,
   entitlements,
@@ -180,9 +176,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   checkoutNotice,
   onDismissCheckoutNotice,
   onRefresh,
+  experienceState = null,
   onSelectTab,
   onSwitchToMemberSpace,
   onOpenPrivacy,
+  onOpenBilling,
   onOpenCreateCommunity,
   previewOutcomeId,
   initialSection
@@ -201,7 +199,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     | 'audit'
     | 'pro_studio'
     | 'connect'
-    | 'pricing'
   >(initialSection || 'operations');
 
   useEffect(() => {
@@ -264,16 +261,19 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   // Dispute Adjudication State
   const [resolvingDisputeId, setResolvingDisputeId] = useState<string | null>(null);
   const [disputeDecision, setDisputeDecision] = useState<'resolved' | 'appealed'>('resolved');
+  const [disputeContributionOutcome, setDisputeContributionOutcome] = useState<'keep_disputed' | 'verified' | 'rejected'>('keep_disputed');
   const [disputeResolution, setDisputeResolution] = useState<string>('');
+
+  const toLocalDateTimeInput = (d: Date) => {
+    const offsetMs = d.getTimezoneOffset() * 60000;
+    return new Date(d.getTime() - offsetMs).toISOString().slice(0, 16);
+  };
 
   // Event Creator State
   const [showEventForm, setShowEventForm] = useState<boolean>(false);
   const [eventTitle, setEventTitle] = useState<string>('');
   const [eventDescription, setEventDescription] = useState<string>('');
-  const [eventDate, setEventDate] = useState<string>(() => {
-    const d = new Date(Date.now() + 5 * 86400000);
-    return d.toISOString().slice(0, 16);
-  });
+  const [eventDate, setEventDate] = useState<string>(() => toLocalDateTimeInput(new Date(Date.now() + 5 * 86400000)));
   const [eventLocation, setEventLocation] = useState<string>('Discord Stage / Web Hub');
 
   // Community Config Editor State
@@ -318,7 +318,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   // Pro Studio States
   const [schedTitle, setSchedTitle] = useState<string>('');
   const [schedMessage, setSchedMessage] = useState<string>('');
-  const [schedTime, setSchedTime] = useState<string>(() => new Date(Date.now() + 3600000).toISOString().slice(0, 16));
+  const [schedTime, setSchedTime] = useState<string>(() => toLocalDateTimeInput(new Date(Date.now() + 3600000)));
   const [schedChannels, setSchedChannels] = useState({
     inApp: true,
     discord: Boolean(community.discordConfig?.connected),
@@ -331,6 +331,16 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       const hasTg = Boolean(community.telegramConfig?.connected);
       setAnnChannels({ inApp: true, discord: hasDc, telegram: hasTg });
       setSchedChannels({ inApp: true, discord: hasDc, telegram: hasTg });
+      setReviewingContribId(null);
+      setResolvingDisputeId(null);
+      setModeratingUserId(null);
+      setShowTaskForm(false);
+      setShowEventForm(false);
+      setRevealedApiKey(null);
+      setRevealedHookSecret(null);
+      setActionFeedback(null);
+      setRoleError(null);
+      setRoleSuccess(null);
     }, 0);
     return () => clearTimeout(t);
   }, [community.id, community.discordConfig?.connected, community.telegramConfig?.connected]);
@@ -346,9 +356,12 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   // Audit Log Search
   const [auditSearch, setAuditSearch] = useState<string>('');
 
-  const effectiveSelectedUserForRole = users.some((u) => u.id === selectedUserForRole)
+  const communityMembers = users.filter(
+    (u) => u.id === community.ownerId || memberships.some((m) => m.communityId === community.id && m.userId === u.id)
+  );
+  const effectiveSelectedUserForRole = communityMembers.some((u) => u.id === selectedUserForRole)
     ? selectedUserForRole
-    : (users[0]?.id || '');
+    : (communityMembers.find((u) => u.id !== community.ownerId)?.id || communityMembers[0]?.id || '');
 
   const pendingContributions = contributions.filter((c) => c.reviewStatus === 'pending');
   const openDisputes = disputes.filter((d) => d.status === 'open' || d.status === 'investigating' || d.status === 'appealed');
@@ -368,9 +381,18 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             {ar ? 'مساحة المالك غير متاحة لهذا المجتمع' : 'Owner Workspace Restricted'}
           </h2>
           <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
-            Your role in <span className="text-amber-300 font-semibold">{community.name}</span> is{' '}
-            <span className="font-mono uppercase font-bold text-white">{currentUserRole}</span>. Owner operations,
-            bot setup, and billing belong exclusively to Community Owners &amp; Admins.
+            {ar ? (
+              <>
+                دورك في <span className="text-amber-300 font-semibold">{community.name}</span> هو{' '}
+                <span className="font-mono uppercase font-bold text-white">{currentUserRole}</span>. عمليات الإدارة وإعداد البوتات والفوترة مخصصة لمالكي المجتمع والمشرفين فقط.
+              </>
+            ) : (
+              <>
+                Your role in <span className="text-amber-300 font-semibold">{community.name}</span> is{' '}
+                <span className="font-mono uppercase font-bold text-white">{currentUserRole}</span>. Owner operations,
+                bot setup, and billing belong exclusively to Community Owners &amp; Admins.
+              </>
+            )}
           </p>
 
           {ownedCommunities.length > 0 && (onSelectScope || onSelectCommunity) && (
@@ -673,7 +695,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
 
   const handleResolveDispute = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resolvingDisputeId || !disputeResolution.trim()) return;
+    if (!resolvingDisputeId || !disputeResolution.trim() || isSubmitting) return;
     setActionFeedback(null);
     setIsSubmitting(true);
     try {
@@ -681,10 +703,17 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
         disputeId: resolvingDisputeId,
         reviewerId: currentUser.id,
         decision: disputeDecision,
+        contributionOutcome: disputeContributionOutcome,
         resolution: disputeResolution
       });
-      setActionFeedback({ type: 'success', text: `Dispute marked as ${disputeDecision} with immutable audit trail.` });
+      setActionFeedback({
+        type: 'success',
+        text: lang === 'ar'
+          ? `تم تسجيل قرار النزاع (${disputeDecision}) مع سجل تدقيق موثق.`
+          : `Dispute marked as ${disputeDecision} with immutable audit trail.`
+      });
       setResolvingDisputeId(null);
+      setDisputeContributionOutcome('keep_disputed');
       setDisputeResolution('');
       onRefresh();
     } catch (err: any) {
@@ -1019,19 +1048,15 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
   };
 
   // Count members belonging specifically to this community
-  const communityMembers = users.filter(
-    (u) => u.id === community.ownerId || Boolean(getMembershipForUser(u.id))
-  );
   const communityMembersCount = communityMembers.length;
 
-  // Filtered Members strictly isolated to this community (zero cross-tenant platform directory leak)
+  // Filtered Members strictly isolated to this community (zero cross-tenant platform directory or email leak)
   const filteredMembers = communityMembers.filter((u) => {
     const mem = getMembershipForUser(u.id);
     const role = getEffectiveRoleForUser(u);
     const matchesSearch =
       !memberSearch.trim() ||
       u.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
-      u.email.toLowerCase().includes(memberSearch.toLowerCase()) ||
       (u.identities?.discordUsername || '').toLowerCase().includes(memberSearch.toLowerCase()) ||
       (u.identities?.telegramUsername || '').toLowerCase().includes(memberSearch.toLowerCase());
     if (!matchesSearch) return false;
@@ -1070,28 +1095,27 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     {
       groupLabel: lang === 'ar' ? 'العمليات والمهام' : 'Core Operations',
       items: [
-        { id: 'operations', label: `Priority Queue (${ownerActionItems.length})` },
-        { id: 'requests', label: `Requests & Bounties (${requests.length}/${openBountiesCount})` },
-        { id: 'reviews', label: `Reviews (${pendingContributions.length})` },
-        { id: 'announcements', label: `Broadcasts (${announcements.length})`, icon: Megaphone }
+        { id: 'operations', label: lang === 'ar' ? `قائمة الأولويات (${ownerActionItems.length})` : `Priority Queue (${ownerActionItems.length})` },
+        { id: 'requests', label: lang === 'ar' ? `الطلبات والمهام (${requests.length}/${openBountiesCount})` : `Requests & Bounties (${requests.length}/${openBountiesCount})` },
+        { id: 'reviews', label: lang === 'ar' ? `المراجعات (${pendingContributions.length})` : `Reviews (${pendingContributions.length})` },
+        { id: 'announcements', label: lang === 'ar' ? `البث والإعلانات (${announcements.length})` : `Broadcasts (${announcements.length})`, icon: Megaphone }
       ]
     },
     {
       groupLabel: lang === 'ar' ? 'الحوكمة والأعضاء' : 'Safety, Members & Rules',
       items: [
-        { id: 'disputes', label: `Shield Disputes (${openDisputes.length})` },
-        { id: 'events', label: `Events (${events.length})`, icon: Calendar },
-        { id: 'roles', label: `Members & Invites (${communityMembersCount})` },
-        { id: 'config', label: 'Rules & Taxonomy' }
+        { id: 'disputes', label: lang === 'ar' ? `نزاعات الحماية (${openDisputes.length})` : `Shield Disputes (${openDisputes.length})` },
+        { id: 'events', label: lang === 'ar' ? `الفعاليات (${events.length})` : `Events (${events.length})`, icon: Calendar },
+        { id: 'roles', label: lang === 'ar' ? `الأعضاء والدعوات (${communityMembersCount})` : `Members & Invites (${communityMembersCount})` },
+        { id: 'config', label: lang === 'ar' ? 'القوانين وتجربة المجتمع' : 'Rules, Experience & Gamification' }
       ]
     },
     {
-      groupLabel: lang === 'ar' ? 'البوتات والتسعير' : 'Bots, Studio & Billing',
+      groupLabel: lang === 'ar' ? 'البوتات والتدقيق والاحترافية' : 'Bots, Audit & Studio',
       items: [
         { id: 'connect', label: lang === 'ar' ? 'بوتات Discord و Telegram' : 'Discord & Telegram Bots', icon: Bot, highlight: 'indigo' },
-        { id: 'audit', label: 'Audit & Export' },
-        { id: 'pro_studio', label: lang === 'ar' ? 'استوديو Pro' : 'Pro Studio', icon: Sparkles, highlight: 'indigo' },
-        { id: 'pricing', label: currentScopeTier === 'pro' ? 'Plans (PRO)' : 'Plans & Billing', icon: Sparkles, highlight: 'amber' }
+        { id: 'audit', label: lang === 'ar' ? 'السجل والتصدير' : 'Audit & Export' },
+        { id: 'pro_studio', label: lang === 'ar' ? 'استوديو Pro' : 'Pro Studio', icon: Sparkles, highlight: 'indigo' }
       ]
     }
   ];
@@ -1235,18 +1259,26 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3.5 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <span>
               {workspaceSummary.mamLimitReached
-                ? `Workspace Monthly Active Members cap reached (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit}). Upgrade to Pro to expand capacity.`
+                ? lang === 'ar'
+                  ? `تم بلوغ حد الأعضاء النشطين شهرياً (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit}). قم بالترقية إلى Pro لزيادة السعة.`
+                  : `Workspace Monthly Active Members cap reached (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit}). Upgrade to Pro to expand capacity.`
                 : workspaceSummary.overFreeCap?.any
-                  ? 'Workspace exceeds Free plan caps — extra connections are paused safely until upgraded or switched.'
-                  : `Workspace approaching MAM limit (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit} · ${workspaceSummary.mamPercentage}%).`}
+                  ? lang === 'ar'
+                    ? 'مساحة العمل تتجاوز حدود الباقة المجانية — تم إيقاف الاتصالات الإضافية بأمان حتى الترقية أو التبديل.'
+                    : 'Workspace exceeds Free plan caps — extra connections are paused safely until upgraded or switched.'
+                  : lang === 'ar'
+                    ? `مساحة العمل تقترب من حد الأعضاء النشطين (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit} · ${workspaceSummary.mamPercentage}%).`
+                    : `Workspace approaching MAM limit (${workspaceSummary.mamUsed}/${workspaceSummary.mamLimit} · ${workspaceSummary.mamPercentage}%).`}
             </span>
-            <button
-              type="button"
-              onClick={() => setActiveSection('pricing')}
-              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
-            >
-              View Plans &amp; Limits
-            </button>
+            {onOpenBilling && (
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+              >
+                {lang === 'ar' ? 'عرض الخطط والحدود' : 'View Plans & Limits'}
+              </button>
+            )}
           </div>
         )}
 
@@ -1263,30 +1295,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           ownedCommunities={ownedCommunities}
           lang={lang}
           onRefresh={onRefresh}
-        />
-      )}
-
-      {/* SECTION: PLANS & MONETIZATION */}
-      {activeSection === 'pricing' && (
-        <PricingPlansSection
-          community={community}
-          subscription={subscription}
-          entitlements={entitlements}
-          billingWorkspace={billingWorkspace}
-          workspaceSummary={workspaceSummary}
-          billingTargets={billingTargets}
-          activeScopeKey={activeScopeKey}
-          onSelectTarget={onSelectScope}
-          ownedCommunities={ownedCommunities}
-          checkoutNotice={checkoutNotice}
-          onDismissCheckoutNotice={onDismissCheckoutNotice}
-          isOwner={isOwnerOrAdmin}
-          lang={lang}
-          onRefresh={onRefresh}
-          onOpenCreateCommunity={onOpenCreateCommunity}
-          onOpenPrivacy={onOpenPrivacy}
-          previewPassportUserId={currentUser.id}
-          previewOutcomeId={previewOutcomeId}
         />
       )}
 
@@ -1368,9 +1376,13 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           {ownerActionItems.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-12 text-center space-y-2">
               <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-400" />
-              <h3 className="text-sm font-bold text-white">Operations Queue Clear</h3>
+              <h3 className="text-sm font-bold text-white">
+                {lang === 'ar' ? 'قائمة العمليات مكتملة' : 'Operations Queue Clear'}
+              </h3>
               <p className="text-xs text-slate-400">
-                All requests, offers, contributions, and disputes are currently resolved.
+                {lang === 'ar'
+                  ? 'تمت معالجة جميع الطلبات والعروض والمساهمات والنزاعات الحالية.'
+                  : 'All requests, offers, contributions, and disputes are currently resolved.'}
               </p>
             </div>
           ) : (
@@ -1408,7 +1420,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                         className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>Perform Audit</span>
+                        <span>{lang === 'ar' ? 'تدقيق المساهمة' : 'Perform Audit'}</span>
                       </button>
                     )}
                     {item.category === 'offer' && (
@@ -1417,7 +1429,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                         className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>Triage Offer</span>
+                        <span>{lang === 'ar' ? 'فرز العرض' : 'Triage Offer'}</span>
                       </button>
                     )}
                     {item.category === 'dispute' && (
@@ -1429,7 +1441,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                         className="flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
                       >
                         <ShieldAlert className="h-3.5 w-3.5" />
-                        <span>Adjudicate</span>
+                        <span>{lang === 'ar' ? 'فصل النزاع' : 'Adjudicate'}</span>
                       </button>
                     )}
                     {item.category === 'task' && (
@@ -1437,7 +1449,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                         onClick={() => onSelectTab('tasks')}
                         className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white hover:bg-slate-700 whitespace-nowrap"
                       >
-                        <span>View Task</span>
+                        <span>{lang === 'ar' ? 'عرض المهمة' : 'View Task'}</span>
                       </button>
                     )}
                   </div>
@@ -1454,36 +1466,42 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           <form onSubmit={handlePublishAnnouncement} className="lg:col-span-5 rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4 h-fit">
             <div className="flex items-center gap-2">
               <Megaphone className="h-4 w-4 text-indigo-400" />
-              <h3 className="text-sm font-bold text-white">Broadcast Community Announcement</h3>
+              <h3 className="text-sm font-bold text-white">
+                {lang === 'ar' ? 'بث إعلان مجتمعي متعدد القنوات' : 'Broadcast Community Announcement'}
+              </h3>
             </div>
             <p className="text-xs text-slate-400">
-              Publish updates simultaneously to members&apos; In-App Inbox, linked Discord channel, and Telegram group.
+              {lang === 'ar'
+                ? 'انشر التحديثات في نفس الوقت لصندوق الوارد داخل المنصة وقناة Discord ومجموعة Telegram المرتبطة.'
+                : "Publish updates simultaneously to members' In-App Inbox, linked Discord channel, and Telegram group."}
             </p>
 
             <div>
-              <label className="text-[11px] text-slate-300 block mb-1">Announcement Title</label>
+              <label className="text-[11px] text-slate-300 block mb-1">
+                {lang === 'ar' ? 'عنوان الإعلان' : 'Announcement Title'}
+              </label>
               <input
                 type="text"
                 required
                 value={annTitle}
                 onChange={(e) => setAnnTitle(e.target.value)}
-                placeholder="e.g., Weekly Bounty Triage Live in 30m"
+                placeholder={lang === 'ar' ? 'مثال: جلسة فرز المهام الأسبوعية...' : 'e.g., Weekly Bounty Triage Live in 30m'}
                 className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-[11px] text-slate-300 block mb-1">Category</label>
+                <label className="text-[11px] text-slate-300 block mb-1">{lang === 'ar' ? 'التصنيف' : 'Category'}</label>
                 <select
                   value={annCategory}
                   onChange={(e) => setAnnCategory(e.target.value as any)}
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                 >
-                  <option value="update">General Update</option>
-                  <option value="urgent">Urgent Notice</option>
-                  <option value="bounty">New Bounty Alert</option>
-                  <option value="event">Event Reminder</option>
+                  <option value="update">{lang === 'ar' ? 'تحديث عام' : 'General Update'}</option>
+                  <option value="urgent">{lang === 'ar' ? 'تنبيه عاجل' : 'Urgent Notice'}</option>
+                  <option value="bounty">{lang === 'ar' ? 'تنبيه مكافأة جديدة' : 'New Bounty Alert'}</option>
+                  <option value="event">{lang === 'ar' ? 'تذكير بفعالية' : 'Event Reminder'}</option>
                 </select>
               </div>
               <div className="flex items-end pb-1">
@@ -1494,27 +1512,29 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     onChange={(e) => setAnnPinned(e.target.checked)}
                     className="rounded border-slate-600 bg-slate-900"
                   />
-                  <span>Pin to top of Feed</span>
+                  <span>{lang === 'ar' ? 'تثبيت في أعلى القائمة' : 'Pin to top of Feed'}</span>
                 </label>
               </div>
             </div>
 
             <div>
-              <label className="text-[11px] text-slate-300 block mb-1">Message Body</label>
+              <label className="text-[11px] text-slate-300 block mb-1">{lang === 'ar' ? 'نص الرسالة' : 'Message Body'}</label>
               <textarea
                 required
                 rows={4}
                 value={annMessage}
                 onChange={(e) => setAnnMessage(e.target.value)}
-                placeholder="Write clear instructions, links, or deadlines..."
+                placeholder={lang === 'ar' ? 'اكتب التعليمات أو الروابط أو المواعيد النهائية...' : 'Write clear instructions, links, or deadlines...'}
                 className="w-full rounded-md border border-slate-700 bg-slate-950 p-2.5 text-xs text-white"
               />
             </div>
 
             <div className="space-y-2 border-t border-slate-800 pt-3">
-              <span className="text-[11px] font-mono uppercase text-slate-400 block">Target Delivery Channels</span>
+              <span className="text-[11px] font-mono uppercase text-slate-400 block">
+                {lang === 'ar' ? 'قنوات الإرسال المستهدفة' : 'Target Delivery Channels'}
+              </span>
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-                <span>In-App Member Inbox & Notifications</span>
+                <span>{lang === 'ar' ? 'صندوق الوارد والإشعارات داخل المنصة' : 'In-App Member Inbox & Notifications'}</span>
                 <input
                   type="checkbox"
                   checked={annChannels.inApp}
@@ -1523,7 +1543,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               </label>
               <label className={`flex items-center justify-between text-xs ${community.discordConfig?.connected ? 'text-slate-300 cursor-pointer' : 'text-slate-500 cursor-not-allowed'}`}>
                 <span>
-                  Discord Channel ({community.discordConfig?.connected ? `#${community.discordConfig.channelId || 'linked'}` : 'Not linked'})
+                  {lang === 'ar' ? 'قناة Discord' : 'Discord Channel'} ({community.discordConfig?.connected ? `#${community.discordConfig.channelId || 'linked'}` : (lang === 'ar' ? 'غير مربوطة' : 'Not linked')})
                 </span>
                 <input
                   type="checkbox"
@@ -1534,7 +1554,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               </label>
               <label className={`flex items-center justify-between text-xs ${community.telegramConfig?.connected ? 'text-slate-300 cursor-pointer' : 'text-slate-500 cursor-not-allowed'}`}>
                 <span>
-                  Telegram Group ({community.telegramConfig?.connected ? community.telegramConfig.groupTitle : 'Not linked'})
+                  {lang === 'ar' ? 'مجموعة Telegram' : 'Telegram Group'} ({community.telegramConfig?.connected ? community.telegramConfig.groupTitle : (lang === 'ar' ? 'غير مربوطة' : 'Not linked')})
                 </span>
                 <input
                   type="checkbox"
@@ -1551,15 +1571,17 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               className="w-full flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              <span>{isSubmitting ? 'Broadcasting...' : 'Publish Announcement'}</span>
+              <span>{isSubmitting ? (lang === 'ar' ? 'جاري النشر...' : 'Broadcasting...') : (lang === 'ar' ? 'نشر الإعلان' : 'Publish Announcement')}</span>
             </button>
           </form>
 
           <div className="lg:col-span-7 space-y-3">
-            <h3 className="text-sm font-bold text-white">Published Announcements ({announcements.length})</h3>
+            <h3 className="text-sm font-bold text-white">
+              {lang === 'ar' ? `الإعلانات المنشورة (${announcements.length})` : `Published Announcements (${announcements.length})`}
+            </h3>
             {announcements.length === 0 ? (
               <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-10 text-center text-xs text-slate-400">
-                No announcements broadcast in {community.name} yet.
+                {lang === 'ar' ? `لا توجد إعلانات منشورة في ${community.name} بعد.` : `No announcements broadcast in ${community.name} yet.`}
               </div>
             ) : (
               announcements.map((ann) => (
@@ -1580,7 +1602,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                       onClick={() => handleTogglePinAnnouncement(ann.id)}
                       className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:text-white shrink-0"
                     >
-                      {ann.pinned ? 'Unpin' : 'Pin'}
+                      {ann.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت' : 'Pin')}
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px] font-mono text-slate-400">
@@ -1605,9 +1627,13 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-bold text-white">Requests, Offers & Direct Bounties</h3>
+              <h3 className="text-sm font-bold text-white">
+                {lang === 'ar' ? 'الطلبات والعروض والمكافآت المباشرة' : 'Requests, Offers & Direct Bounties'}
+              </h3>
               <p className="text-xs text-slate-400">
-                Publish claimable open bounties, assign tasks directly, or triage pending member offers.
+                {lang === 'ar'
+                  ? 'انشر مكافآت مفتوحة قابلة للمطالبة أو أسند مهاماً مباشرة أو افرز عروض الأعضاء المعلقة.'
+                  : 'Publish claimable open bounties, assign tasks directly, or triage pending member offers.'}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1616,14 +1642,18 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                 className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>{showTaskForm ? 'Close Bounty Form' : 'Publish Direct Task / Bounty'}</span>
+                <span>
+                  {showTaskForm
+                    ? (lang === 'ar' ? 'إغلاق نموذج المهمة' : 'Close Bounty Form')
+                    : (lang === 'ar' ? 'نشر مهمة / مكافأة مباشرة' : 'Publish Direct Task / Bounty')}
+                </span>
               </button>
               <button
                 onClick={() => onSelectTab('requests')}
                 className="text-xs font-medium text-indigo-400 hover:text-indigo-300 flex items-center gap-1 whitespace-nowrap"
               >
-                <span>NeedSignal Studio</span>
-                <ArrowRight className="h-3 w-3" />
+                <span>{lang === 'ar' ? 'وحدة الطلبات NeedSignal' : 'NeedSignal Studio'}</span>
+                <ArrowRight className="h-3 w-3 rtl:rotate-180" />
               </button>
             </div>
           </div>
@@ -1632,47 +1662,60 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             <form onSubmit={handleCreateDirectTask} className="rounded-xl border border-indigo-500/40 bg-indigo-950/20 p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <ListTodo className="h-4 w-4 text-indigo-400" />
-                <h4 className="text-xs font-bold text-white">Create Direct Task or Open Claimable Bounty</h4>
+                <h4 className="text-xs font-bold text-white">
+                  {lang === 'ar' ? 'إنشاء مهمة مباشرة أو مكافأة مفتوحة' : 'Create Direct Task or Open Claimable Bounty'}
+                </h4>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Task / Bounty Title</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {lang === 'ar' ? 'عنوان المهمة / المكافأة' : 'Task / Bounty Title'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={taskTitle}
                     onChange={(e) => setTaskTitle(e.target.value)}
-                    placeholder="e.g., Audit Discord webhook signature verification"
+                    placeholder={lang === 'ar' ? 'مثال: مراجعة توثيق التحقق...' : 'e.g., Audit Discord webhook signature verification'}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Assignee (leave blank for Open Claimable Bounty)</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {lang === 'ar' ? 'المُكلّف (اتركه فارغاً لمكافأة مفتوحة)' : 'Assignee (leave blank for Open Claimable Bounty)'}
+                  </label>
                   <select
                     value={taskAssigneeId}
                     onChange={(e) => setTaskAssigneeId(e.target.value)}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="">Open Bounty (Any Member Can Claim)</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>{u.name} ({u.email})</option>
+                    <option value="">{lang === 'ar' ? 'مكافأة مفتوحة (متاحة لأي عضو)' : 'Open Bounty (Any Member Can Claim)'}</option>
+                    {communityMembers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                        {u.identities?.discordUsername
+                          ? ` (@${u.identities.discordUsername})`
+                          : u.identities?.telegramUsername
+                            ? ` (@${u.identities.telegramUsername})`
+                            : ''}
+                      </option>
                     ))}
                   </select>
                 </div>
               </div>
               <div>
-                <label className="text-[11px] text-slate-300 block mb-1">Description & Scope</label>
+                <label className="text-[11px] text-slate-300 block mb-1">{lang === 'ar' ? 'الوصف والنطاق' : 'Description & Scope'}</label>
                 <textarea
                   rows={2}
                   value={taskDescription}
                   onChange={(e) => setTaskDescription(e.target.value)}
-                  placeholder="Explain deliverables and context..."
+                  placeholder={lang === 'ar' ? 'اشرح المخرجات المطلوبة والسياق...' : 'Explain deliverables and context...'}
                   className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Deadline</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">{lang === 'ar' ? 'الموعد النهائي' : 'Deadline'}</label>
                   <input
                     type="date"
                     value={taskDeadline}
@@ -1681,7 +1724,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Recognition / Bounty Reward</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">{lang === 'ar' ? 'التقدير / المكافأة' : 'Recognition / Bounty Reward'}</label>
                   <input
                     type="text"
                     value={taskReward}
@@ -1691,7 +1734,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                 </div>
               </div>
               <div>
-                <label className="text-[11px] text-slate-300 block mb-1">Checklist Milestones (one per line)</label>
+                <label className="text-[11px] text-slate-300 block mb-1">
+                  {lang === 'ar' ? 'قائمة المراحل (سطر لكل مرحلة)' : 'Checklist Milestones (one per line)'}
+                </label>
                 <textarea
                   rows={2}
                   value={taskChecklistRaw}
@@ -1705,14 +1750,14 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   onClick={() => setShowTaskForm(false)}
                   className="px-3 py-1.5 text-xs text-slate-400 hover:text-white"
                 >
-                  Cancel
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
                   className="rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                 >
-                  {isSubmitting ? 'Publishing...' : 'Publish Task'}
+                  {isSubmitting ? (lang === 'ar' ? 'جاري النشر...' : 'Publishing...') : (lang === 'ar' ? 'نشر المهمة' : 'Publish Task')}
                 </button>
               </div>
             </form>
@@ -1722,7 +1767,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           {pendingOffers.length > 0 && (
             <div className="rounded-xl border border-amber-800/50 bg-amber-950/15 p-4 space-y-3">
               <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                Pending Assistance Offers Awaiting Decision ({pendingOffers.length})
+                {lang === 'ar'
+                  ? `عروض المساعدة بانتظار القرار (${pendingOffers.length})`
+                  : `Pending Assistance Offers Awaiting Decision (${pendingOffers.length})`}
               </h4>
               <div className="space-y-2">
                 {pendingOffers.map((off) => {
@@ -1732,7 +1779,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     <div key={off.id} className="rounded-lg border border-slate-800 bg-slate-900/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="text-xs font-semibold text-white">
-                          {member?.name || off.memberId} offered {off.estimatedHours}h on &ldquo;{req?.title || off.requestId}&rdquo;
+                          {lang === 'ar'
+                            ? `${member?.name || off.memberId} عرض ${off.estimatedHours} ساعة على "${req?.title || off.requestId}"`
+                            : `${member?.name || off.memberId} offered ${off.estimatedHours}h on “${req?.title || off.requestId}”`}
                         </div>
                         <p className="text-xs text-slate-400">{off.proposedHelp}</p>
                       </div>
@@ -1741,13 +1790,13 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                           onClick={() => handleAcceptOffer(off.id)}
                           className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
                         >
-                          Accept & Assign
+                          {lang === 'ar' ? 'قبول وإسناد' : 'Accept & Assign'}
                         </button>
                         <button
                           onClick={() => handleDeclineOffer(off.id)}
                           className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
                         >
-                          Decline
+                          {lang === 'ar' ? 'رفض' : 'Decline'}
                         </button>
                       </div>
                     </div>
@@ -1770,8 +1819,12 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   </div>
                   <p className="text-xs text-slate-400 line-clamp-2">{r.description}</p>
                   <div className="flex items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-800/80">
-                    <span>Priority: {r.priority} · Skills: {r.skillsRequired.join(', ')}</span>
-                    <span className="text-indigo-400 font-mono tabular-nums">{reqOffers.length} offer(s)</span>
+                    <span>
+                      {lang === 'ar' ? 'الأولوية:' : 'Priority:'} {r.priority} · {lang === 'ar' ? 'المهارات:' : 'Skills:'} {r.skillsRequired.join(', ')}
+                    </span>
+                    <span className="text-indigo-400 font-mono tabular-nums">
+                      {lang === 'ar' ? `${reqOffers.length} عرض` : `${reqOffers.length} offer(s)`}
+                    </span>
                   </div>
                 </div>
               );
@@ -1787,7 +1840,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             <form onSubmit={handleReviewContribution} className="rounded-xl border border-indigo-600/60 bg-indigo-950/20 p-5 space-y-4">
               <h4 className="text-xs font-bold text-white flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-indigo-400" />
-                <span>Auditing Contribution Review & Verification</span>
+                <span>{lang === 'ar' ? 'تدقيق مراجعة المساهمة وتوثيقها' : 'Auditing Contribution Review & Verification'}</span>
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1898,27 +1951,33 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           {entitlements && !entitlements.communityShieldAdvanced && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
               <span>
-                Essential safety moderation (warnings, suspensions, removals, dispute filing) remains active on Free. Formal Shield Tribunal adjudication and appeals require Community Pro.
+                {lang === 'ar'
+                  ? 'الإشراف الأساسي للأمان (التنبيهات، التعليق، الإزالة، رفع النزاعات) متاح على الباقة المجانية. الفصل الرسمي للنزاعات والاستئناف يتطلب باقة Community Pro.'
+                  : 'Essential safety moderation (warnings, suspensions, removals, dispute filing) remains active on Free. Formal Shield Tribunal adjudication and appeals require Community Pro.'}
               </span>
-              <button
-                type="button"
-                onClick={() => setActiveSection('pricing')}
-                className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
-              >
-                View Pro Plan
-              </button>
+              {onOpenBilling && (
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+                >
+                  {lang === 'ar' ? 'عرض باقة Pro' : 'View Pro Plan'}
+                </button>
+              )}
             </div>
           )}
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-400">
-              Adjudicate contested deliverables with immutable audit trails and formal resolution notes.
+              {lang === 'ar'
+                ? 'الفصل في المخرجات المتنازع عليها بسجل تدقيق غير قابل للتعديل وملاحظات حكم رسمية.'
+                : 'Adjudicate contested deliverables with immutable audit trails and formal resolution notes.'}
             </p>
             <button
               onClick={() => onSelectTab('trust')}
               className="text-xs font-medium text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
             >
-              <span>Open TrustGraph</span>
-              <ArrowRight className="h-3 w-3" />
+              <span>{lang === 'ar' ? 'فتح سجل الثقة' : 'Open TrustGraph'}</span>
+              <ArrowRight className="h-3 w-3 rtl:rotate-180" />
             </button>
           </div>
 
@@ -1926,38 +1985,60 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             <form onSubmit={handleResolveDispute} className="rounded-xl border border-rose-600/50 bg-rose-950/20 p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Scale className="h-4 w-4 text-rose-400" />
-                <h4 className="text-xs font-bold text-white">Community Shield Dispute Adjudication</h4>
+                <h4 className="text-xs font-bold text-white">
+                  {lang === 'ar' ? 'الفصل في نزاعات درع المجتمع' : 'Community Shield Dispute Adjudication'}
+                </h4>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Adjudication Status</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {lang === 'ar' ? 'حالة النزاع' : 'Adjudication Status'}
+                  </label>
                   <select
                     value={disputeDecision}
                     onChange={(e) => setDisputeDecision(e.target.value as any)}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="resolved">Resolved (Binding Decision)</option>
-                    <option value="appealed">Escalated / Appealed</option>
+                    <option value="resolved">{lang === 'ar' ? 'محسوم (قرار ملزم)' : 'Resolved (Binding Decision)'}</option>
+                    <option value="appealed">{lang === 'ar' ? 'تصعيد / استئناف' : 'Escalated / Appealed'}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Adjudicating Officer</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {lang === 'ar' ? 'قرار المساهمة المرتبطة' : 'Contribution Outcome'}
+                  </label>
+                  <select
+                    value={disputeContributionOutcome}
+                    onChange={(e) => setDisputeContributionOutcome(e.target.value as any)}
+                    className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="keep_disputed">{lang === 'ar' ? 'إبقاء الحالة متنازع عليها' : 'Keep Disputed'}</option>
+                    <option value="verified">{lang === 'ar' ? 'اعتماد وتوثيق المساهمة' : 'Verify Contribution'}</option>
+                    <option value="rejected">{lang === 'ar' ? 'رفض المساهمة' : 'Reject Contribution'}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {lang === 'ar' ? 'مسؤول الفصل' : 'Adjudicating Officer'}
+                  </label>
                   <input
                     type="text"
                     disabled
-                    value={`${currentUser.name} (${currentUser.id})`}
+                    value={currentUser.name}
                     className="w-full rounded-md border border-slate-700 bg-slate-900/60 px-2.5 py-1.5 text-xs text-slate-400"
                   />
                 </div>
               </div>
               <div>
-                <label className="text-[11px] text-slate-300 block mb-1">Formal Resolution Notes</label>
+                <label className="text-[11px] text-slate-300 block mb-1">
+                  {lang === 'ar' ? 'ملاحظات الحكم الرسمية' : 'Formal Resolution Notes'}
+                </label>
                 <textarea
                   required
                   rows={3}
                   value={disputeResolution}
                   onChange={(e) => setDisputeResolution(e.target.value)}
-                  placeholder="Document verified evidence, findings, and outcome..."
+                  placeholder={lang === 'ar' ? 'وثّق الأدلة التي تم فحصها والنتيجة النهائية...' : 'Document verified evidence, findings, and outcome...'}
                   className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white"
                 />
               </div>
@@ -1967,14 +2048,14 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   onClick={() => setResolvingDisputeId(null)}
                   className="px-3 py-1.5 text-xs text-slate-400 hover:text-white"
                 >
-                  Cancel
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="rounded-md bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                  className="rounded-md bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                 >
-                  Record Official Ruling
+                  {lang === 'ar' ? 'تسجيل الحكم الرسمي' : 'Record Official Ruling'}
                 </button>
               </div>
             </form>
@@ -1982,13 +2063,15 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
 
           {disputes.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/20 p-8 text-center text-xs text-slate-400">
-              Zero active disputes. All community outcomes are uncontested.
+              {lang === 'ar' ? 'لا توجد نزاعات نشطة. جميع مخرجات المجتمع موثقة دون اعتراض.' : 'Zero active disputes. All community outcomes are uncontested.'}
             </div>
           ) : (
             disputes.map((d) => (
               <div key={d.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white">Dispute on Contribution {d.contributionId}</span>
+                  <span className="text-xs font-bold text-white">
+                    {lang === 'ar' ? `نزاع على المساهمة ${d.contributionId}` : `Dispute on Contribution ${d.contributionId}`}
+                  </span>
                   <span
                     className={`text-[11px] font-mono px-2 py-0.5 rounded capitalize ${
                       d.status === 'resolved'
@@ -2002,12 +2085,14 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                 <p className="text-xs text-slate-300">{d.reason}</p>
                 {d.resolutionNotes && (
                   <div className="rounded-lg border border-emerald-800/40 bg-emerald-950/20 p-3 text-xs text-emerald-200">
-                    <span className="font-semibold">Resolution:</span> {d.resolutionNotes}
+                    <span className="font-semibold">{lang === 'ar' ? 'القرار:' : 'Resolution:'}</span> {d.resolutionNotes}
                   </div>
                 )}
                 {d.auditTrail && d.auditTrail.length > 0 && (
                   <div className="space-y-1 pt-2 border-t border-slate-800/80">
-                    <span className="text-[10px] font-mono uppercase text-slate-500 block">Audit Trail</span>
+                    <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                      {lang === 'ar' ? 'سجل التدقيق' : 'Audit Trail'}
+                    </span>
                     {d.auditTrail.map((entry, idx) => (
                       <div key={idx} className="text-[11px] text-slate-400 font-mono flex items-center justify-between">
                         <span>{entry.action} ({entry.actorId})</span>
@@ -2017,13 +2102,13 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   </div>
                 )}
                 <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] text-slate-500">
-                  <span>Filed by {d.filedById} on {new Date(d.createdAt).toLocaleDateString()}</span>
+                  <span>{lang === 'ar' ? `رُفع بواسطة ${d.filedById} في` : `Filed by ${d.filedById} on`} {new Date(d.createdAt).toLocaleDateString()}</span>
                   {d.status !== 'resolved' && (
                     <button
                       onClick={() => setResolvingDisputeId(d.id)}
                       className="rounded-md bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-500"
                     >
-                      Resolve Dispute
+                      {lang === 'ar' ? 'حسم النزاع' : 'Resolve Dispute'}
                     </button>
                   )}
                 </div>
@@ -2038,15 +2123,19 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
         <div className="space-y-5">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-white">Community Events & Verified Attendance</h3>
-              <p className="text-xs text-slate-400">Schedule Discord stages, workshops, or sprints and verify member attendance.</p>
+              <h3 className="text-sm font-bold text-white">
+                {lang === 'ar' ? 'فعاليات المجتمع وتوثيق الحضور' : 'Community Events & Verified Attendance'}
+              </h3>
+              <p className="text-xs text-slate-400">
+                {lang === 'ar' ? 'جدول لقاءات Discord وورش العمل ووثّق حضور الأعضاء.' : 'Schedule Discord stages, workshops, or sprints and verify member attendance.'}
+              </p>
             </div>
             <button
               onClick={() => setShowEventForm((p) => !p)}
               className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>{showEventForm ? 'Close Form' : 'Schedule Event'}</span>
+              <span>{showEventForm ? (lang === 'ar' ? 'إغلاق النموذج' : 'Close Form') : (lang === 'ar' ? 'جدولة فعالية' : 'Schedule Event')}</span>
             </button>
           </div>
 
@@ -2207,25 +2296,32 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                 >
                   {communityMembers.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name} ({u.email || u.id})
+                      {u.name}
+                      {u.identities?.discordUsername
+                        ? ` (@${u.identities.discordUsername})`
+                        : u.identities?.telegramUsername
+                          ? ` (@${u.identities.telegramUsername})`
+                          : ''}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="text-[11px] text-slate-400 block mb-1">Target Community Role</label>
+                <label className="text-[11px] text-slate-400 block mb-1">
+                  {lang === 'ar' ? 'الدور المستهدف داخل المجتمع' : 'Target Community Role'}
+                </label>
                 <select
                   value={selectedRole}
                   onChange={(e) => setSelectedRole(e.target.value as any)}
                   className="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-white capitalize"
                 >
-                  <option value="admin">Administrator</option>
-                  <option value="moderator">Moderator</option>
-                  <option value="reviewer">Reviewer / Verifier</option>
-                  <option value="task_manager">Task Manager</option>
-                  <option value="event_organizer">Event Organizer</option>
-                  <option value="expert">Community Expert</option>
-                  <option value="member">Regular Member</option>
+                  <option value="admin">{lang === 'ar' ? 'مدير (Admin)' : 'Administrator'}</option>
+                  <option value="moderator">{lang === 'ar' ? 'مشرف (Moderator)' : 'Moderator'}</option>
+                  <option value="reviewer">{lang === 'ar' ? 'مراجع / موثق (Reviewer)' : 'Reviewer / Verifier'}</option>
+                  <option value="task_manager">{lang === 'ar' ? 'منسق مهام (Task Manager)' : 'Task Manager'}</option>
+                  <option value="event_organizer">{lang === 'ar' ? 'منظم فعاليات (Event Organizer)' : 'Event Organizer'}</option>
+                  <option value="expert">{lang === 'ar' ? 'خبير مجتمعي (Expert)' : 'Community Expert'}</option>
+                  <option value="member">{lang === 'ar' ? 'عضو عادي (Member)' : 'Regular Member'}</option>
                 </select>
               </div>
               <div className="flex items-end">
@@ -2233,7 +2329,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   type="submit"
                   className="w-full rounded-md bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
                 >
-                  Update Member Role
+                  {lang === 'ar' ? 'تحديث دور العضو' : 'Update Member Role'}
                 </button>
               </div>
             </form>
@@ -2245,41 +2341,44 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               <div className="flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 text-amber-400" />
                 <h4 className="text-xs font-bold text-white">
-                  Moderate Member: {users.find((u) => u.id === moderatingUserId)?.name || moderatingUserId}
+                  {lang === 'ar' ? 'إجراء إشرافي للعضو:' : 'Moderate Member:'}{' '}
+                  {users.find((u) => u.id === moderatingUserId)?.name || moderatingUserId}
                 </h4>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Moderation Action</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">{lang === 'ar' ? 'الإجراء' : 'Moderation Action'}</label>
                   <select
                     value={moderationType}
                     onChange={(e) => setModerationType(e.target.value as any)}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="warn">Issue Formal Warning</option>
-                    <option value="suspend">Suspend Participation</option>
-                    <option value="reinstate">Reinstate Active Standing</option>
-                    <option value="remove">Remove from Community</option>
+                    <option value="warn">{lang === 'ar' ? 'توجيه تحذير رسمي' : 'Issue Formal Warning'}</option>
+                    <option value="suspend">{lang === 'ar' ? 'تعليق المشاركة مؤقتاً' : 'Suspend Participation'}</option>
+                    <option value="reinstate">{lang === 'ar' ? 'إعادة تفعيل العضوية' : 'Reinstate Active Standing'}</option>
+                    <option value="remove">{lang === 'ar' ? 'إزالة من المجتمع' : 'Remove from Community'}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-300 block mb-1">Audit Reason (sent to member)</label>
+                  <label className="text-[11px] text-slate-300 block mb-1">
+                    {lang === 'ar' ? 'سبب التدقيق (يصل للعضو)' : 'Audit Reason (sent to member)'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={moderationReason}
                     onChange={(e) => setModerationReason(e.target.value)}
-                    placeholder="Reason for warning/suspension/reinstatement..."
+                    placeholder={lang === 'ar' ? 'سبب التحذير أو التعليق أو إعادة التفعيل...' : 'Reason for warning/suspension/reinstatement...'}
                     className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
                   />
                 </div>
               </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setModeratingUserId(null)} className="px-3 py-1.5 text-xs text-slate-400">
-                  Cancel
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                 </button>
                 <button type="submit" disabled={isSubmitting} className="rounded-md bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500">
-                  Apply Moderation
+                  {lang === 'ar' ? 'تطبيق الإجراء' : 'Apply Moderation'}
                 </button>
               </div>
             </form>
@@ -2290,7 +2389,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
                 <Users className="h-4 w-4 text-indigo-400" />
-                <span>Member Directory & Moderation ({filteredMembers.length})</span>
+                <span>
+                  {lang === 'ar'
+                    ? `دليل الأعضاء والإشراف (${filteredMembers.length})`
+                    : `Member Directory & Moderation (${filteredMembers.length})`}
+                </span>
               </h3>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
@@ -2299,7 +2402,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     type="text"
                     value={memberSearch}
                     onChange={(e) => setMemberSearch(e.target.value)}
-                    placeholder="Search name, email, @handle..."
+                    placeholder={lang === 'ar' ? 'ابحث بالاسم أو المعرّف...' : 'Search name or @handle...'}
                     className="rounded-md border border-slate-700 bg-slate-950 ps-8 pe-3 py-1 text-xs text-white"
                   />
                 </div>
@@ -2308,11 +2411,13 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   onChange={(e) => setMemberFilter(e.target.value as any)}
                   className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
                 >
-                  <option value="in_community">Community Roster ({communityMembersCount})</option>
-                  <option value="staff">Staff &amp; Reviewers</option>
-                  <option value="members">Members &amp; Experts</option>
-                  <option value="linked">Discord/TG Linked</option>
-                  <option value="moderated">Inactive / Revoked / Moderated</option>
+                  <option value="in_community">
+                    {lang === 'ar' ? `أعضاء المجتمع (${communityMembersCount})` : `Community Roster (${communityMembersCount})`}
+                  </option>
+                  <option value="staff">{lang === 'ar' ? 'الفريق والمراجعون' : 'Staff & Reviewers'}</option>
+                  <option value="members">{lang === 'ar' ? 'الأعضاء والخبراء' : 'Members & Experts'}</option>
+                  <option value="linked">{lang === 'ar' ? 'مربوط بـ Discord / Telegram' : 'Discord/TG Linked'}</option>
+                  <option value="moderated">{lang === 'ar' ? 'معلّق / منتهي / إشراف' : 'Inactive / Revoked / Moderated'}</option>
                 </select>
               </div>
             </div>
@@ -2320,7 +2425,9 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
             <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 overflow-hidden">
               {filteredMembers.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-400">
-                  No members match the selected filter in {community.name}.
+                  {lang === 'ar'
+                    ? `لا يوجد أعضاء مطابقون للتصفية في ${community.name}.`
+                    : `No members match the selected filter in ${community.name}.`}
                 </div>
               ) : (
                 filteredMembers.map((u) => {
@@ -2362,20 +2469,18 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
-                          <span>{u.email}</span>
-                          <span>·</span>
                           <span className={u.identities?.discordId ? 'text-indigo-300' : 'text-slate-500'}>
-                            Discord: {u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : 'Unlinked')}
+                            Discord: {u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : (lang === 'ar' ? 'غير مربوط' : 'Unlinked'))}
                           </span>
                           <span>·</span>
                           <span className={u.identities?.telegramId ? 'text-sky-300' : 'text-slate-500'}>
-                            Telegram: {u.identities?.telegramUsername ? `@${u.identities.telegramUsername}` : (u.identities?.telegramId ? 'Linked' : 'Unlinked')}
+                            Telegram: {u.identities?.telegramUsername ? `@${u.identities.telegramUsername}` : (u.identities?.telegramId ? 'Linked' : (lang === 'ar' ? 'غير مربوط' : 'Unlinked'))}
                           </span>
                           {mem?.lastVerifiedAt && (
                             <>
                               <span>·</span>
                               <span className="text-slate-500">
-                                Verified {new Date(mem.lastVerifiedAt).toLocaleDateString()}
+                                {lang === 'ar' ? 'مُوثّق' : 'Verified'} {new Date(mem.lastVerifiedAt).toLocaleDateString()}
                               </span>
                             </>
                           )}
@@ -2495,7 +2600,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                       <div className="text-[11px] text-slate-400">
                         Role: <span className="text-slate-200 font-mono">{inv.roleAssigned}</span> · Uses:{' '}
                         <span className="tabular-nums text-white">{inv.usesCount}/{inv.maxUses}</span>
-                        {inv.isRevoked && <span className="ml-2 text-rose-400 font-mono">(REVOKED)</span>}
+                        {inv.isRevoked && <span className="ms-2 text-rose-400 font-mono">({lang === 'ar' ? 'ملغى' : 'REVOKED'})</span>}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2539,7 +2644,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
           <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
             <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
               <Settings className="h-4 w-4 text-indigo-400" />
-              <span>Community Profile, Welcome & Automation</span>
+              <span>{lang === 'ar' ? 'ملف المجتمع والترحيب والأتمتة' : 'Community Profile, Welcome & Automation'}</span>
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -2717,31 +2822,61 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
         </form>
       )}
 
+      {activeSection === 'config' && (
+        <div className="mt-6">
+          <OwnerExperiencePanel
+            community={community}
+            experienceState={experienceState}
+            activeMembers={users.filter(
+              (u) =>
+                u.id === community.ownerId ||
+                memberships.some(
+                  (m) =>
+                    m.userId === u.id &&
+                    m.communityId === community.id &&
+                    m.status !== 'suspended' &&
+                    m.moderationStatus !== 'suspended'
+                )
+            )}
+            isPro={(workspaceSummary?.effectiveTier || subscription?.tier) === 'pro'}
+            lang={lang}
+            onRefresh={onRefresh}
+            onOpenBilling={onOpenBilling}
+          />
+        </div>
+      )}
+
       {/* SECTION: AUDIT LOGS & CSV COMPLIANCE EXPORTS */}
       {activeSection === 'audit' && (
         <div className="space-y-5">
           {(workspaceSummary?.effectiveTier || subscription?.tier) !== 'pro' && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
               <span>
-                Compliance exports (Members CSV, Outcomes CSV, and Audit Trail CSV/JSON) require Community Pro and are enforced server-side.
+                {lang === 'ar'
+                  ? 'تصديرات الامتثال (ملفات CSV للأعضاء والمخرجات وسجل التدقيق) تتطلب باقة Community Pro ويتم التحقق منها على الخادم.'
+                  : 'Compliance exports (Members CSV, Outcomes CSV, and Audit Trail CSV/JSON) require Community Pro and are enforced server-side.'}
               </span>
-              <button
-                type="button"
-                onClick={() => setActiveSection('pricing')}
-                className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
-              >
-                Upgrade to Pro
-              </button>
+              {onOpenBilling && (
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+                >
+                  {lang === 'ar' ? 'الترقية إلى Pro' : 'Upgrade to Pro'}
+                </button>
+              )}
             </div>
           )}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <FileText className="h-4 w-4 text-indigo-400" />
-                <span>Immutable Audit Log & Compliance Exports</span>
+                <span>{lang === 'ar' ? 'سجل التدقيق غير القابل للتعديل وتصديرات الامتثال' : 'Immutable Audit Log & Compliance Exports'}</span>
               </h3>
               <p className="text-xs text-slate-400">
-                Inspect administrative, moderation, and verification events or download CSV reports.
+                {lang === 'ar'
+                  ? 'افحص أحداث الإدارة والإشراف والتوثيق أو حمّل تقارير CSV و JSON.'
+                  : 'Inspect administrative, moderation, and verification events or download CSV reports.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2840,19 +2975,23 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               <div className="space-y-1">
                 <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                   <Sparkles className="h-4 w-4" />
-                  <span>Community Pro Plan Required</span>
+                  <span>{lang === 'ar' ? 'مطلوب باقة Community Pro' : 'Community Pro Plan Required'}</span>
                 </h3>
                 <p className="text-xs text-slate-300">
-                  Scheduled bot publishing, community API keys, signed outbound webhooks, and white-label branding are unlocked on Community Pro.
+                  {lang === 'ar'
+                    ? 'النشر المجدول للبوتين، ومفاتيح API للمجتمع، وWebhooks الموقعة، والهوية المخصصة متاحة ضمن باقة Community Pro.'
+                    : 'Scheduled bot publishing, community API keys, signed outbound webhooks, and white-label branding are unlocked on Community Pro.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveSection('pricing')}
-                className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
-              >
-                View Pro Plan
-              </button>
+              {onOpenBilling && (
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+                >
+                  {lang === 'ar' ? 'عرض باقة Pro' : 'View Pro Plan'}
+                </button>
+              )}
             </div>
           )}
 
@@ -2862,7 +3001,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Clock className="h-4 w-4 text-indigo-400" />
-                  <span>Scheduled Bot Publishing</span>
+                  <span>{lang === 'ar' ? 'النشر المجدول عبر البوتين' : 'Scheduled Bot Publishing'}</span>
                 </h3>
                 <button
                   type="button"

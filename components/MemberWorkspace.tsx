@@ -21,8 +21,11 @@ import {
   OutcomePortfolioItem,
   NotificationItem,
   IdentityChallenge,
-  Language
+  Language,
+  CommunityExperienceState,
+  PlanEntitlements
 } from '@/lib/types';
+import { DiscoverPlaySection } from './DiscoverPlaySection';
 import {
   CheckCircle2,
   Shield,
@@ -141,7 +144,7 @@ interface MemberWorkspaceProps {
   onRefresh: () => void;
   onSelectUser: (user: User) => void;
   onSelectTab: (tab: string) => void;
-  initialSubTab?: 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity';
+  initialSubTab?: 'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity';
   initialInviteCode?: string;
   onClearInitialInvite?: () => void;
   onOpenAccountSettings?: () => void;
@@ -150,6 +153,8 @@ interface MemberWorkspaceProps {
   onDismissDiscoveryNotice?: () => void;
   onOpenMemberTargetPicker?: () => void;
   entryTicket?: string;
+  experienceState?: CommunityExperienceState | null;
+  entitlements?: PlanEntitlements | null;
 }
 
 export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
@@ -165,7 +170,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   events = [],
   polls = [],
   handoffs = [],
-  outcomes = [],
+  outcomes: _outcomes = [],
   requests,
   offers,
   tasks,
@@ -183,13 +188,15 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   discoveryNotice = null,
   onDismissDiscoveryNotice,
   onOpenMemberTargetPicker,
-  entryTicket
+  entryTicket,
+  experienceState = null,
+  entitlements = null
 }) => {
   const _t = translations[lang];
   const isRtl = lang === 'ar';
 
   const [activeSubTab, setActiveSubTab] = useState<
-    'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
+    'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
   >(initialSubTab || 'inbox');
 
   useEffect(() => {
@@ -275,6 +282,18 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     return () => clearTimeout(timer);
   }, [currentUser]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setOfferingRequestId(null);
+      setHandoffTaskId(null);
+      setHandoffTargetUserId('');
+      setCompletingTaskId(null);
+      setResubmittingContribId(null);
+      setActionFeedback(null);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [currentCommunityId]);
+
   // Per-platform One-Time Challenge & Unlink state
   const [generatingPlatform, setGeneratingPlatform] = useState<'discord' | 'telegram' | null>(null);
   const [discordChallengeCode, setDiscordChallengeCode] = useState<string | null>(null);
@@ -357,23 +376,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       .map((m) => m.communityId)
   );
 
-  // Real Leaderboard Calculation (strictly derived from verified work & tasks, zero fabricated scores)
-  const leaderboard = users
-    .map((u) => {
-      const verifiedContribs = contributions.filter((c) => c.memberId === u.id && c.reviewStatus === 'verified').length;
-      const completedTasks = tasks.filter((t) => t.assigneeId === u.id && t.status === 'completed').length;
-      const verifiedOutcomes = outcomes.filter((o) => o.participatingMemberIds.includes(u.id)).length;
-      const totalEndorsements = u.passport.skills.reduce((sum, s) => sum + (s.endorsementsCount || 0), 0);
-      return {
-        user: u,
-        verifiedContribs,
-        completedTasks,
-        verifiedOutcomes,
-        totalEndorsements,
-        score: verifiedContribs * 3 + completedTasks * 2 + verifiedOutcomes * 2 + totalEndorsements
-      };
-    })
-    .sort((a, b) => b.score - a.score);
+  const activeCommunityObj = communities.find((c) => c.id === currentCommunityId);
+  const communityTeammates = users.filter((u) => {
+    if (u.id === currentUser.id) return false;
+    if (!currentCommunityId) return false;
+    if (activeCommunityObj?.ownerId === u.id) return true;
+    return memberships.some(
+      (m) => m.communityId === currentCommunityId && m.userId === u.id && isMemActiveClient(m)
+    );
+  });
+  const endorsableTeammates = communityTeammates.filter((u) => u.privacy?.allowDiscovery !== false);
 
   const callApiAction = async (action: string, payload: Record<string, any>) => {
     const res = await fetch('/api/data', {
@@ -940,6 +952,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       <div className="flex overflow-x-auto gap-1.5 border-b border-slate-800/80 pb-2.5 text-xs font-medium text-slate-400 no-scrollbar">
         {[
           { id: 'inbox', label: isRtl ? `الوارد والإشعارات (${unreadCount > 0 ? `${unreadCount} جديد` : myNotifications.length})` : `Inbox & Notices (${unreadCount > 0 ? `${unreadCount} new` : myNotifications.length})` },
+          { id: 'discover', label: isRtl ? '✨ اكتشف والعب' : '✨ Discover & Play' },
           { id: 'feed', label: isRtl ? `الفرص والمكافآت (${opportunityFeed.length + openBounties.length})` : `Opportunities & Bounties (${opportunityFeed.length + openBounties.length})` },
           { id: 'communities', label: isRtl ? `المجتمعات والدعوات (${joinedCommunityIds.size})` : `Communities & Invites (${joinedCommunityIds.size})` },
           { id: 'events', label: isRtl ? `الفعاليات والتصويت (${events.length + polls.length})` : `Events & Polls (${events.length + polls.length})` },
@@ -1021,6 +1034,29 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           <ExternalLink className="h-3.5 w-3.5 text-sky-400 shrink-0" />
         </button>
       </div>
+
+      {/* UNIFIED DISCOVER & PLAY SUBTAB */}
+      {activeSubTab === 'discover' && (() => {
+        const targetComm = communities.find((c) => c.id === currentCommunityId) || communities[0] || null;
+        if (!targetComm) {
+          return (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
+              {isRtl ? 'انضم إلى مجتمع أو اختر مجتمعاً نشطاً لعرض اكتشف والعب.' : 'Join or select an active community to open Discover & Play.'}
+            </div>
+          );
+        }
+        return (
+          <DiscoverPlaySection
+            community={targetComm}
+            currentUser={currentUser}
+            experienceState={experienceState}
+            entitlements={entitlements}
+            lang={lang}
+            onRefresh={onRefresh}
+            onSwitchSubTab={(sub) => setActiveSubTab(sub)}
+          />
+        );
+      })()}
 
       {/* SUBTAB 1: COMMUNITY INBOX & PINNED ANNOUNCEMENTS */}
       {activeSubTab === 'inbox' && (
@@ -1123,17 +1159,32 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                           type="button"
                           onClick={() => {
                             const raw = (notif.linkUrl || '/requests').trim();
-                            const clean = raw.replace(/^\/+/, '').split('?')[0].toLowerCase();
-                            if (clean === 'member/tasks' || clean === 'my-tasks') {
+                            let pathname = raw;
+                            let tabParam = '';
+                            let subtabParam = '';
+                            try {
+                              const parsed = new URL(raw, 'https://community-os.local');
+                              pathname = parsed.pathname;
+                              tabParam = (parsed.searchParams.get('tab') || '').toLowerCase();
+                              subtabParam = (parsed.searchParams.get('subtab') || '').toLowerCase();
+                            } catch {
+                              pathname = raw.split('?')[0];
+                            }
+                            const clean = pathname.replace(/^\/+/, '').toLowerCase();
+                            if (subtabParam === 'tasks' || clean === 'member/tasks' || clean === 'my-tasks') {
                               setActiveSubTab('tasks');
-                            } else if (clean === 'member/communities' || clean === 'communities' || clean === 'invites') {
+                            } else if (subtabParam === 'communities' || clean === 'member/communities' || clean === 'communities' || clean === 'invites') {
                               setActiveSubTab('communities');
-                            } else if (clean === 'member/events' || clean === 'events') {
+                            } else if (subtabParam === 'events' || clean === 'member/events' || clean === 'events') {
                               setActiveSubTab('events');
-                            } else if (clean === 'member/commitments' || clean === 'commitments') {
+                            } else if (subtabParam === 'commitments' || clean === 'member/commitments' || clean === 'commitments') {
                               setActiveSubTab('commitments');
-                            } else if (clean === 'member/identity' || clean === 'identity') {
+                            } else if (subtabParam === 'identity' || clean === 'member/identity' || clean === 'identity') {
                               setActiveSubTab('identity');
+                            } else if (subtabParam === 'discover' || clean === 'member/discover') {
+                              setActiveSubTab('discover');
+                            } else if (tabParam) {
+                              onSelectTab(tabParam);
                             } else if (clean.includes('task')) {
                               onSelectTab('tasks');
                             } else if (clean.includes('poll')) {
@@ -1711,7 +1762,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                                   ? 'دخول المجتمع'
                                   : 'Enter Community'}
                             </span>
-                            <ArrowRight className="h-3.5 w-3.5" />
+                            <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
                           </button>
 
                           {!isOwner && (
@@ -2043,9 +2094,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   onChange={(e) => setHandoffTargetUserId(e.target.value)}
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
                 >
-                  <option value="">Choose teammate...</option>
-                  {users.filter((u) => u.id !== currentUser.id).map((u) => (
-                    <option key={u.id} value={u.id}>{u.name} ({u.email})</option>
+                  <option value="">{isRtl ? 'اختر زميلاً في المجتمع...' : 'Choose teammate...'}</option>
+                  {communityTeammates.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                      {u.identities?.discordUsername
+                        ? ` (@${u.identities.discordUsername})`
+                        : u.identities?.telegramUsername
+                          ? ` (@${u.identities.telegramUsername})`
+                          : ''}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -2320,7 +2378,8 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                     onChange={(e) => setNewCommitmentCounterparty(e.target.value)}
                     className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                   >
-                    {users.map((u) => (
+                    <option value={currentUser.id}>{currentUser.name} ({isRtl ? 'التزام ذاتي' : 'Self'})</option>
+                    {communityTeammates.map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name}
                       </option>
@@ -2635,56 +2694,83 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Community Contributors Leaderboard & Peer Endorsements */}
+          {/* Community Opt-In Leaderboard Redirect + Peer Skill Endorsements */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Award className="h-4 w-4 text-amber-400" />
-                  <span>Community Contributors Leaderboard & Peer Kudos</span>
+                  <span>
+                    {isRtl
+                      ? 'تقدير مهارات الزملاء في المجتمع ولوحة المتصدرين'
+                      : 'Community Peer Endorsements & Opt-In Leaderboard'}
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Ranked strictly by verified contributions, completed milestones, and peer endorsements.
+                  {isRtl
+                    ? 'الترتيب الرسمي والشارات والسلاسل محصور داخل مجتمعك النشط في تبويب "اكتشف والعب" وفق إعدادات الخصوصية.'
+                    : 'Community-scoped rankings, streaks, and badges live inside Discover & Play with full opt-in privacy.'}
                 </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('discover')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/20 hover:bg-indigo-600/30 px-3 py-1.5 text-xs font-semibold text-indigo-200"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{isRtl ? 'فتح اكتشف والعب والترتيب' : 'Open Discover & Leaderboard'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('passport')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <Globe className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>{isRtl ? 'سجل الإنجازات الكامل' : 'Full Outcomes Portfolio'}</span>
+                </button>
               </div>
             </div>
 
-            <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 overflow-hidden">
-              {leaderboard.map((entry, idx) => (
-                <div key={entry.user.id} className="p-3.5 bg-slate-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-amber-400 tabular-nums">#{idx + 1}</span>
-                      <span className="font-semibold text-white">{entry.user.name}</span>
-                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        ({entry.verifiedContribs} verified · {entry.completedTasks} tasks · {entry.totalEndorsements} kudos)
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {entry.user.passport.skills.slice(0, 3).map((sk, sIdx) => (
-                        <span key={sIdx} className="inline-flex items-center gap-1 rounded bg-slate-900 border border-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-                          <span>{sk.name}</span>
-                          {entry.user.id !== currentUser.id && (
+            {endorsableTeammates.length === 0 ? (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-4 text-xs text-slate-400">
+                {isRtl
+                  ? 'اختر مجتمعاً نشطاً لتتمكن من تزكية مهارات زملائك داخل المجتمع.'
+                  : 'Select an active community to endorse teammates in that community.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 overflow-hidden">
+                {endorsableTeammates.map((peer) => (
+                  <div key={peer.id} className="p-3.5 bg-slate-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="space-y-1.5">
+                      <span className="font-semibold text-white block">{peer.name}</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {peer.passport.skills.slice(0, 4).map((sk, sIdx) => (
+                          <span key={sIdx} className="inline-flex items-center gap-1 rounded bg-slate-900 border border-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                            <span>{sk.name}</span>
                             <button
                               type="button"
-                              onClick={() => handleEndorsePeer(entry.user.id, sk.name)}
-                              title={`Endorse ${entry.user.name} for ${sk.name}`}
-                              className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-0.5 ml-1"
+                              onClick={() => handleEndorsePeer(peer.id, sk.name)}
+                              title={`Endorse ${peer.name} for ${sk.name}`}
+                              className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-0.5 ms-1"
                             >
                               <ThumbsUp className="h-2.5 w-2.5" />
                               <span className="text-[10px] font-mono">+1</span>
                             </button>
-                          )}
-                        </span>
-                      ))}
+                          </span>
+                        ))}
+                      </div>
                     </div>
+                    <Link
+                      href={`/p/${peer.id}`}
+                      className="text-[11px] font-mono text-indigo-300 hover:underline text-end shrink-0"
+                    >
+                      {isRtl ? 'عرض الجواز' : 'View Passport'}
+                    </Link>
                   </div>
-                  <div className="text-right font-mono tabular-nums shrink-0">
-                    <span className="text-indigo-300 font-bold">{entry.score} pts</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

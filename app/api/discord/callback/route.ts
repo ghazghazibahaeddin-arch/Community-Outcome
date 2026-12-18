@@ -102,7 +102,7 @@ export async function GET(req: NextRequest, _context?: any) {
 
   // User Identity + Guild Discovery OAuth Mode
   if (isUserAuthMode && code) {
-    const clientId = env.DISCORD_APPLICATION_ID || '1565501338597462099';
+    const clientId = (env.DISCORD_APPLICATION_ID || '').trim();
     const clientSecret = env.DISCORD_CLIENT_SECRET;
     const redirectUri = getDiscordRedirectUri(env);
     const isDevMock = env.NODE_ENV !== 'production' && code.startsWith('mock_');
@@ -111,7 +111,9 @@ export async function GET(req: NextRequest, _context?: any) {
     let userGuilds: DiscordUserGuild[] = [];
     let oauthExchangeError: string | null = null;
 
-    if (clientSecret && !isDevMock) {
+    if (clientSecret && !clientId && !isDevMock) {
+      oauthExchangeError = 'DISCORD_APPLICATION_ID is not configured in server runtime environment.';
+    } else if (clientSecret && !isDevMock) {
       try {
         const tokenParams = new URLSearchParams({
           client_id: clientId,
@@ -502,9 +504,9 @@ export async function GET(req: NextRequest, _context?: any) {
     ];
     let missingPermissions: string[] = [];
     const token = (env.DISCORD_BOT_TOKEN || '').trim();
-    const appId = (env.DISCORD_APPLICATION_ID || '1565501338597462099').trim();
+    const appId = (env.DISCORD_APPLICATION_ID || '').trim();
 
-    if (token) {
+    if (token && appId) {
       const check = await inspectDiscordGuildPermissions(guildId, token, appId, discordApiBase);
       if (check.serverName) serverName = check.serverName;
       botPresence = check.botPresent;

@@ -36,6 +36,27 @@ export default function PublicPassportPage() {
   const isRtl = lang === 'ar';
 
   useEffect(() => {
+    try {
+      const saved = localStorage.getItem('cos_lang');
+      if (saved === 'ar' || saved === 'en') setLang(saved);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleLang = () => {
+    setLang((p) => {
+      const next: Language = p === 'en' ? 'ar' : 'en';
+      try {
+        localStorage.setItem('cos_lang', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
     if (!userId) return;
 
     const fetchProfile = async () => {
@@ -172,14 +193,14 @@ export default function PublicPassportPage() {
             onClick={() => router.push('/')}
             className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition-colors"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
             <span>{isRtl ? 'العودة للمنصة' : 'Community OS Hub'}</span>
           </button>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setLang((p) => (p === 'en' ? 'ar' : 'en'))}
+              onClick={toggleLang}
               className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
             >
               <Globe className="h-3.5 w-3.5 text-indigo-400" />

@@ -435,6 +435,7 @@ export interface PlanTask {
   status: 'todo' | 'in_progress' | 'under_review' | 'completed';
   checklist: { id: string; item: string; completed: boolean }[];
   evidenceIds: string[];
+  deliverableUrl?: string;
   rewardRecognition?: string;
   createdAt: string;
 }
@@ -628,6 +629,7 @@ export interface CommunityLink {
   maxUses?: number;
   isRevoked: boolean;
   referralCode?: string;
+  requireInviteCode?: boolean;
   stats: {
     visits: number;
     starts: number;
@@ -858,6 +860,9 @@ export interface PlanEntitlements {
   apiWebhooksAuditLogs: boolean;
   advancedWorkflowsPermissions: boolean;
   showPoweredByBadge: boolean;
+  customChallenges: boolean;
+  customBadges: boolean;
+  advancedGamificationAnalytics: boolean;
 }
 
 export interface BillingWorkspace {
@@ -1113,6 +1118,416 @@ export interface BotInteractionLog {
   metadata?: Record<string, any>;
   createdAt: string;
 }
+
+// ---------------------------------------------------------------------------
+// Community Experience & Gamification Layer
+// ---------------------------------------------------------------------------
+
+export interface CommunityExperienceSettings {
+  id: string;
+  communityId: string;
+  enabled: boolean;
+  timezone: string; // IANA timezone e.g. 'UTC', 'Asia/Riyadh'
+  enableCheckIn: boolean;
+  enableDailyQuest: boolean;
+  enableLeaderboard: boolean;
+  defaultLeaderboardOptIn: boolean; // false = strict opt-in
+  enableChallenges: boolean;
+  enableBadges: boolean;
+  enableTeamCompetitions: boolean;
+  enableKudos: boolean;
+  enableMeetSomeone: boolean;
+  enableQotd: boolean;
+  skillOfTheWeek?: string;
+  skillOfTheWeekReason?: string;
+  activeQotdPrompt?: string;
+  activeQotdPromptAr?: string;
+  featuredMemoryIds?: string[];
+  updatedAt: string;
+}
+
+export interface DailyCheckIn {
+  id: string;
+  communityId: string;
+  userId: string;
+  dateKey: string; // YYYY-MM-DD in community timezone
+  streakCount: number;
+  longestStreak: number;
+  note?: string;
+  createdAt: string;
+}
+
+export interface DailyQuestCompletion {
+  id: string;
+  communityId: string;
+  userId: string;
+  dateKey: string;
+  questKey: string;
+  questTitle: string;
+  questTitleAr?: string;
+  linkedEntityType: 'task' | 'offer' | 'contribution' | 'qotd' | 'checkin';
+  linkedEntityId?: string;
+  verifiedAt: string;
+}
+
+export interface QuestionPrompt {
+  id: string;
+  communityId: string;
+  dateKey: string;
+  prompt: string;
+  promptAr?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface QuestionResponse {
+  id: string;
+  communityId: string;
+  promptId: string;
+  dateKey: string;
+  userId: string;
+  answer: string;
+  createdAt: string;
+}
+
+export type KudosCategory = 'helpful' | 'mentor' | 'builder' | 'reviewer';
+export type KudosLinkedEntityType = 'contribution' | 'task' | 'request' | 'offer' | 'outcome';
+
+export interface KudosRecord {
+  id: string;
+  communityId: string;
+  fromUserId: string;
+  toUserId: string;
+  linkedEntityType: KudosLinkedEntityType;
+  linkedEntityId: string;
+  category: KudosCategory;
+  message: string;
+  createdAt: string;
+}
+
+export type ChallengeMode = 'individual' | 'collective' | 'team';
+export type ChallengeSchedule = 'daily' | 'weekly' | 'monthly' | 'custom';
+export type ChallengeMetric =
+  | 'verified_contributions'
+  | 'completed_tasks'
+  | 'accepted_offers'
+  | 'kudos_given'
+  | 'check_ins';
+
+export interface CommunityChallenge {
+  id: string;
+  communityId: string;
+  title: string;
+  titleAr?: string;
+  description: string;
+  descriptionAr?: string;
+  mode: ChallengeMode;
+  schedule: ChallengeSchedule;
+  metric: ChallengeMetric;
+  targetCount: number;
+  startDate: string;
+  endDate: string;
+  status: 'active' | 'completed' | 'archived';
+  isProFeature?: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface ChallengeParticipant {
+  id: string;
+  challengeId: string;
+  communityId: string;
+  userId: string;
+  teamId?: string;
+  joinedAt: string;
+}
+
+export interface CommunityTeam {
+  id: string;
+  communityId: string;
+  name: string;
+  nameAr?: string;
+  color: string;
+  memberIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export type BadgeCriteriaType =
+  | 'first_checkin'
+  | 'streak_3'
+  | 'streak_7'
+  | 'first_verified_contribution'
+  | 'five_verified_contributions'
+  | 'task_finisher'
+  | 'helper_offers_3'
+  | 'kudos_giver_3'
+  | 'kudos_receiver_5'
+  | 'qotd_regular_5'
+  | 'manual_award'
+  | 'challenge_winner';
+
+export interface CustomBadgeDefinition {
+  id: string;
+  communityId: string;
+  badgeKey: string;
+  title: string;
+  titleAr?: string;
+  description: string;
+  descriptionAr?: string;
+  icon: string;
+  criteriaType: BadgeCriteriaType;
+  threshold?: number;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface EarnedBadge {
+  id: string;
+  communityId: string;
+  userId: string;
+  badgeKey: string;
+  title: string;
+  titleAr?: string;
+  description: string;
+  descriptionAr?: string;
+  icon: string;
+  criteriaType: BadgeCriteriaType;
+  tierSource: 'core' | 'custom_pro';
+  awardedAt: string;
+  periodKey?: string;
+}
+
+export interface MemberExperiencePreference {
+  id: string;
+  communityId: string;
+  userId: string;
+  leaderboardOptIn: boolean;
+  meetSomeoneOptIn: boolean;
+  publicCardsOptIn: boolean;
+  preferredTopics: string[];
+  updatedAt: string;
+}
+
+export interface MeetMatch {
+  id: string;
+  communityId: string;
+  weekKey: string;
+  userOneId: string;
+  userTwoId: string;
+  sharedSkills: string[];
+  reason: string;
+  reasonAr?: string;
+  userOneAccepted: boolean;
+  userTwoAccepted: boolean;
+  status: 'suggested' | 'awaiting_partner' | 'matched' | 'declined';
+  createdAt: string;
+  matchedAt?: string;
+}
+
+export interface LeaderboardEntrySummary {
+  userId: string;
+  userName: string;
+  avatar?: string;
+  rank: number;
+  score: number;
+  verifiedContributions: number;
+  completedTasks: number;
+  acceptedOffers: number;
+  agreedAttestations: number;
+  kudosReceived: number;
+  dailyQuestsCompleted: number;
+  teamId?: string;
+  teamName?: string;
+  skills: string[];
+}
+
+export interface EnrichedChallengeSummary {
+  challenge: CommunityChallenge;
+  participantCount: number;
+  joined: boolean;
+  myTeamId?: string;
+  currentProgress: number;
+  myProgress: number;
+  progressPct: number;
+  teamStandings?: Array<{
+    teamId: string;
+    teamName: string;
+    teamColor: string;
+    score: number;
+    memberCount: number;
+  }>;
+}
+
+export interface CommunityExperienceState {
+  communityId: string;
+  dateKey: string;
+  weekKey: string;
+  isPro: boolean;
+  settings: CommunityExperienceSettings;
+  myCheckInToday: DailyCheckIn | null;
+  myStreakCount: number;
+  myLongestStreak: number;
+  totalCheckInsAllTime: number;
+  todaysQuest: {
+    questKey: string;
+    title: string;
+    titleAr: string;
+    description: string;
+    descriptionAr: string;
+    linkedEntityType: 'task' | 'offer' | 'contribution' | 'qotd' | 'checkin';
+    linkedEntityId?: string;
+    completed: boolean;
+    verifiedAt?: string;
+    autoEligible: boolean;
+  };
+  myPreferences: MemberExperiencePreference;
+  weeklyRecap: {
+    weekKey: string;
+    verifiedContributions: number;
+    completedTasks: number;
+    acceptedOffers: number;
+    kudosReceived: number;
+    kudosGiven: number;
+    checkInsThisWeek: number;
+    dailyQuestsCompleted: number;
+    qotdAnswered: number;
+    badgesEarnedTotal: number;
+  };
+  impactCounter: {
+    verifiedOutcomes: number;
+    verifiedContributions: number;
+    completedTasks: number;
+    acceptedHelpOffers: number;
+    kudosExchanged: number;
+    activeChallengesCount: number;
+    totalBadgesAwarded: number;
+  };
+  skillOfTheWeek: {
+    skill: string;
+    reason: string;
+    openRequestsCount: number;
+    matchingExpertsCount: number;
+  };
+  contributionOfTheWeek: {
+    id: string;
+    title: string;
+    description: string;
+    memberId: string;
+    memberName: string;
+    submissionDate: string;
+    categoryName: string;
+  } | null;
+  smallWins: Array<{
+    id: string;
+    kind: 'contribution' | 'task' | 'badge' | 'kudos' | 'streak' | 'challenge';
+    title: string;
+    titleAr: string;
+    subtitle: string;
+    subtitleAr: string;
+    userId: string;
+    userName: string;
+    timestamp: string;
+  }>;
+  communityMemory: Array<{
+    id: string;
+    kind: 'outcome' | 'knowledge';
+    title: string;
+    summary: string;
+    date: string;
+    authorOrParticipants: string;
+  }>;
+  memberMilestones: Array<{
+    id: string;
+    title: string;
+    titleAr: string;
+    achievedAt: string;
+    category: 'badge' | 'streak' | 'outcome' | 'endorsement';
+  }>;
+  unclaimedTasks: Array<{
+    id: string;
+    title: string;
+    description: string;
+    deadline: string;
+    rewardRecognition?: string;
+  }>;
+  helpRadar: Array<{
+    id: string;
+    title: string;
+    priority: string;
+    skillsRequired: string[];
+    offersCount: number;
+    createdAt: string;
+  }>;
+  leaderboard: {
+    weekly: LeaderboardEntrySummary[];
+    allTime: LeaderboardEntrySummary[];
+    optedInCount: number;
+    myRankWeekly: number | null;
+  };
+  challenges: EnrichedChallengeSummary[];
+  teams: CommunityTeam[];
+  badgeCatalog: Array<{
+    badgeKey: string;
+    title: string;
+    titleAr: string;
+    description: string;
+    descriptionAr: string;
+    icon: string;
+    criteriaType: BadgeCriteriaType;
+    tierSource: 'core' | 'custom_pro';
+    earned: boolean;
+    awardedAt?: string;
+    earnedCountInCommunity: number;
+  }>;
+  myEarnedBadges: EarnedBadge[];
+  recentEarnedBadges: Array<EarnedBadge & { userName: string }>;
+  kudosWall: Array<KudosRecord & { fromUserName: string; toUserName: string; linkedEntityTitle: string }>;
+  kudosLinkableEntities: Array<{
+    type: KudosLinkedEntityType;
+    id: string;
+    title: string;
+    recipientUserId: string;
+    recipientName: string;
+  }>;
+  qotd: {
+    prompt: QuestionPrompt;
+    myResponse: QuestionResponse | null;
+    responses: Array<QuestionResponse & { userName: string }>;
+  };
+  meetSomeone: {
+    optedIn: boolean;
+    optInMembersCount: number;
+    currentMatch: {
+      id: string;
+      weekKey: string;
+      status: MeetMatch['status'];
+      sharedSkills: string[];
+      reason: string;
+      reasonAr?: string;
+      iAccepted: boolean;
+      partnerAccepted: boolean;
+      partnerId: string;
+      partnerName: string;
+      partnerBio?: string;
+      partnerSkills: string[];
+      partnerDiscord?: string;
+      partnerTelegram?: string;
+    } | null;
+  };
+  ownerAnalytics?: {
+    activeCheckInMembersThisWeek: number;
+    avgStreakLength: number;
+    kudosParticipationRatePct: number;
+    qotdParticipationCountThisWeek: number;
+    challengeCompletionCount: number;
+    optInLeaderboardCount: number;
+    optInMeetSomeoneCount: number;
+    proEngagementRetentionScore: number;
+  };
+}
+
 
 
 

@@ -8,11 +8,9 @@ import {
   CommunityMembership,
   Language,
   User,
-  DataMode,
   UserRole,
   BillingTargetSummary
 } from '@/lib/types';
-import type { DeviceExperienceMode } from './DeviceAccessCenter';
 import {
   ShieldCheck,
   Globe,
@@ -22,7 +20,6 @@ import {
   RefreshCw,
   UserCheck,
   Shield,
-  Database,
   LogIn,
   LogOut,
   Building2,
@@ -30,14 +27,13 @@ import {
   Bot,
   Send,
   CreditCard,
-  MonitorSmartphone,
   Lock,
   LayoutGrid,
   Search,
   ArrowRightLeft
 } from 'lucide-react';
 
-export type WorkspaceMode = 'owner' | 'member' | 'modules' | 'billing' | 'devices' | 'privacy';
+export type WorkspaceMode = 'owner' | 'member' | 'modules' | 'billing' | 'privacy';
 
 interface HeaderProps {
   lang: Language;
@@ -58,7 +54,7 @@ interface HeaderProps {
   // Workspace integration
   workspaceMode: WorkspaceMode;
   onSelectWorkspaceMode: (mode: WorkspaceMode) => void;
-  onSelectOwnerSection?: (section: 'operations' | 'connect' | 'pricing') => void;
+  onSelectOwnerSection?: (section: 'operations' | 'connect') => void;
   // Real authenticated user
   authUser: User | null;
   currentUserRole: UserRole;
@@ -66,12 +62,8 @@ interface HeaderProps {
   onSignOut: () => void;
   onOpenCreateCommunity: () => void;
   onOpenAccountSettings?: () => void;
-  // Data mode
-  dataMode: DataMode;
-  onToggleDataMode: () => void;
   onOpenSearch?: () => void;
   onOpenTargetPicker?: (mode: 'pick_owned' | 'pick_member') => void;
-  deviceMode?: DeviceExperienceMode;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -99,11 +91,8 @@ export const Header: React.FC<HeaderProps> = ({
   onSignOut,
   onOpenCreateCommunity,
   onOpenAccountSettings,
-  dataMode,
-  onToggleDataMode,
   onOpenSearch,
-  onOpenTargetPicker,
-  deviceMode = 'auto'
+  onOpenTargetPicker
 }) => {
   const t = translations[lang];
   const isRtl = lang === 'ar';
@@ -130,7 +119,7 @@ export const Header: React.FC<HeaderProps> = ({
   const canOpenOwnerWorkspace = isOwnerOrAdmin || hasAnyOwnedCommunity;
   const serverGroupTargets = billingTargets.filter((bt) => bt.platform !== 'community');
 
-  const handleOwnerWorkspaceClick = (targetSection?: 'operations' | 'connect' | 'pricing') => {
+  const handleOwnerWorkspaceClick = (targetSection?: 'operations' | 'connect') => {
     if (isOwnerOrAdmin) {
       if (targetSection) onSelectOwnerSection?.(targetSection);
       onSelectWorkspaceMode('owner');
@@ -153,7 +142,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-50 border-b border-slate-800 bg-[#090d16]/95 backdrop-blur-md">
+    <header dir={isRtl ? 'rtl' : 'ltr'} className="sticky top-0 z-50 border-b border-slate-800 bg-[#090d16]/95 backdrop-blur-md">
       {/* Top Utility Bar: Scoped Community/Server Switcher & Real Identity Strip */}
       <div className="border-b border-slate-800/80 bg-slate-950/90 px-4 py-1.5 text-xs text-slate-400">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
@@ -215,7 +204,7 @@ export const Header: React.FC<HeaderProps> = ({
             </select>
 
             {/* Direct Discord Server / Telegram Group Scope Switcher when owner manages multiple targets */}
-            {canOpenOwnerWorkspace && serverGroupTargets.length > 1 && onSelectScope && deviceMode !== 'mobile' && (
+            {canOpenOwnerWorkspace && serverGroupTargets.length > 1 && onSelectScope && (
               <select
                 aria-label={isRtl ? 'اختر الخادم أو الجروب' : 'Switch Discord server or Telegram group'}
                 value={serverGroupTargets.some((t) => t.scopeKey === activeScopeKey) ? activeScopeKey : ''}
@@ -251,52 +240,33 @@ export const Header: React.FC<HeaderProps> = ({
                   )
                 }
                 title={isRtl ? 'فتح نافذة اختيار الخادم أو المجموعة' : 'Choose Discord server or Telegram group'}
+                aria-label={isRtl ? 'اختيار الخادم أو المجموعة' : 'Choose Server or Group'}
                 className="flex h-7 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 transition-colors whitespace-nowrap shrink-0"
               >
                 <ArrowRightLeft className="h-3 w-3 text-indigo-400" />
-                <span className={deviceMode === 'mobile' ? 'hidden' : 'hidden md:inline'}>
+                <span className="hidden md:inline">
                   {isRtl ? 'اختيار الخادم / الجروب' : 'Choose Server / Group'}
                 </span>
               </button>
             )}
 
-            {deviceMode !== 'mobile' && (
-              <button
-                type="button"
-                onClick={onOpenCreateCommunity}
-                title={isRtl ? 'أنشئ مجتمعاً أو خادماً جديداً' : 'Create a new community and become its founding owner'}
-                className="hidden md:flex h-7 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] font-medium text-slate-300 hover:text-white hover:border-slate-700 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Building2 className="h-3 w-3 text-indigo-400" />
-                <span>{isRtl ? '+ مجتمع جديد' : '+ New Group'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onOpenCreateCommunity}
+              title={isRtl ? 'أنشئ مجتمعاً أو خادماً جديداً' : 'Create a new community and become its founding owner'}
+              className="hidden md:flex h-7 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] font-medium text-slate-300 hover:text-white hover:border-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Building2 className="h-3 w-3 text-indigo-400" />
+              <span>{isRtl ? '+ مجتمع جديد' : '+ New Group'}</span>
+            </button>
           </div>
 
-          {/* Right Strip: Data Mode, Platform Identity, Account & Preferences */}
+          {/* Right Strip: Platform Identity, Account & Preferences */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {process.env.NODE_ENV !== 'production' && (
-              <button
-                type="button"
-                onClick={onToggleDataMode}
-                title="Toggle Demo Sandbox / Clean Production"
-                className={`flex h-7 items-center gap-1 rounded px-2 text-[10px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
-                  dataMode === 'production'
-                    ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/50 hover:bg-emerald-900/40'
-                    : 'bg-amber-950/30 text-amber-300 border-amber-500/40 hover:bg-amber-900/40'
-                }`}
-              >
-                <Database className="h-3 w-3" />
-                <span className={deviceMode === 'mobile' ? 'hidden' : 'hidden sm:inline'}>
-                  {dataMode === 'production' ? 'PROD' : 'DEMO'}
-                </span>
-              </button>
-            )}
-
             {/* Authenticated Account & Quick Platform Links */}
             {authUser ? (
               <div className="flex items-center gap-1.5">
-                {authUser.identities?.discordId && deviceMode !== 'mobile' && (
+                {authUser.identities?.discordId && (
                   <button
                     type="button"
                     onClick={onOpenAccountSettings}
@@ -308,7 +278,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 )}
 
-                {authUser.identities?.telegramId && deviceMode !== 'mobile' && (
+                {authUser.identities?.telegramId && (
                   <button
                     type="button"
                     onClick={onOpenAccountSettings}
@@ -328,8 +298,8 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
                   <span className="font-medium text-slate-200 max-w-[80px] sm:max-w-[100px] truncate">{authUser.name}</span>
-                  <span className={deviceMode === 'mobile' ? 'hidden' : 'hidden sm:inline text-[10px] font-mono uppercase bg-indigo-950/60 text-indigo-300 border border-indigo-700/50 px-1 rounded'}>
-                    {currentUserRole === 'community_owner' ? 'OWNER' : currentUserRole}
+                  <span className="hidden sm:inline text-[10px] font-mono uppercase bg-indigo-950/60 text-indigo-300 border border-indigo-700/50 px-1 rounded">
+                    {currentUserRole === 'community_owner' ? (isRtl ? 'مالك' : 'OWNER') : currentUserRole}
                   </span>
                   <Settings className="h-3 w-3 text-slate-400" />
                 </button>
@@ -341,7 +311,7 @@ export const Header: React.FC<HeaderProps> = ({
                   className="flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-400 hover:text-rose-300 hover:bg-slate-900 transition-colors"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span className={deviceMode === 'mobile' ? 'hidden' : 'hidden xl:inline'}>{isRtl ? 'خروج' : 'Sign Out'}</span>
+                  <span className="hidden xl:inline">{isRtl ? 'خروج' : 'Sign Out'}</span>
                 </button>
               </div>
             ) : (
@@ -351,14 +321,14 @@ export const Header: React.FC<HeaderProps> = ({
                   className="flex items-center gap-1 text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 transition-colors"
                 >
                   <LogIn className="h-3 w-3" />
-                  <span>Sign In</span>
+                  <span>{isRtl ? 'تسجيل الدخول' : 'Sign In'}</span>
                 </Link>
                 <span className="text-slate-600">|</span>
                 <Link
                   href="/auth/signup"
                   className="text-[11px] font-semibold text-slate-300 hover:text-white transition-colors"
                 >
-                  Sign Up
+                  {isRtl ? 'إنشاء حساب' : 'Sign Up'}
                 </Link>
               </div>
             )}
@@ -405,11 +375,7 @@ export const Header: React.FC<HeaderProps> = ({
         </Link>
 
         {/* Zone 2: Clean Single-Row Role-Aware Navigation (Zero Overlap with Mobile Bar) */}
-        <nav
-          className={`${
-            deviceMode === 'mobile' ? 'hidden' : deviceMode === 'desktop' ? 'flex' : 'hidden lg:flex'
-          } items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 p-1 text-xs font-medium text-slate-400`}
-        >
+        <nav className="hidden lg:flex items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 p-1 text-xs font-medium text-slate-400">
           {canOpenOwnerWorkspace && (
             <button
               type="button"
@@ -468,19 +434,6 @@ export const Header: React.FC<HeaderProps> = ({
               <span>{isRtl ? 'الخطط والدفع' : 'Plans & Billing'}</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => onSelectWorkspaceMode('devices')}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 whitespace-nowrap shrink-0 transition-all ${
-              workspaceMode === 'devices'
-                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold shadow-sm'
-                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
-            }`}
-          >
-            <MonitorSmartphone className="h-3.5 w-3.5 text-sky-400" />
-            <span>{isRtl ? 'الأجهزة' : 'Devices'}</span>
-          </button>
 
           <button
             type="button"

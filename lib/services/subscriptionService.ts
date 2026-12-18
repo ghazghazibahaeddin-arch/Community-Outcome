@@ -191,18 +191,15 @@ export function isSubscriptionProEffective(sub?: CommunitySubscription | null): 
 
 export function hasOwnerActiveProSubscription(ownerUserId: string): boolean {
   const db = getDatabase();
+  const ws = (db.billingWorkspaces || []).find((w) => w.ownerUserId === ownerUserId);
+  if (isWorkspaceProEffective(ws)) {
+    return true;
+  }
   const ownedCommIds = new Set(
     (db.communities || []).filter((c) => c.ownerId === ownerUserId).map((c) => c.id)
   );
   const subs = (db.subscriptions || []).filter((s) => ownedCommIds.has(s.communityId));
-  if (subs.some((s) => isSubscriptionProEffective(s))) {
-    return true;
-  }
-  const ws = (db.billingWorkspaces || []).find((w) => w.ownerUserId === ownerUserId);
-  if (ownedCommIds.size <= 1 && subs.length === 0 && isWorkspaceProEffective(ws)) {
-    return true;
-  }
-  return false;
+  return subs.some((s) => isSubscriptionProEffective(s));
 }
 
 export function getOwnerBillingWorkspace(ownerUserId: string): BillingWorkspace {
@@ -460,11 +457,12 @@ export function getBillingWorkspaceSummary(
   const ws = getOwnerBillingWorkspace(ownerUserId);
   const targetCommId = options?.communityId;
   const scopedSub = targetCommId ? getCommunitySubscription(targetCommId, options?.scopeKey) : null;
+  const ownerHasPro = hasOwnerActiveProSubscription(ownerUserId);
   const effectiveTier: PlanTier = scopedSub
-    ? isSubscriptionProEffective(scopedSub)
+    ? isSubscriptionProEffective(scopedSub) || ownerHasPro
       ? 'pro'
       : 'free'
-    : isWorkspaceProEffective(ws) || hasOwnerActiveProSubscription(ownerUserId)
+    : isWorkspaceProEffective(ws) || ownerHasPro
       ? 'pro'
       : 'free';
   const plan = PLAN_DEFINITIONS[effectiveTier];
@@ -652,13 +650,9 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   const targetSub = params.communityId
     ? getCommunitySubscription(params.communityId, parsedScope?.scopeKey)
     : null;
-  const effectiveTier: PlanTier = targetSub
-    ? isSubscriptionProEffective(targetSub)
-      ? 'pro'
-      : 'free'
-    : isWorkspaceProEffective(ws)
-      ? 'pro'
-      : 'free';
+  const ownerProActive = isWorkspaceProEffective(ws) || hasOwnerActiveProSubscription(params.ownerUserId);
+  const effectiveTier: PlanTier =
+    ownerProActive || (targetSub && isSubscriptionProEffective(targetSub)) ? 'pro' : 'free';
   const mamLimit = PLAN_DEFINITIONS[effectiveTier].maxMonthlyActiveMembers;
   const monthKey = getCurrentMonthKey();
   const cleanExt =
@@ -839,8 +833,11 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
     };
   }
 
+  const safeScopePart = (parsedScope?.scopeKey || 'ws').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeIdPart = identityKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const deterministicMamId = `mam_${monthKey}_${ws.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${safeScopePart}_${safeIdPart}`;
   const newEntry: MonthlyActiveMemberEntry = {
-    id: `mam_${monthKey}_${crypto.randomBytes(6).toString('hex')}`,
+    id: deterministicMamId,
     workspaceId: ws.id,
     ownerUserId: ws.ownerUserId,
     monthKey,
@@ -915,6 +912,8 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
   const defaultYearEnd = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
   if (parsed.scopeKey && parsed.externalId) {
+    const ownerPro = comm?.ownerId ? hasOwnerActiveProSubscription(comm.ownerId) : false;
+    const ownerWs = comm?.ownerId ? getOwnerBillingWorkspace(comm.ownerId) : null;
     const exactScoped = db.subscriptions.find(
       (s) =>
         s.scopeKey === parsed.scopeKey ||
@@ -922,33 +921,25 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
     );
     if (exactScoped) {
       isSubscriptionProEffective(exactScoped);
+      if (exactScoped.tier !== 'pro' && ownerPro && ownerWs) {
+        return {
+          ...exactScoped,
+          tier: 'pro',
+          status: ownerWs.status === 'canceled' ? 'canceled' : 'active',
+          currentPeriodStart: ownerWs.currentPeriodStart || exactScoped.currentPeriodStart,
+          currentPeriodEnd: ownerWs.currentPeriodEnd || exactScoped.currentPeriodEnd,
+          cancelAtPeriodEnd: ownerWs.cancelAtPeriodEnd
+        };
+      }
       return exactScoped;
     }
-
-    // Check if this is the sole/primary connection on this platform and inherits a legacy Pro community row
-    const siblingScopedExists = db.subscriptions.some(
-      (s) => s.communityId === communityId && s.scopePlatform === parsed.platform && s.scopeKey !== parsed.scopeKey
-    );
-    const samePlatformCount =
-      parsed.platform === 'discord'
-        ? (comm?.connectedDiscordServers || []).filter((s) => s.status !== 'disconnected').length ||
-          (comm?.discordConfig?.connected ? 1 : 0)
-        : (comm?.connectedTelegramGroups || []).filter((g) => g.status !== 'disconnected').length ||
-          (comm?.telegramConfig?.connected ? 1 : 0);
-    const isPrimary =
-      parsed.platform === 'discord'
-        ? comm?.discordConfig?.serverId === parsed.externalId
-        : comm?.telegramConfig?.groupId === parsed.externalId;
 
     const commRow = db.subscriptions.find(
       (s) => s.communityId === communityId && (!s.scopeKey || s.scopeKey === `community:${communityId}`)
     );
-
-    const shouldInheritPrimary =
-      !siblingScopedExists &&
-      samePlatformCount <= 1 &&
-      isPrimary &&
-      Boolean(commRow && isSubscriptionProEffective(commRow));
+    const commRowPro = Boolean(commRow && isSubscriptionProEffective(commRow));
+    const shouldInheritPro = ownerPro || commRowPro;
+    const inheritSource = commRowPro ? commRow : ownerWs;
 
     const label =
       parsed.platform === 'discord'
@@ -966,21 +957,21 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
       scopePlatform: parsed.platform,
       scopeExternalId: parsed.externalId,
       scopeLabel: label,
-      tier: shouldInheritPrimary && commRow ? commRow.tier : 'free',
-      status: shouldInheritPrimary && commRow ? commRow.status : 'active',
-      provider: shouldInheritPrimary && commRow ? commRow.provider : 'manual',
-      providerCustomerId: shouldInheritPrimary ? commRow?.providerCustomerId : undefined,
-      providerSubscriptionId: shouldInheritPrimary ? commRow?.providerSubscriptionId : undefined,
-      providerPlanId: shouldInheritPrimary ? commRow?.providerPlanId : undefined,
-      currentPeriodStart: shouldInheritPrimary && commRow ? commRow.currentPeriodStart : nowIso,
-      currentPeriodEnd: shouldInheritPrimary && commRow ? commRow.currentPeriodEnd : defaultYearEnd,
-      cancelAtPeriodEnd: shouldInheritPrimary && commRow ? commRow.cancelAtPeriodEnd : false,
-      canceledAt: shouldInheritPrimary ? commRow?.canceledAt : undefined,
-      amountUsd: shouldInheritPrimary && commRow ? commRow.amountUsd : 0,
-      currency: shouldInheritPrimary && commRow ? commRow.currency : 'USD',
+      tier: shouldInheritPro ? 'pro' : 'free',
+      status: shouldInheritPro && inheritSource ? inheritSource.status : 'active',
+      provider: shouldInheritPro && inheritSource ? inheritSource.provider : 'manual',
+      providerCustomerId: shouldInheritPro ? inheritSource?.providerCustomerId : undefined,
+      providerSubscriptionId: shouldInheritPro ? inheritSource?.providerSubscriptionId : undefined,
+      providerPlanId: shouldInheritPro ? inheritSource?.providerPlanId : undefined,
+      currentPeriodStart: shouldInheritPro && inheritSource ? inheritSource.currentPeriodStart : nowIso,
+      currentPeriodEnd: shouldInheritPro && inheritSource ? inheritSource.currentPeriodEnd : defaultYearEnd,
+      cancelAtPeriodEnd: shouldInheritPro && inheritSource ? inheritSource.cancelAtPeriodEnd : false,
+      canceledAt: shouldInheritPro ? inheritSource?.canceledAt : undefined,
+      amountUsd: shouldInheritPro && inheritSource ? inheritSource.amountUsd : 0,
+      currency: shouldInheritPro && inheritSource ? inheritSource.currency : 'USD',
       billingInterval: 'month',
-      lastPaymentEventId: shouldInheritPrimary ? commRow?.lastPaymentEventId : undefined,
-      lastPaymentAt: shouldInheritPrimary ? commRow?.lastPaymentAt : undefined,
+      lastPaymentEventId: shouldInheritPro ? inheritSource?.lastPaymentEventId : undefined,
+      lastPaymentAt: shouldInheritPro ? inheritSource?.lastPaymentAt : undefined,
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -994,10 +985,21 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
   );
   if (sub) {
     isSubscriptionProEffective(sub);
+    if (sub.tier !== 'pro' && comm?.ownerId && hasOwnerActiveProSubscription(comm.ownerId)) {
+      const ws = getOwnerBillingWorkspace(comm.ownerId);
+      return {
+        ...sub,
+        tier: 'pro',
+        status: ws.status === 'canceled' ? 'canceled' : 'active',
+        currentPeriodStart: ws.currentPeriodStart || sub.currentPeriodStart,
+        currentPeriodEnd: ws.currentPeriodEnd || sub.currentPeriodEnd,
+        cancelAtPeriodEnd: ws.cancelAtPeriodEnd
+      };
+    }
     return sub;
   }
 
-  // Only backfill from workspace if owner has at most 1 community and no community sub existed yet
+  // Inherit Pro from owner's workspace or sibling active Pro subscription (up to 10 communities)
   let seedTier: PlanTier = 'free';
   let seedStatus: SubscriptionStatus = 'active';
   let seedProvider: PaymentProvider = 'manual';
@@ -1009,24 +1011,18 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
   let seedCustId: string | undefined;
   let seedPlanId: string | undefined;
 
-  if (comm?.ownerId) {
-    const ownedComms = (db.communities || []).filter((c) => c.ownerId === comm.ownerId);
-    const hasAnyOtherSub = db.subscriptions.some((s) => ownedComms.some((oc) => oc.id === s.communityId));
-    if (ownedComms.length <= 1 && !hasAnyOtherSub) {
-      const ws = getOwnerBillingWorkspace(comm.ownerId);
-      if (isWorkspaceProEffective(ws)) {
-        seedTier = ws.tier;
-        seedStatus = ws.status;
-        seedProvider = ws.provider;
-        seedPeriodStart = ws.currentPeriodStart;
-        seedPeriodEnd = ws.currentPeriodEnd;
-        seedCancel = ws.cancelAtPeriodEnd;
-        seedAmount = ws.amountUsd;
-        seedSubId = ws.providerSubscriptionId;
-        seedCustId = ws.providerCustomerId;
-        seedPlanId = ws.providerPlanId;
-      }
-    }
+  if (comm?.ownerId && hasOwnerActiveProSubscription(comm.ownerId)) {
+    const ws = getOwnerBillingWorkspace(comm.ownerId);
+    seedTier = 'pro';
+    seedStatus = ws.status === 'canceled' ? 'canceled' : 'active';
+    seedProvider = ws.provider || 'whop';
+    seedPeriodStart = ws.currentPeriodStart || nowIso;
+    seedPeriodEnd = ws.currentPeriodEnd || defaultYearEnd;
+    seedCancel = Boolean(ws.cancelAtPeriodEnd);
+    seedAmount = ws.amountUsd || PRO_PLAN_PRICE_USD;
+    seedSubId = ws.providerSubscriptionId;
+    seedCustId = ws.providerCustomerId;
+    seedPlanId = ws.providerPlanId;
   }
 
   sub = {
@@ -1206,7 +1202,12 @@ export function verifyCommunityEntitlement(
     | 'advanced_trustgraph'
     | 'custom_branding'
     | 'api_webhooks'
-    | 'community_shield_advanced',
+    | 'community_shield_advanced'
+    | 'experience_custom_challenges'
+    | 'experience_team_competitions'
+    | 'experience_custom_badges'
+    | 'experience_advanced_analytics'
+    | 'experience_export_reports',
   candidateId?: string,
   options?: { userId?: string; platform?: 'web' | 'telegram' | 'discord'; externalUserId?: string; scopeKey?: string }
 ): { allowed: boolean; reason?: string; memberMessage?: string; currentTier: PlanTier; upgradeUrl?: string } {
@@ -1327,15 +1328,24 @@ export function verifyCommunityEntitlement(
     case 'custom_branding':
     case 'api_webhooks':
     case 'community_shield_advanced':
+    case 'experience_custom_challenges':
+    case 'experience_team_competitions':
+    case 'experience_custom_badges':
+    case 'experience_advanced_analytics':
+    case 'experience_export_reports':
       if (!isPro) {
         const label =
           feature === 'advanced_trustgraph'
             ? 'Advanced TrustGraph mutual attestations require Community Pro for this server/community.'
             : feature === 'community_shield_advanced'
               ? 'Advanced Community Shield dispute appeals and tribunal resolution require Community Pro for this server/community.'
-              : feature === 'advanced_analytics'
-                ? 'Advanced Analytics, recovery insights, and CSV exports require Community Pro for this server/community.'
-                : 'This feature requires Community Pro for the active server/community.';
+              : feature === 'advanced_analytics' || feature === 'experience_advanced_analytics' || feature === 'experience_export_reports'
+                ? 'Advanced Analytics, retention insights, and CSV/JSON exports require Community Pro for this server/community.'
+                : feature === 'experience_custom_challenges' || feature === 'experience_team_competitions'
+                  ? 'Custom recurring Challenges and Team vs Team competitions require Community Pro.'
+                  : feature === 'experience_custom_badges'
+                    ? 'Custom community-branded Achievement Badges require Community Pro.'
+                    : 'This feature requires Community Pro for the active server/community.';
         return {
           allowed: false,
           currentTier: 'free',

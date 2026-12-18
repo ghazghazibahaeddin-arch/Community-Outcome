@@ -32,8 +32,8 @@ export const TrustGraphSection: React.FC<TrustGraphSectionProps> = ({
 }) => {
   const _t = translations[lang];
   const isRtl = lang === 'ar';
-  const hasAdvancedTrustGraph = entitlements ? Boolean(entitlements.advancedTrustGraph) : true;
-  const hasAdvancedShield = entitlements ? Boolean(entitlements.communityShieldAdvanced) : true;
+  const hasAdvancedTrustGraph = Boolean(entitlements?.advancedTrustGraph);
+  const hasAdvancedShield = Boolean(entitlements?.communityShieldAdvanced);
 
   const [activeSubTab, setActiveSubTab] = useState<'contributions' | 'attestations' | 'disputes'>('contributions');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -702,7 +702,7 @@ export const TrustGraphSection: React.FC<TrustGraphSectionProps> = ({
                       .filter((u) => u.id !== currentUser.id)
                       .map((u) => (
                         <option key={u.id} value={u.id}>
-                          {u.name} ({u.email})
+                          {u.name}
                         </option>
                       ))}
                   </select>

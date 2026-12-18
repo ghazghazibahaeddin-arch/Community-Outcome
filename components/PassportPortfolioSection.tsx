@@ -222,10 +222,7 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
 
   const handleCopyCardUrl = async () => {
     if (!effectiveContribId) return;
-    const origin =
-      typeof window !== 'undefined'
-        ? window.location.origin
-        : 'https://community-outcome.ghazghazibahaeddin.workers.dev';
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(`${origin}/c/${effectiveContribId}`);

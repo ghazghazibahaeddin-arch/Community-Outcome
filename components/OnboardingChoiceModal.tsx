@@ -558,7 +558,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
               </div>
               <div className="mt-3 pt-2.5 text-[11px] font-mono text-indigo-300 flex items-center gap-1">
                 <span>{isRtl ? 'اختيار الخوادم والمجموعات' : 'Select Servers / Groups'}</span>
-                <ArrowRight className="h-3 w-3" />
+                <ArrowRight className="h-3 w-3 rtl:rotate-180" />
               </div>
             </button>
 
@@ -595,7 +595,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
               </div>
               <div className="mt-3 pt-2.5 text-[11px] font-mono text-violet-300 flex items-center gap-1">
                 <span>{isRtl ? 'تفعيل مساحة العضو' : 'Access Member Space'}</span>
-                <ArrowRight className="h-3 w-3" />
+                <ArrowRight className="h-3 w-3 rtl:rotate-180" />
               </div>
             </button>
           </div>
@@ -748,7 +748,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                     <span>{isRtl ? 'جاري فحص خوادم ديسكورد المرتبطة بحسابك...' : 'Scanning your Discord servers...'}</span>
                   </div>
                 ) : discordServers.length > 0 ? (
-                  <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                  <div className="space-y-2 max-h-[240px] overflow-y-auto pe-1">
                     {discordServers.map((srv) => {
                       const key = `discord:${srv.serverId}`;
                       const busy = enteringTargetKey === key;
@@ -839,7 +839,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                     <span>{isRtl ? 'جاري البحث عن مجموعات تيلغرام...' : 'Checking your Telegram groups...'}</span>
                   </div>
                 ) : telegramGroups.length > 0 ? (
-                  <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                  <div className="space-y-2 max-h-[240px] overflow-y-auto pe-1">
                     {telegramGroups.map((grp) => {
                       const key = `telegram:${grp.groupId}`;
                       const busy = enteringTargetKey === key;
@@ -950,7 +950,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                         ? `اعتماد الاختيار (${totalSelectedCount}) ودخول مساحة العمل (${selectedCommunityMode === 'unified' ? 'موحدة' : 'منفصلة'})`
                         : `Confirm ${totalSelectedCount} Selected (${selectedCommunityMode === 'unified' ? 'Unified' : 'Separate'}) & Enter`}
                     </span>
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-4 w-4 rtl:rotate-180" />
                   </>
                 )}
               </button>
@@ -1082,7 +1082,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                 <span>{isRtl ? 'جاري البحث عن خوادمك ومجموعاتك...' : 'Loading your verified servers & groups...'}</span>
               </div>
             ) : filteredMemberCommunities.length > 0 ? (
-              <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-[280px] overflow-y-auto pe-1">
                 {filteredMemberCommunities.map((entry) => {
                   const c = entry.community;
                   const tgLabel = c.telegramGroupTitle ? `Telegram: ${c.telegramGroupTitle}` : null;
@@ -1128,7 +1128,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                                 ? 'دخول المجتمع'
                                 : 'Enter Community'}
                         </span>
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
                       </button>
                     </div>
                   );
@@ -1229,7 +1229,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                           ? 'المتابعة إلى مساحة العمل'
                           : 'Continue to Workspace'}
                     </span>
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-4 w-4 rtl:rotate-180" />
                   </>
                 )}
               </button>

@@ -75,7 +75,7 @@ export async function POST(req: NextRequest, _context?: any) {
         headers: {
           Authorization: `Bot ${token}`,
           'Content-Type': 'application/json',
-          'User-Agent': 'CommunityOS/1.0 (https://community-outcome.ghazghazibahaeddin.workers.dev)'
+          'User-Agent': 'CommunityOS/1.0'
         },
         body: JSON.stringify(payload)
       });

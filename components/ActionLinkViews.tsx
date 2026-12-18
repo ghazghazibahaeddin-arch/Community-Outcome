@@ -163,6 +163,7 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
   const [selectedTaskId, setSelectedTaskId] = useState<string>(activeTasks[0]?.id || '');
   const [evidenceTitle, setEvidenceTitle] = useState('');
   const [evidenceUrl, setEvidenceUrl] = useState('https://github.com/');
+  const [taskEvidenceUrls, setTaskEvidenceUrls] = useState<Record<string, string>>({});
   const [evidenceDesc, setEvidenceDesc] = useState('');
 
   // Thanks / Endorsement
@@ -172,8 +173,12 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
   const [endorseSkill, setEndorseSkill] = useState('System Architecture');
 
   // Booking
-  const [selectedExpertId, setSelectedExpertId] = useState<string>(expertProfiles[0]?.id || '');
-  const [bookingSlot, setBookingSlot] = useState<string>(expertProfiles[0]?.availableSlots?.[0] || 'Thursday 16:00 UTC');
+  const bookableExperts = useMemo(
+    () => expertProfiles.filter((ex) => !authUser || ex.memberId !== authUser.id),
+    [expertProfiles, authUser]
+  );
+  const [selectedExpertId, setSelectedExpertId] = useState<string>(bookableExperts[0]?.id || '');
+  const [bookingSlot, setBookingSlot] = useState<string>(bookableExperts[0]?.availableSlots?.[0] || '');
   const [bookingTopic, setBookingTopic] = useState('');
 
   // Review & Dispute
@@ -836,89 +841,123 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
   // 10. LIGHTWEIGHT APPOINTMENT BOOKING (link_11_booking)
   // =========================================================================
   if (link.linkType === 'link_11_booking') {
+    const activeExpert = bookableExperts.find((ex) => ex.id === selectedExpertId) || bookableExperts[0] || null;
+    const bookedSlotsForExpert = new Set(
+      appointments
+        .filter(
+          (a) =>
+            activeExpert &&
+            a.expertProfileId === activeExpert.id &&
+            (a.status === 'requested' || a.status === 'confirmed')
+        )
+        .map((a) => a.requestedSlot)
+    );
+    const availableSlotsForExpert = (activeExpert?.availableSlots || []).filter((s) => !bookedSlotsForExpert.has(s));
+    const effectiveBookingSlot =
+      bookingSlot && availableSlotsForExpert.includes(bookingSlot)
+        ? bookingSlot
+        : availableSlotsForExpert[0] || '';
+
     return (
       <div className="space-y-4">
         <GuestAuthNotice authUser={authUser} isRtl={isRtl} returnToUrl={returnToUrl} />
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!bookingTopic.trim()) return;
-            runBusy('book', async () => {
-              const ok = await onAction(
-                'book_appointment',
-                {
-                  communityId: community.id,
-                  expertProfileId: selectedExpertId || expertProfiles[0]?.id || 'exp_general',
-                  requestedSlot: bookingSlot,
-                  topic: bookingTopic.trim()
-                },
-                isRtl ? 'تم تأكيد حجز الجلسة الاستشارية بدون رسوم!' : 'Consultation slot booked cleanly!'
-              );
-              if (ok) {
-                setBookingTopic('');
-                await onRecordCompletion();
-              }
-            });
-          }}
-          className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3"
-        >
-          <h3 className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
-            <Calendar className="h-4 w-4" />
-            <span>{isRtl ? 'حجز موعد استشارة مجاني مع خبير' : 'Book Consultation Slot (Zero-Fee)'}</span>
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] text-slate-300 mb-1">{isRtl ? 'الخبير' : 'Expert'}</label>
-              <select
-                value={selectedExpertId}
-                onChange={(e) => setSelectedExpertId(e.target.value)}
-                className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-              >
-                {expertProfiles.length === 0 ? (
-                  <option value="exp_general">{community.name} Mentor</option>
-                ) : (
-                  expertProfiles.map((ex) => (
+        {bookableExperts.length === 0 ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-5 text-center text-xs text-slate-400">
+            {isRtl
+              ? 'لا يوجد خبراء متاحون للحجز في هذا المجتمع حالياً.'
+              : 'No external community experts are published for booking yet.'}
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!activeExpert || !effectiveBookingSlot || !bookingTopic.trim()) return;
+              runBusy('book', async () => {
+                const ok = await onAction(
+                  'book_appointment',
+                  {
+                    communityId: community.id,
+                    expertProfileId: activeExpert.id,
+                    requestedSlot: effectiveBookingSlot,
+                    topic: bookingTopic.trim()
+                  },
+                  isRtl ? 'تم تأكيد حجز الجلسة الاستشارية بدون رسوم!' : 'Consultation slot booked cleanly!'
+                );
+                if (ok) {
+                  setBookingTopic('');
+                  await onRecordCompletion();
+                }
+              });
+            }}
+            className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3"
+          >
+            <h3 className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
+              <Calendar className="h-4 w-4" />
+              <span>{isRtl ? 'حجز موعد استشارة مجاني مع خبير' : 'Book Consultation Slot (Zero-Fee)'}</span>
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-300 mb-1">{isRtl ? 'الخبير' : 'Expert'}</label>
+                <select
+                  value={activeExpert?.id || ''}
+                  onChange={(e) => {
+                    setSelectedExpertId(e.target.value);
+                    setBookingSlot('');
+                  }}
+                  className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  {bookableExperts.map((ex) => (
                     <option key={ex.id} value={ex.id}>
                       {userMap.get(ex.memberId)?.name || ex.memberId}
                     </option>
-                  ))
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-300 mb-1">{isRtl ? 'الموعد المتاح' : 'Available Slot'}</label>
+                {availableSlotsForExpert.length === 0 ? (
+                  <div className="rounded-md border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-300">
+                    {isRtl ? 'تم حجز كافة المواعيد المتاحة لهذا الخبير' : 'All advertised slots are booked'}
+                  </div>
+                ) : (
+                  <select
+                    value={effectiveBookingSlot}
+                    onChange={(e) => setBookingSlot(e.target.value)}
+                    className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  >
+                    {availableSlotsForExpert.map((slot) => (
+                      <option key={slot} value={slot}>
+                        {slot}
+                      </option>
+                    ))}
+                  </select>
                 )}
-              </select>
+              </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-300 mb-1">{isRtl ? 'الموعد المتاح' : 'Time Slot'}</label>
+              <label className="block text-[11px] text-slate-300 mb-1">
+                {isRtl ? 'موضوع الجلسة' : 'Consultation Topic'} <span className="text-rose-400">*</span>
+              </label>
               <input
                 type="text"
                 required
-                value={bookingSlot}
-                onChange={(e) => setBookingSlot(e.target.value)}
+                value={bookingTopic}
+                onChange={(e) => setBookingTopic(e.target.value)}
+                placeholder={isRtl ? 'مثال: مراجعة معمارية أو خطة تسليم' : 'e.g., Webhook integration review'}
                 className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
               />
             </div>
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-300 mb-1">
-              {isRtl ? 'موضوع الجلسة' : 'Consultation Topic'} <span className="text-rose-400">*</span>
-            </label>
-            <input
-              type="text"
-              required
-              value={bookingTopic}
-              onChange={(e) => setBookingTopic(e.target.value)}
-              placeholder={isRtl ? 'مثال: مراجعة معمارية أو خطة تسليم' : 'e.g., Webhook integration review'}
-              className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-            />
-          </div>
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={!authUser || busyId === 'book'}
-              className="rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
-            >
-              {busyId === 'book' ? '...' : isRtl ? 'تأكيد الحجز' : 'Confirm Booking'}
-            </button>
-          </div>
-        </form>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={!authUser || !activeExpert || !effectiveBookingSlot || busyId === 'book'}
+                className="rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                {busyId === 'book' ? '...' : isRtl ? 'تأكيد الحجز' : 'Confirm Booking'}
+              </button>
+            </div>
+          </form>
+        )}
 
         {appointments.length > 0 && (
           <div className="space-y-2">
@@ -1121,29 +1160,39 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
                       {isRtl ? 'استلام المهمة' : 'Claim Task'}
                     </button>
                   )}
-                  {t.assigneeId && t.status !== 'completed' && authUser && (
+                  {t.status === 'under_review' && (
+                    <span className="text-[11px] font-semibold text-amber-300">
+                      {isRtl ? '⏳ الإثبات مسلّم وبانتظار مراجعة المشرف' : '⏳ Evidence submitted — under review'}
+                    </span>
+                  )}
+                  {t.assigneeId && t.status !== 'completed' && t.status !== 'under_review' && authUser && (
                     <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                       <input
                         type="url"
-                        value={evidenceUrl}
-                        onChange={(e) => setEvidenceUrl(e.target.value)}
+                        value={taskEvidenceUrls[t.id] ?? ''}
+                        onChange={(e) => setTaskEvidenceUrls((prev) => ({ ...prev, [t.id]: e.target.value }))}
                         placeholder="https://github.com/..."
                         className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                       />
                       <button
                         type="button"
-                        disabled={busyId === `comp_${t.id}`}
+                        disabled={busyId === `comp_${t.id}` || !(taskEvidenceUrls[t.id] || '').trim()}
                         onClick={() =>
                           runBusy(`comp_${t.id}`, async () => {
+                            const submittedUrl = (taskEvidenceUrls[t.id] || '').trim();
+                            if (!submittedUrl) return;
                             const ok = await onAction(
                               'complete_task',
-                              { taskId: t.id, evidenceUrl: evidenceUrl.trim(), description: `Delivered via Action Link (${link.slug})` },
+                              { taskId: t.id, evidenceUrl: submittedUrl, description: `Delivered via Action Link (${link.slug})` },
                               isRtl ? 'تم تسليم الدليل وإرساله للمراجعة!' : 'Deliverable submitted for verification!'
                             );
-                            if (ok) await onRecordCompletion();
+                            if (ok) {
+                              setTaskEvidenceUrls((prev) => ({ ...prev, [t.id]: '' }));
+                              await onRecordCompletion();
+                            }
                           })
                         }
-                        className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                        className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
                       >
                         {isRtl ? 'تسليم الدليل' : 'Submit Evidence'}
                       </button>
@@ -1524,10 +1573,14 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
           {!isReferral && (
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                {isRtl ? 'رمز الدعوة الخاص (اختياري)' : 'Invite Code (optional)'}
+                {link.requireInviteCode
+                  ? isRtl ? 'رمز الدعوة (إلزامي)' : 'Invite Code (Required)'
+                  : isRtl ? 'رمز الدعوة الخاص (اختياري)' : 'Invite Code (optional)'}
+                {link.requireInviteCode && <span className="text-rose-400 ms-1">*</span>}
               </label>
               <input
                 type="text"
+                required={Boolean(link.requireInviteCode)}
                 value={inviteCode}
                 onChange={(e) => setInviteCode(e.target.value)}
                 placeholder="DEVFORGE-2026"
@@ -1539,7 +1592,7 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
           <div className="flex justify-end">
             <button
               type="button"
-              disabled={!authUser || !acceptedRules || busyId === 'join'}
+              disabled={!authUser || !acceptedRules || (Boolean(link.requireInviteCode) && !inviteCode.trim()) || busyId === 'join'}
               onClick={() =>
                 runBusy('join', async () => {
                   const ok = inviteCode.trim()
@@ -1566,52 +1619,61 @@ export const ActionLinkViews: React.FC<ActionLinkViewProps> = ({
   // 17. MANUAL REQUEST STATUS UPDATE (link_19_status_update)
   // =========================================================================
   if (link.linkType === 'link_19_status_update') {
+    const editableRequests = requests.filter((r) => isOwnerOrStaff || (authUser && r.creatorId === authUser.id));
     return (
       <div className="space-y-3">
         <GuestAuthNotice authUser={authUser} isRtl={isRtl} returnToUrl={returnToUrl} />
-        {requests.map((r) => (
-          <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-white">{r.title}</span>
-              <span className="rounded bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-mono text-indigo-300">
-                {r.status}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={statusNotes[r.id] || ''}
-                onChange={(e) => setStatusNotes((p) => ({ ...p, [r.id]: e.target.value }))}
-                placeholder={isRtl ? 'ملاحظة التحديث...' : 'Optional status note...'}
-                className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
-              />
-              {(['open', 'in_progress', 'completed', 'closed'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  disabled={!authUser || busyId === `${r.id}_${st}`}
-                  onClick={() =>
-                    runBusy(`${r.id}_${st}`, async () => {
-                      const ok = await onAction(
-                        'update_request_status',
-                        { requestId: r.id, status: st, notes: statusNotes[r.id] || `Updated via /l/${link.slug}` },
-                        isRtl ? 'تم تحديث حالة الطلب.' : `Request updated to ${st}.`
-                      );
-                      if (ok) await onRecordCompletion();
-                    })
-                  }
-                  className={`rounded px-2.5 py-1 text-[11px] font-semibold border ${
-                    r.status === st
-                      ? 'border-indigo-500 bg-indigo-600 text-white'
-                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-indigo-400'
-                  } disabled:opacity-40`}
-                >
-                  {st.replace('_', ' ')}
-                </button>
-              ))}
-            </div>
+        {editableRequests.length === 0 ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 text-xs text-slate-400">
+            {isRtl
+              ? 'تحديث حالة الطلبات متاح فقط لمنشئ الطلب أو مشرفي ومالكي المجتمع.'
+              : 'Request status updates are restricted to the request creator or community staff.'}
           </div>
-        ))}
+        ) : (
+          editableRequests.map((r) => (
+            <div key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-white">{r.title}</span>
+                <span className="rounded bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-mono text-indigo-300">
+                  {r.status}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={statusNotes[r.id] || ''}
+                  onChange={(e) => setStatusNotes((p) => ({ ...p, [r.id]: e.target.value }))}
+                  placeholder={isRtl ? 'ملاحظة التحديث...' : 'Optional status note...'}
+                  className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                />
+                {(['open', 'in_progress', 'completed', 'closed'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    disabled={!authUser || busyId === `${r.id}_${st}`}
+                    onClick={() =>
+                      runBusy(`${r.id}_${st}`, async () => {
+                        const ok = await onAction(
+                          'update_request_status',
+                          { requestId: r.id, status: st, notes: statusNotes[r.id] || `Updated via /l/${link.slug}` },
+                          isRtl ? 'تم تحديث حالة الطلب.' : `Request updated to ${st}.`
+                        );
+                        if (ok) await onRecordCompletion();
+                      })
+                    }
+                    className={`rounded px-2.5 py-1 text-[11px] font-semibold border ${
+                      r.status === st
+                        ? 'border-indigo-500 bg-indigo-600 text-white'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-indigo-400'
+                    } disabled:opacity-40`}
+                  >
+                    {st.replace('_', ' ')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))
+        )}
       </div>
     );
   }

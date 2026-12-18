@@ -527,11 +527,17 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             <div>
               <div className="font-bold">
                 {checkoutNotice === 'success'
-                  ? 'Whop Checkout Completed — Verifying Live Webhook Sync'
-                  : 'Returned from Whop Checkout'}
+                  ? isRtl
+                    ? 'تم إكمال الدفع عبر Whop — جاري التحقق من مزامنة Webhook'
+                    : 'Whop Checkout Completed — Verifying Live Webhook Sync'
+                  : isRtl
+                    ? 'تمت العودة من صفحة الدفع في Whop'
+                    : 'Returned from Whop Checkout'}
               </div>
               <div className="text-indigo-200/80 mt-0.5">
-                If your Pro upgrade does not appear within a few seconds, click Refresh Billing Status to confirm webhook activation.
+                {isRtl
+                  ? 'إذا لم تظهر ترقية Pro خلال ثوانٍ، اضغط «تحديث الحالة» لتأكيد التفعيل الفوري عبر Webhook.'
+                  : 'If your Pro upgrade does not appear within a few seconds, click Refresh Billing Status to confirm webhook activation.'}
               </div>
             </div>
           </div>
@@ -542,7 +548,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               disabled={isVerifyingBilling}
               className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
             >
-              Refresh Status
+              {isRtl ? 'تحديث الحالة' : 'Refresh Status'}
             </button>
             {onDismissCheckoutNotice && (
               <button type="button" onClick={onDismissCheckoutNotice} className="text-slate-400 hover:text-white px-1.5">
@@ -557,9 +563,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-xs text-amber-200 flex items-start gap-2.5">
           <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <div className="font-bold">Subscription Payment Past Due</div>
+            <div className="font-bold">
+              {isRtl ? 'دفعة الاشتراك متأخرة عن السداد' : 'Subscription Payment Past Due'}
+            </div>
             <div className="text-amber-200/80 mt-0.5">
-              Update your payment method in Whop to prevent your workspace from reverting to Free Starter limits.
+              {isRtl
+                ? 'حدّث وسيلة الدفع في Whop لمنع رجوع مساحة العمل تلقائياً إلى حدود الخطة المجانية.'
+                : 'Update your payment method in Whop to prevent your workspace from reverting to Free Starter limits.'}
             </div>
           </div>
         </div>
@@ -569,15 +579,31 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         <div className="rounded-xl border border-sky-500/40 bg-sky-950/30 p-4 text-xs text-sky-200 flex items-start gap-2.5">
           <Clock className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
           <div>
-            <div className="font-bold">Subscription Canceled — Paid-Through Access Active</div>
+            <div className="font-bold">
+              {isRtl ? 'تم إلغاء التجديد — الوصول المدفوع سارٍ حتى نهاية الفترة' : 'Subscription Canceled — Paid-Through Access Active'}
+            </div>
             <div className="text-sky-200/80 mt-0.5">
-              Community Pro remains active until{' '}
-              <strong>
-                {effectiveWorkspace?.currentPeriodEnd
-                  ? new Date(effectiveWorkspace.currentPeriodEnd).toLocaleDateString()
-                  : 'end of period'}
-              </strong>
-              , after which your workspace cleanly reverts to Free Starter without deleting any data.
+              {isRtl ? (
+                <>
+                  تبقى باقة Community Pro مفعلة حتى{' '}
+                  <strong>
+                    {effectiveWorkspace?.currentPeriodEnd
+                      ? new Date(effectiveWorkspace.currentPeriodEnd).toLocaleDateString()
+                      : 'نهاية الفترة الحالية'}
+                  </strong>
+                  ، وبعدها تعود مساحة العمل إلى الخطة المجانية بسلاسة دون حذف أي بيانات.
+                </>
+              ) : (
+                <>
+                  Community Pro remains active until{' '}
+                  <strong>
+                    {effectiveWorkspace?.currentPeriodEnd
+                      ? new Date(effectiveWorkspace.currentPeriodEnd).toLocaleDateString()
+                      : 'end of period'}
+                  </strong>
+                  , after which your workspace cleanly reverts to Free Starter without deleting any data.
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -588,10 +614,14 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
           <div>
             <div className="font-bold">
-              Workspace Monthly Active Members Cap Reached ({membersUsed}/{membersMax})
+              {isRtl
+                ? `تم الوصول إلى حد الأعضاء النشطين شهرياً (${membersUsed}/${membersMax})`
+                : `Workspace Monthly Active Members Cap Reached (${membersUsed}/${membersMax})`}
             </div>
             <div className="text-rose-200/80 mt-0.5">
-              Already-counted members keep access, but new uncounted members cannot be activated until next month or until you upgrade to Community Pro (1,000 MAM).
+              {isRtl
+                ? 'يحتفظ الأعضاء المحتسبون حالياً بوصولهم، ولا يمكن تفعيل أعضاء جدد غير محتسبين حتى الشهر القادم أو الترقية إلى Community Pro (1,000 عضو شهرياً).'
+                : 'Already-counted members keep access, but new uncounted members cannot be activated until next month or until you upgrade to Community Pro (1,000 MAM).'}
             </div>
           </div>
         </div>
@@ -602,10 +632,14 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
           <div>
             <div className="font-bold">
-              Approaching Monthly Active Members Limit ({membersUsed}/{membersMax} · {workspaceSummary.mamPercentage}%)
+              {isRtl
+                ? `الاقتراب من حد الأعضاء النشطين شهرياً (${membersUsed}/${membersMax} · ${workspaceSummary.mamPercentage}%)`
+                : `Approaching Monthly Active Members Limit (${membersUsed}/${membersMax} · ${workspaceSummary.mamPercentage}%)`}
             </div>
             <div className="text-amber-200/80 mt-0.5">
-              Upgrade to Community Pro to expand capacity to 1,000 Monthly Active Members across your workspace.
+              {isRtl
+                ? 'قم بالترقية إلى Community Pro لرفع السعة إلى 1,000 عضو نشط شهرياً عبر مساحة العمل.'
+                : 'Upgrade to Community Pro to expand capacity to 1,000 Monthly Active Members across your workspace.'}
             </div>
           </div>
         </div>
@@ -615,9 +649,15 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-xs text-amber-200 flex items-start gap-2.5">
           <PauseCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <div className="font-bold">Workspace Usage Exceeds Free Plan Caps (Zero Data Deleted)</div>
+            <div className="font-bold">
+              {isRtl
+                ? 'الاستخدام يتجاوز حدود الباقة المجانية (لم يتم حذف أي بيانات)'
+                : 'Workspace Usage Exceeds Free Plan Caps (Zero Data Deleted)'}
+            </div>
             <div className="text-amber-200/80 mt-0.5">
-              All communities, members, and historical data are preserved. Extra Telegram groups or Discord servers beyond 1 are paused until you re-activate Pro or switch which connection is active below.
+              {isRtl
+                ? 'جميع المجتمعات والأعضاء والبيانات محفوظة بالكامل. أي مجموعات تيلغرام أو خوادم ديسكورد تتجاوز الحد (1) تبقى متوقفة مؤقتاً حتى إعادة تفعيل Pro أو اختيار الاتصال النشط أدناه.'
+                : 'All communities, members, and historical data are preserved. Extra Telegram groups or Discord servers beyond 1 are paused until you re-activate Pro or switch which connection is active below.'}
             </div>
           </div>
         </div>
@@ -755,17 +795,17 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </div>
             <div className="text-[11px] font-mono text-slate-400 tabular-nums">
               {isPro
-                ? `${cancelAtPeriodEnd ? 'Ends' : 'Renews'} ${
+                ? `${cancelAtPeriodEnd ? (isRtl ? 'ينتهي' : 'Ends') : (isRtl ? 'يتجدد' : 'Renews')} ${
                     activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd
                       ? new Date(activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd || '').toLocaleDateString()
-                      : 'Monthly'
+                      : isRtl ? 'شهرياً' : 'Monthly'
                   }`
-                : '100 MAM · 1 TG · 1 DC · 1 Comm'}
+                : isRtl ? '100 عضو · 1 تيلغرام · 1 ديسكورد · 1 مجتمع' : '100 MAM · 1 TG · 1 DC · 1 Comm'}
             </div>
             <div className="text-[10px] font-mono text-slate-500">
-              Pricing Source:{' '}
+              {isRtl ? 'مصدر التسعير:' : 'Pricing Source:'}{' '}
               <span className={livePricing.priceSource === 'whop_live' ? 'text-emerald-400' : 'text-amber-300'}>
-                {livePricing.priceSource}
+                {livePricing.priceSource === 'whop_live' ? (isRtl ? 'Whop المباشر' : 'whop_live') : livePricing.priceSource}
               </span>
             </div>
             <button
@@ -841,12 +881,14 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Owner exempt from MAM · TG + DC linked under one user counts as 1 MAM · Never decrements mid-month.
+                  {isRtl
+                    ? 'المالك معفى من العد · حساب تيلغرام + ديسكورد المرتبطان بنفس المستخدم يُحسبان كعضو واحد فقط شهرياً.'
+                    : 'Owner exempt from MAM · TG + DC linked under one user counts as 1 MAM · Never decrements mid-month.'}
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <CreditCard className="h-4 w-4 text-emerald-400" />
-                <span>Official Whop Checkout + Webhooks</span>
+                <span>{isRtl ? 'بوابة الدفع الرسمية Whop + Webhooks' : 'Official Whop Checkout + Webhooks'}</span>
               </div>
             </div>
 
@@ -970,18 +1012,24 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 {(ownedTelegramGroups.length > 0 || ownedDiscordServers.length > 0) && (
                   <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white">Active Workspace Connections</span>
+                      <span className="font-bold text-white">
+                        {isRtl ? 'الاتصالات النشطة في مساحة العمل' : 'Active Workspace Connections'}
+                      </span>
                       <button
                         type="button"
                         disabled={isSavingConnections}
                         onClick={handleSaveActiveConnections}
                         className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
                       >
-                        {isSavingConnections ? 'Saving...' : 'Save Active Connections'}
+                        {isSavingConnections
+                          ? isRtl ? 'جاري الحفظ...' : 'Saving...'
+                          : isRtl ? 'حفظ الاتصالات النشطة' : 'Save Active Connections'}
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      Select which Telegram groups (max {telegramMax}) and Discord servers (max {discordMax}) remain active; extras stay paused without deleting data.
+                      {isRtl
+                        ? `اختر مجموعات تيلغرام (الحد ${telegramMax}) وخوادم ديسكورد (الحد ${discordMax}) التي تبقى نشطة؛ الاتصالات الإضافية تتوقف مؤقتاً دون حذف أي بيانات.`
+                        : `Select which Telegram groups (max ${telegramMax}) and Discord servers (max ${discordMax}) remain active; extras stay paused without deleting data.`}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {ownedTelegramGroups.map((g) => {
@@ -997,7 +1045,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                                 : 'border-slate-700 bg-slate-900 text-slate-400'
                             }`}
                           >
-                            TG: {g.title} · {isActive ? 'ACTIVE' : 'PAUSED'}
+                            TG: {g.title} · {isActive ? (isRtl ? 'نشط' : 'ACTIVE') : (isRtl ? 'متوقف مؤقتاً' : 'PAUSED')}
                           </button>
                         );
                       })}
@@ -1014,7 +1062,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                                 : 'border-slate-700 bg-slate-900 text-slate-400'
                             }`}
                           >
-                            DC: {s.title} · {isActive ? 'ACTIVE' : 'PAUSED'}
+                            DC: {s.title} · {isActive ? (isRtl ? 'نشط' : 'ACTIVE') : (isRtl ? 'متوقف مؤقتاً' : 'PAUSED')}
                           </button>
                         );
                       })}
@@ -1124,7 +1172,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     / {isRtl ? 'شهرياً لمساحة العمل' : 'workspace'}
                   </span>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-700 text-slate-400">
-                    {livePricing.priceSource === 'whop_live' ? 'Whop Live Price' : 'Fallback Unverified'}
+                    {livePricing.priceSource === 'whop_live'
+                      ? isRtl ? 'سعر Whop المباشر' : 'Whop Live Price'
+                      : isRtl ? 'سعر احتياطي غير مؤكد' : 'Fallback Unverified'}
                   </span>
                 </div>
 
@@ -1180,7 +1230,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 ) : isPro ? (
                   <div className="space-y-2">
                     <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-2.5 text-center text-xs text-amber-300 font-mono">
-                      ✓ Community Pro ({livePricing.formattedPrice}) is active for {selectedTarget?.label || community.name}
+                      {isRtl
+                        ? `✓ باقة Community Pro (${livePricing.formattedPrice}) مفعلة لـ ${selectedTarget?.label || community.name}`
+                        : `✓ Community Pro (${livePricing.formattedPrice}) is active for ${selectedTarget?.label || community.name}`}
                     </div>
                     <a
                       href="https://whop.com/hub"
@@ -1203,12 +1255,12 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       <Sparkles className="h-4 w-4 shrink-0" />
                       <span className="truncate">
                         {isStartingCheckout
-                          ? 'Preparing Whop Checkout...'
+                          ? isRtl ? 'جاري تجهيز صفحة الدفع عبر Whop...' : 'Preparing Whop Checkout...'
                           : isRtl
                             ? `ترقية "${selectedTarget?.label || community.name}" عبر Whop — ${livePricing.formattedPrice}`
                             : `Upgrade "${selectedTarget?.label || community.name}" — ${livePricing.formattedPrice}`}
                       </span>
-                      <ArrowRight className="h-4 w-4 shrink-0" />
+                      <ArrowRight className="h-4 w-4 shrink-0 rtl:rotate-180" />
                     </button>
                     <p className="text-[11px] text-center text-slate-400">
                       {isRtl
@@ -1231,9 +1283,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               <div className="h-9 w-9 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
                 <Users className="h-5 w-5" />
               </div>
-              <h4 className="text-sm font-bold text-white">Shareable Member Passports</h4>
+              <h4 className="text-sm font-bold text-white">
+                {isRtl ? 'جوازات أعضاء قابلة للمشاركة' : 'Shareable Member Passports'}
+              </h4>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Every member has a public URL showcasing only verified peer-reviewed skills and contributions.
+                {isRtl
+                  ? 'يمتلك كل عضو رابطاً عاماً يعرض فقط المهارات والمساهمات التي تم التحقق منها ومراجعتها.'
+                  : 'Every member has a public URL showcasing only verified peer-reviewed skills and contributions.'}
               </p>
               <div className="pt-2">
                 <a
@@ -1242,7 +1298,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-400 hover:text-indigo-300 font-mono"
                 >
-                  <span>Preview Public Passport</span>
+                  <span>{isRtl ? 'معاينة الجواز العام' : 'Preview Public Passport'}</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
@@ -1252,9 +1308,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               <div className="h-9 w-9 rounded-lg bg-amber-600/20 border border-amber-500/30 flex items-center justify-center text-amber-400">
                 <Sparkles className="h-5 w-5" />
               </div>
-              <h4 className="text-sm font-bold text-white">Public Verified Outcomes</h4>
+              <h4 className="text-sm font-bold text-white">
+                {isRtl ? 'سجل النتائج العامة الموثقة' : 'Public Verified Outcomes'}
+              </h4>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Showcase deliverables and verified achievements to prospective partners, sponsors, and contributors.
+                {isRtl
+                  ? 'اعرض المخرجات والإنجازات الموثقة أمام الشركاء والرعاة والأعضاء الجدد.'
+                  : 'Showcase deliverables and verified achievements to prospective partners, sponsors, and contributors.'}
               </p>
               <div className="pt-2">
                 {previewOutcomeId ? (
@@ -1264,12 +1324,16 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 font-mono"
                   >
-                    <span>Preview Public Outcome</span>
+                    <span>{isRtl ? 'معاينة النتيجة العامة' : 'Preview Public Outcome'}</span>
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-500">
-                    <span>No verified public outcome yet — review a deliverable to publish</span>
+                    <span>
+                      {isRtl
+                        ? 'لا توجد نتيجة عامة موثقة بعد — راجع أول مساهمة لنشرها'
+                        : 'No verified public outcome yet — review a deliverable to publish'}
+                    </span>
                   </span>
                 )}
               </div>
@@ -1279,9 +1343,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               <div className="h-9 w-9 rounded-lg bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
                 <Share2 className="h-5 w-5" />
               </div>
-              <h4 className="text-sm font-bold text-white">Community Referral Links</h4>
+              <h4 className="text-sm font-bold text-white">
+                {isRtl ? 'روابط إحالة ودعوة المجتمع' : 'Community Referral Links'}
+              </h4>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Track referral clicks and member conversions across Discord and Telegram communities.
+                {isRtl
+                  ? 'تتبّع النقرات وتحوّل الأعضاء الجدد عبر مجتمعات ديسكورد وتيلغرام.'
+                  : 'Track referral clicks and member conversions across Discord and Telegram communities.'}
               </p>
               <div className="pt-2">
                 <button
@@ -1292,12 +1360,12 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   {copiedLink ? (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                      <span className="text-emerald-400 font-mono">Copied Link!</span>
+                      <span className="text-emerald-400 font-mono">{isRtl ? 'تم نسخ الرابط!' : 'Copied Link!'}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="h-3.5 w-3.5 text-indigo-400" />
-                      <span>Copy Referral Link</span>
+                      <span>{isRtl ? 'نسخ رابط الدعوة' : 'Copy Referral Link'}</span>
                     </>
                   )}
                 </button>

@@ -18,7 +18,6 @@ import {
   UserCheck,
   Bot,
   CreditCard,
-  MonitorSmartphone,
   Lock,
   ArrowRight,
   CalendarClock,
@@ -43,7 +42,7 @@ interface CommandPaletteProps {
   tasks: PlanTask[];
   isOwnerOrAdmin: boolean;
   onSelectCommunity: (id: string) => void;
-  onNavigate: (mode: WorkspaceMode, options?: { tab?: string; ownerSection?: 'operations' | 'connect' | 'pricing'; memberSubTab?: string }) => void;
+  onNavigate: (mode: WorkspaceMode, options?: { tab?: string; ownerSection?: 'operations' | 'connect'; memberSubTab?: string }) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -125,14 +124,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: isRtl ? 'احجز جلسة استشارة 1:1 أو انشر ساعاتك المكتبية' : 'Book 1:1 mentorship slots or publish expert availability',
         icon: CalendarClock,
         onSelect: () => onNavigate('modules', { tab: 'experts' })
-      },
-      {
-        id: 'nav_devices',
-        group: isRtl ? 'تنقل سريع' : 'Quick Jump',
-        title: isRtl ? 'مركز الكمبيوتر والهاتف' : 'PC & Mobile Access Hub',
-        subtitle: isRtl ? 'كود ربط سريع وتبديل تخطيط الشاشة' : '1-tap /connect codes & layout preview',
-        icon: MonitorSmartphone,
-        onSelect: () => onNavigate('devices')
       },
       {
         id: 'nav_privacy',

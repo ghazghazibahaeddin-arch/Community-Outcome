@@ -71,6 +71,23 @@ export const ExpertsBookingSection: React.FC<ExpertsBookingSectionProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  React.useEffect(() => {
+    setSelectedExpertId('');
+    setRequestedSlot('');
+    setTopic('');
+    setIsEditingProfile(false);
+    setFeedback(null);
+    setDeclaredSkills(
+      myProfile?.declaredSkills?.join(', ') ||
+        currentUser.passport?.skills?.map((s) => s.name).join(', ') ||
+        'TypeScript, Community Ops'
+    );
+    setExperienceBio(myProfile?.experienceBio || currentUser.passport?.biography || '');
+    setHoursPerWeek(myProfile?.availableHoursPerWeek || 4);
+    setAvailableSlotsText(myProfile?.availableSlots?.join(', ') || 'Tue 16:00 UTC, Thu 18:00 UTC');
+    setCategoriesText(myProfile?.assistanceCategories?.join(', ') || 'Architecture, Code Review, Governance');
+  }, [community.id, myProfile?.id]);
+
   const getMemberName = (memberId: string) =>
     users.find((u) => u.id === memberId)?.name || memberId;
 
@@ -400,18 +417,34 @@ export const ExpertsBookingSection: React.FC<ExpertsBookingSectionProps> = ({
                 {isRtl ? 'اختر الموعد المتاح' : 'Preferred Slot'}
               </label>
               <select
-                value={requestedSlot || selectedExpert.availableSlots[0] || ''}
+                value={requestedSlot}
                 onChange={(e) => setRequestedSlot(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
               >
-                {(selectedExpert.availableSlots.length > 0
-                  ? selectedExpert.availableSlots
-                  : ['Thu 16:00 UTC', 'Fri 18:00 UTC']
-                ).map((slot) => (
-                  <option key={slot} value={slot}>
-                    {slot}
-                  </option>
-                ))}
+                {(() => {
+                  const takenSlots = new Set(
+                    commAppointments
+                      .filter(
+                        (a) =>
+                          a.expertProfileId === selectedExpert.id &&
+                          (a.status === 'requested' || a.status === 'confirmed')
+                      )
+                      .map((a) => a.requestedSlot)
+                  );
+                  const freeSlots = selectedExpert.availableSlots.filter((s) => !takenSlots.has(s));
+                  if (freeSlots.length === 0) {
+                    return (
+                      <option value="" disabled>
+                        {isRtl ? 'لا توجد أوقات متاحة حالياً' : 'No unbooked slots remaining'}
+                      </option>
+                    );
+                  }
+                  return freeSlots.map((slot) => (
+                    <option key={slot} value={slot}>
+                      {slot}
+                    </option>
+                  ));
+                })()}
               </select>
             </div>
 
@@ -512,16 +545,32 @@ export const ExpertsBookingSection: React.FC<ExpertsBookingSectionProps> = ({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedExpertId(expert.id);
-                      setRequestedSlot(expert.availableSlots[0] || 'Thu 16:00 UTC');
-                    }}
-                    className="w-full rounded-lg bg-indigo-600/20 border border-indigo-500/40 px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-600/30 transition-colors"
-                  >
-                    {isRtl ? 'احجز جلسة 1:1' : 'Book 1:1 Session'}
-                  </button>
+                  {expert.memberId === currentUser.id ? (
+                    <div className="w-full rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 text-center text-xs font-semibold text-emerald-300">
+                      {isRtl ? 'ملفك كخبير' : 'Your Expert Profile'}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const taken = new Set(
+                          commAppointments
+                            .filter(
+                              (a) =>
+                                a.expertProfileId === expert.id &&
+                                (a.status === 'requested' || a.status === 'confirmed')
+                            )
+                            .map((a) => a.requestedSlot)
+                        );
+                        const firstFree = expert.availableSlots.find((s) => !taken.has(s)) || '';
+                        setSelectedExpertId(expert.id);
+                        setRequestedSlot(firstFree);
+                      }}
+                      className="w-full rounded-lg bg-indigo-600/20 border border-indigo-500/40 px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-600/30 transition-colors"
+                    >
+                      {isRtl ? 'احجز جلسة 1:1' : 'Book 1:1 Session'}
+                    </button>
+                  )}
                 </div>
               );
             })}

@@ -68,7 +68,10 @@ export const PLAN_DEFINITIONS: Record<PlanTier, PlanEntitlements> = {
     customBranding: false,
     apiWebhooksAuditLogs: false,
     advancedWorkflowsPermissions: false,
-    showPoweredByBadge: true
+    showPoweredByBadge: true,
+    customChallenges: false,
+    customBadges: false,
+    advancedGamificationAnalytics: false
   },
   pro: {
     tier: 'pro',
@@ -88,6 +91,9 @@ export const PLAN_DEFINITIONS: Record<PlanTier, PlanEntitlements> = {
     customBranding: true,
     apiWebhooksAuditLogs: true,
     advancedWorkflowsPermissions: true,
-    showPoweredByBadge: false
+    showPoweredByBadge: false,
+    customChallenges: true,
+    customBadges: true,
+    advancedGamificationAnalytics: true
   }
 };

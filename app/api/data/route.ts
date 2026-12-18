@@ -45,6 +45,25 @@ import {
   sendTelegramDirectMessage,
   syncDiscordMemberRoles
 } from '@/lib/services/botDomainService';
+import {
+  awardCustomBadgeToMember,
+  buildCommunityExperienceState,
+  completeDailyQuest,
+  createOwnerChallenge,
+  createOwnerCommunityTeam,
+  createOwnerCustomBadge,
+  evaluateAndAwardBadges,
+  exportCommunityExperienceCsv,
+  getPublicAchievementCardSummary,
+  giveMemberKudos,
+  joinCommunityChallenge,
+  performDailyCheckIn,
+  requestOrRefreshMeetMatch,
+  respondMeetMatch,
+  submitQotdAnswer,
+  updateMemberExperiencePreferences,
+  updateOwnerExperienceSettings
+} from '@/lib/services/experienceService';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { BotServiceSettings, Community, User, UserRole } from '@/lib/types';
 
@@ -56,10 +75,16 @@ function sanitizeCsvCell(val: unknown): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
-function redactUserForViewer(u: User, viewer: User | null, isStaffViewer: boolean): User {
+function redactUserForViewer(
+  u: User,
+  viewer: User | null,
+  isStaffViewer: boolean,
+  includePrivateEmail = false
+): User {
   const isSelf = Boolean(viewer && viewer.id === u.id);
+  const canSeeEmail = isSelf || viewer?.platformRole === 'platform_admin' || includePrivateEmail;
   if (isSelf || isStaffViewer) {
-    return u;
+    return canSeeEmail ? u : { ...u, email: '' };
   }
   const privacy = u.privacy || {
     showBio: true,
@@ -174,7 +199,8 @@ export async function GET(req: NextRequest, _context?: any) {
             .filter((c) => userCommunityIds.has(c.id) || c.ownerId === target.id)
             .map((c) => ({ id: c.id, name: c.name, slug: c.slug, avatar: c.avatar, branding: c.branding })),
           entitlements: primaryEnt,
-          branding: primaryComm?.branding || null
+          branding: primaryComm?.branding || null,
+          achievementSummary: getPublicAchievementCardSummary(target.id)
         }
       });
     }
@@ -303,7 +329,8 @@ export async function GET(req: NextRequest, _context?: any) {
           plans: [],
           appointments: [],
           billingTargets: [],
-          activeScopeKey: null
+          activeScopeKey: null,
+          experienceState: null
         }
       });
     }
@@ -401,7 +428,7 @@ export async function GET(req: NextRequest, _context?: any) {
       ? Boolean(rawEntitlements?.advancedAnalytics)
       : communityId === 'all'
         ? getBillingWorkspaceSummary(authUser.id).effectiveTier === 'pro'
-        : true;
+        : false;
     const analyticsRestricted = Boolean(communityId && (!hasAdvancedAnalytics || !isStaffViewer));
 
     const rawAnalytics = computeCommunityAnalytics(currentCommunity ? currentCommunity.id : '');
@@ -435,7 +462,7 @@ export async function GET(req: NextRequest, _context?: any) {
     }
 
     const rawUsers = dbOperations.getUsers().filter((u) => scopedUserIds.has(u.id));
-    const users = rawUsers.map((u) => redactUserForViewer(u, authUser, isStaffViewer));
+    const users = rawUsers.map((u) => redactUserForViewer(u, authUser, isStaffViewer, isAdminOrOwner));
 
     const requests = communityId ? dbOperations.getRequests(communityId).filter((r) => inTenantScope(r.communityId)) : [];
     const offers = communityId ? dbOperations.getOffers(undefined, communityId).filter((o) => inTenantScope(o.communityId)) : [];
@@ -448,7 +475,10 @@ export async function GET(req: NextRequest, _context?: any) {
       : [];
     const knowledge = communityId ? dbOperations.getKnowledge(communityId).filter((k) => inTenantScope(k.communityId)) : [];
     const disputes = communityId ? dbOperations.getDisputes(communityId).filter((d) => inTenantScope(d.communityId)) : [];
-    const agentKits = communityId ? dbOperations.getAgentKits(communityId).filter((a) => inTenantScope(a.communityId)) : [];
+    const agentKits =
+      communityId && isStaffViewer
+        ? dbOperations.getAgentKits(communityId).filter((a) => inTenantScope(a.communityId))
+        : [];
 
     const auditLogs = isStaffViewer
       ? dbOperations.getAuditLogs(communityId).filter((a) => inTenantScope(a.communityId))
@@ -477,8 +507,8 @@ export async function GET(req: NextRequest, _context?: any) {
     const outboundWebhooks = isAdminOrOwner && communityId !== 'all' ? dbOperations.getOutboundWebhooks(communityId) : [];
     const webhookDeliveries = isAdminOrOwner && communityId !== 'all' ? dbOperations.getWebhookDeliveries(communityId) : [];
 
-    const discordTests = isStaffViewer ? dbOperations.getDiscordTests() : [];
-    const miniAppTests = isStaffViewer ? dbOperations.getMiniAppTests() : [];
+    const discordTests: typeof db.discordTests = [];
+    const miniAppTests: typeof db.miniAppTests = [];
     const ownedCommunities = accessibleCommunities.filter((c) => c.ownerId === authUser.id);
     const hasAnyOwnedCommunity = ownedCommunities.length > 0;
     const pricing = isAdminOrOwner || hasAnyOwnedCommunity ? await getWhopPlanPricing(env) : null;
@@ -561,7 +591,12 @@ export async function GET(req: NextRequest, _context?: any) {
             (isStaffViewer ||
               a.memberId === authUser.id ||
               expertProfiles.some((ep) => ep.id === a.expertProfileId && ep.memberId === authUser.id))
-        )
+        ),
+        experienceState: currentCommunity
+          ? buildCommunityExperienceState(currentCommunity.id, authUser.id, {
+              includeOwnerAnalytics: isAdminOrOwner
+            })
+          : null
       }
     });
   } catch (err: unknown) {
@@ -653,13 +688,15 @@ export async function POST(req: NextRequest, _context?: any) {
       return { ok: true, communityId: cid, role };
     };
 
-    const enforceMamForMemberAction = async (commId: string): Promise<NextResponse | null> => {
+    const enforceMamForMemberAction = async (commId: string, scopeKey?: string): Promise<NextResponse | null> => {
       const targetComm = db.communities.find((c) => c.id === commId);
       if (!targetComm || targetComm.ownerId === authUser!.id) {
         return null;
       }
+      const resolvedScopeKey = scopeKey || (payload?.scopeKey ? String(payload.scopeKey).trim() || undefined : undefined);
       const mamRes = await trackMonthlyActiveMemberForCommunity({
         communityId: commId,
+        scopeKey: resolvedScopeKey,
         userId: authUser!.id,
         platform: 'web',
         explicitEnv: env
@@ -1859,6 +1896,9 @@ export async function POST(req: NextRequest, _context?: any) {
               env
             ).catch(() => {});
           }
+          if (offerComm && targetOffer.memberId) {
+            evaluateAndAwardBadges(offerComm.id, targetOffer.memberId);
+          }
         }
         break;
       }
@@ -1893,9 +1933,9 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!targetTask) {
           return NextResponse.json({ success: false, error: 'Task not found' }, { status: 404 });
         }
-        if (targetTask.status === 'completed') {
+        if (targetTask.status === 'completed' || targetTask.status === 'under_review') {
           return NextResponse.json(
-            { success: false, error: 'Task has already been completed and submitted for review.' },
+            { success: false, error: 'Task has already been completed or submitted for review.' },
             { status: 409 }
           );
         }
@@ -1906,6 +1946,8 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        const mamCompleteGuard = await enforceMamForMemberAction(targetTask.communityId);
+        if (mamCompleteGuard) return mamCompleteGuard;
         const isStaff = ['platform_admin', 'community_owner', 'admin', 'task_manager'].includes(role);
         if (targetTask.assigneeId && targetTask.assigneeId !== memberId && !isStaff) {
           return NextResponse.json(
@@ -1942,6 +1984,7 @@ export async function POST(req: NextRequest, _context?: any) {
               explicitEnv: env
             }).catch(() => {});
           }
+          evaluateAndAwardBadges(targetTask.communityId, memberId);
         }
         break;
       }
@@ -1975,8 +2018,12 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'resubmit_contribution': {
         const targetContrib = db.contributions.find((c) => c.id === payload.contributionId);
-        if (targetContrib && getUserRoleInCommunity(authUser!.id, targetContrib.communityId) === 'guest') {
-          return NextResponse.json({ success: false, error: 'Active membership required.' }, { status: 403 });
+        if (targetContrib) {
+          if (getUserRoleInCommunity(authUser!.id, targetContrib.communityId) === 'guest') {
+            return NextResponse.json({ success: false, error: 'Active membership required.' }, { status: 403 });
+          }
+          const mamResubGuard = await enforceMamForMemberAction(targetContrib.communityId);
+          if (mamResubGuard) return mamResubGuard;
         }
         const resub = dbOperations.resubmitContribution(
           String(payload.contributionId || ''),
@@ -2086,6 +2133,9 @@ export async function POST(req: NextRequest, _context?: any) {
               env
             ).catch(() => {});
           }
+          if (payload.decision === 'verified') {
+            evaluateAndAwardBadges(contrib.communityId, contrib.memberId);
+          }
         }
         break;
       }
@@ -2094,6 +2144,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const filedById = authUser!.id;
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamDisputeGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamDisputeGuard) return mamDisputeGuard;
         const disputeReason = String(payload.reason || '').trim();
         if (disputeReason.length < 4) {
           return NextResponse.json(
@@ -2168,9 +2220,9 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: 'Dispute not found' }, { status: 404 });
         }
         const role = getUserRoleInCommunity(resolverId, dispute.communityId);
-        if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
+        if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
-            { success: false, error: 'Unauthorized: only community owners or admins can resolve disputes' },
+            { success: false, error: 'Unauthorized: only community owners, admins, or moderators can resolve disputes' },
             { status: 403 }
           );
         }
@@ -2186,7 +2238,19 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        result = dbOperations.resolveDispute(payload.disputeId, resolverId, payload.resolution, payload.decision);
+        const outcomeParam =
+          payload.contributionOutcome === 'verified' ||
+          payload.contributionOutcome === 'rejected' ||
+          payload.contributionOutcome === 'keep_disputed'
+            ? payload.contributionOutcome
+            : undefined;
+        result = dbOperations.resolveDispute(
+          payload.disputeId,
+          resolverId,
+          payload.resolution,
+          payload.decision,
+          outcomeParam
+        );
         break;
       }
 
@@ -2194,6 +2258,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const creatorId = authUser!.id;
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamPollGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamPollGuard) return mamPollGuard;
         const question = String(payload.question || '').trim();
         const alternatives = Array.isArray(payload.alternatives)
           ? payload.alternatives
@@ -2224,6 +2290,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const committedById = authUser!.id;
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamCommitGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamCommitGuard) return mamCommitGuard;
         if (!String(payload.agreedWhat || '').trim()) {
           return NextResponse.json({ success: false, error: 'Commitment agreement description is required.' }, { status: 400 });
         }
@@ -2353,6 +2421,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const authorId = authUser!.id;
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamKnowGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamKnowGuard) return mamKnowGuard;
         if (Array.isArray(payload.sources)) {
           for (const src of payload.sources) {
             if (src?.url) {
@@ -2504,18 +2574,38 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!expert) {
           return NextResponse.json({ success: false, error: 'Expert profile not found' }, { status: 404 });
         }
-        const guard = requireActiveMember(expert.communityId || payload.communityId);
+        if (payload.communityId && String(payload.communityId).trim() !== expert.communityId) {
+          return NextResponse.json({ success: false, error: 'Expert profile does not belong to this community' }, { status: 403 });
+        }
+        const guard = requireActiveMember(expert.communityId);
         if (!guard.ok) return guard.res;
+        if (expert.memberId === authUser!.id) {
+          return NextResponse.json({ success: false, error: 'You cannot book a session with yourself.' }, { status: 400 });
+        }
         const mamAptGuard = await enforceMamForMemberAction(guard.communityId);
         if (mamAptGuard) return mamAptGuard;
-        if (!String(payload.requestedSlot || '').trim() || !String(payload.topic || '').trim()) {
+        const reqSlot = String(payload.requestedSlot || '').trim();
+        const reqTopic = String(payload.topic || '').trim();
+        if (!reqSlot || !reqTopic) {
           return NextResponse.json({ success: false, error: 'Slot and session topic are required' }, { status: 400 });
+        }
+        if (Array.isArray(expert.availableSlots) && expert.availableSlots.length > 0 && !expert.availableSlots.includes(reqSlot)) {
+          return NextResponse.json({ success: false, error: 'Selected slot is not available for this expert.' }, { status: 400 });
+        }
+        const slotConflict = (db.appointments || []).some(
+          (a) =>
+            a.expertProfileId === expert.id &&
+            a.requestedSlot === reqSlot &&
+            (a.status === 'requested' || a.status === 'confirmed')
+        );
+        if (slotConflict) {
+          return NextResponse.json({ success: false, error: 'This time slot has already been booked.' }, { status: 409 });
         }
         result = dbOperations.bookAppointment({
           communityId: guard.communityId,
           expertProfileId: expert.id,
-          requestedSlot: String(payload.requestedSlot).trim(),
-          topic: String(payload.topic).trim(),
+          requestedSlot: reqSlot,
+          topic: reqTopic,
           memberId: authUser!.id
         });
         break;
@@ -2524,6 +2614,8 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'upsert_expert_profile': {
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamExpGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamExpGuard) return mamExpGuard;
         const skillsArr = Array.isArray(payload.declaredSkills)
           ? payload.declaredSkills
           : String(payload.declaredSkills || '')
@@ -2799,14 +2891,14 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'simulate_discord_command': {
+        if (env.NODE_ENV === 'production' || authUser!.platformRole !== 'platform_admin') {
+          return NextResponse.json({ success: false, error: 'QA command simulation is restricted to non-production platform admins' }, { status: 403 });
+        }
         const commId = String(payload.communityId || '').trim();
         if (!commId) {
           return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
         }
         const role = getUserRoleInCommunity(authUser!.id, commId);
-        if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
-          return NextResponse.json({ success: false, error: 'Unauthorized: staff role required' }, { status: 403 });
-        }
         result = dbOperations.runDiscordCommandSimulation(
           payload.commandName,
           payload.role || role,
@@ -2818,29 +2910,16 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'run_e2e_tests': {
-        if (authUser!.platformRole !== 'platform_admin' && authUser!.platformRole !== 'community_owner') {
-          const ownsAny = db.communities.some((c) => c.ownerId === authUser!.id);
-          if (!ownsAny) {
-            return NextResponse.json({ success: false, error: 'Unauthorized: owner or admin required' }, { status: 403 });
-          }
+        if (env.NODE_ENV === 'production' || authUser!.platformRole !== 'platform_admin') {
+          return NextResponse.json({ success: false, error: 'Internal QA runner is restricted to non-production platform admins' }, { status: 403 });
         }
         result = runAllJourneyVerifications();
         break;
       }
 
       case 'set_data_mode': {
-        if (env.NODE_ENV === 'production') {
-          return NextResponse.json({ success: false, error: 'Demo sandbox switching is disabled in production' }, { status: 403 });
-        }
-        const actorId = authUser!.id;
-        const commId = String(payload.communityId || '').trim();
-        const role = commId ? getUserRoleInCommunity(actorId, commId) : 'guest';
-        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId) || authUser!.platformRole === 'platform_admin';
-        if (!isAnyOwner && !['platform_admin', 'community_owner', 'admin'].includes(role)) {
-          return NextResponse.json(
-            { success: false, error: 'Unauthorized: only community owners or admins can change platform data mode' },
-            { status: 403 }
-          );
+        if (env.NODE_ENV === 'production' || authUser!.platformRole !== 'platform_admin') {
+          return NextResponse.json({ success: false, error: 'Sandbox switching is disabled in production' }, { status: 403 });
         }
         result = dbOperations.setDataMode(payload.mode);
         break;
@@ -2862,18 +2941,8 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'restore_demo_seed': {
-        if (env.NODE_ENV === 'production') {
-          return NextResponse.json({ success: false, error: 'Restricted in production environment' }, { status: 403 });
-        }
-        const actorId = authUser!.id;
-        const commId = String(payload.communityId || '').trim();
-        const role = commId ? getUserRoleInCommunity(actorId, commId) : 'guest';
-        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId) || authUser!.platformRole === 'platform_admin';
-        if (!isAnyOwner && !['platform_admin', 'community_owner', 'admin'].includes(role)) {
-          return NextResponse.json(
-            { success: false, error: 'Unauthorized: only community owners or admins can restore demo seed' },
-            { status: 403 }
-          );
+        if (env.NODE_ENV === 'production' || authUser!.platformRole !== 'platform_admin') {
+          return NextResponse.json({ success: false, error: 'Demo seed restore is restricted in production' }, { status: 403 });
         }
         result = dbOperations.restoreDemoSeed();
         break;
@@ -3490,6 +3559,10 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!commId) {
           return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
         }
+        const comm = db.communities.find((c) => c.id === commId);
+        if (!comm) {
+          return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+        }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin', 'moderator'].includes(role)) {
           return NextResponse.json(
@@ -3498,7 +3571,8 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
         const modAction = payload.modAction || payload.moderationAction || payload.actionType || payload.decision;
-        if (!payload.targetUserId || !['warn', 'suspend', 'reinstate', 'remove'].includes(modAction)) {
+        const targetUserId = String(payload.targetUserId || '').trim();
+        if (!targetUserId || !['warn', 'suspend', 'reinstate', 'remove'].includes(modAction)) {
           return NextResponse.json(
             {
               success: false,
@@ -3507,19 +3581,41 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 400 }
           );
         }
+        if (targetUserId === comm.ownerId) {
+          return NextResponse.json(
+            { success: false, error: 'Cannot run moderation action against the community owner' },
+            { status: 403 }
+          );
+        }
+        if (targetUserId === actorId && modAction !== 'reinstate') {
+          return NextResponse.json(
+            { success: false, error: 'You cannot moderate your own account' },
+            { status: 400 }
+          );
+        }
+        const targetUser = db.users.find((u) => u.id === targetUserId);
+        const targetMem = (db.memberships || []).find((m) => m.communityId === commId && m.userId === targetUserId);
+        if (!targetUser || !targetMem) {
+          return NextResponse.json(
+            { success: false, error: 'Target user does not belong to this community' },
+            { status: 404 }
+          );
+        }
+        if (role === 'moderator' && ['admin', 'community_owner'].includes(targetMem.role)) {
+          return NextResponse.json(
+            { success: false, error: 'Moderators cannot run moderation actions against admins or owners' },
+            { status: 403 }
+          );
+        }
         result = dbOperations.moderateMember({
           communityId: commId,
-          targetUserId: payload.targetUserId,
+          targetUserId,
           actorId,
           action: modAction,
           reason: String(payload.reason || 'Moderated by community staff')
         });
-        {
-          const comm = db.communities.find((c) => c.id === commId);
-          const targetUser = db.users.find((u) => u.id === payload.targetUserId);
-          if (comm && targetUser && comm.discordConfig?.autoRoleSync !== false) {
-            await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
-          }
+        if (comm.discordConfig?.autoRoleSync !== false) {
+          await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
         }
         break;
       }
@@ -3768,22 +3864,39 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'endorse_member_skill': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamEndorseGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamEndorseGuard) return mamEndorseGuard;
         const actorId = authUser!.id;
-        if (actorId === payload.targetUserId) {
+        const targetUserId = String(payload.targetUserId || '').trim();
+        const skillName = String(payload.skillName || '').trim();
+        if (!targetUserId || !skillName) {
+          return NextResponse.json({ success: false, error: 'targetUserId and skillName are required' }, { status: 400 });
+        }
+        if (actorId === targetUserId) {
           return NextResponse.json({ success: false, error: 'You cannot endorse your own skill' }, { status: 400 });
         }
-        if (payload.communityId && getUserRoleInCommunity(actorId, String(payload.communityId)) === 'guest') {
-          return NextResponse.json({ success: false, error: 'Active verified membership required.' }, { status: 403 });
+        const comm = db.communities.find((c) => c.id === guard.communityId);
+        const targetUser = db.users.find((u) => u.id === targetUserId);
+        const targetIsActiveMember =
+          Boolean(comm && comm.ownerId === targetUserId) ||
+          (db.memberships || []).some(
+            (m) =>
+              m.communityId === guard.communityId &&
+              m.userId === targetUserId &&
+              m.moderationStatus !== 'suspended' &&
+              (!m.status || m.status === 'verified')
+          );
+        if (!targetUser || !targetIsActiveMember) {
+          return NextResponse.json(
+            { success: false, error: 'Target user must be an active verified member of this community' },
+            { status: 404 }
+          );
         }
-        result = dbOperations.endorseMemberSkill(payload.targetUserId, payload.skillName, actorId, payload.communityId);
-        {
-          const comm = payload.communityId
-            ? db.communities.find((c) => c.id === String(payload.communityId))
-            : db.communities.find((c) => c.discordConfig?.connected);
-          const targetUser = db.users.find((u) => u.id === payload.targetUserId);
-          if (comm && targetUser && comm.discordConfig?.autoRoleSync !== false) {
-            await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
-          }
+        result = dbOperations.endorseMemberSkill(targetUserId, skillName, actorId, guard.communityId);
+        if (comm && comm.discordConfig?.autoRoleSync !== false) {
+          await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
         }
         break;
       }
@@ -4030,6 +4143,8 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'create_attestation': {
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
+        const mamAttGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamAttGuard) return mamAttGuard;
         const proTrustCheck = verifyCommunityEntitlement(
           guard.communityId,
           'advanced_trustgraph',
@@ -4055,6 +4170,22 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json(
             { success: false, error: 'Mutual attestation requires a second community member' },
             { status: 400 }
+          );
+        }
+        const commObj = db.communities.find((c) => c.id === guard.communityId);
+        const partyTwoIsMember =
+          Boolean(commObj && commObj.ownerId === partyTwoId) ||
+          (db.memberships || []).some(
+            (m) =>
+              m.communityId === guard.communityId &&
+              m.userId === partyTwoId &&
+              m.moderationStatus !== 'suspended' &&
+              (!m.status || m.status === 'verified')
+          );
+        if (!partyTwoIsMember || !db.users.some((u) => u.id === partyTwoId)) {
+          return NextResponse.json(
+            { success: false, error: 'Counterparty user must be an active verified member of this community' },
+            { status: 404 }
           );
         }
         const rawLinks = Array.isArray(payload.evidenceLinks)
@@ -4399,6 +4530,258 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         saveDatabase(db);
         result = { community: comm };
+        break;
+      }
+
+      case 'experience_check_in': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = performDailyCheckIn({
+          communityId: guard.communityId,
+          userId: authUser!.id,
+          note: typeof payload.note === 'string' ? payload.note : undefined
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_complete_daily_quest': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = completeDailyQuest({
+          communityId: guard.communityId,
+          userId: authUser!.id
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_submit_qotd': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = submitQotdAnswer({
+          communityId: guard.communityId,
+          userId: authUser!.id,
+          answer: String(payload.answer || '')
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_give_kudos': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = giveMemberKudos({
+          communityId: guard.communityId,
+          fromUserId: authUser!.id,
+          toUserId: String(payload.toUserId || ''),
+          linkedEntityType: payload.linkedEntityType,
+          linkedEntityId: String(payload.linkedEntityId || ''),
+          category: payload.category || 'helpful',
+          message: String(payload.message || '')
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_join_challenge': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = joinCommunityChallenge({
+          communityId: guard.communityId,
+          challengeId: String(payload.challengeId || ''),
+          userId: authUser!.id,
+          teamId: payload.teamId ? String(payload.teamId) : undefined
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_update_member_prefs': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const pref = updateMemberExperiencePreferences({
+          communityId: guard.communityId,
+          userId: authUser!.id,
+          leaderboardOptIn:
+            typeof payload.leaderboardOptIn === 'boolean' ? payload.leaderboardOptIn : undefined,
+          meetSomeoneOptIn:
+            typeof payload.meetSomeoneOptIn === 'boolean' ? payload.meetSomeoneOptIn : undefined,
+          publicCardsOptIn:
+            typeof payload.publicCardsOptIn === 'boolean' ? payload.publicCardsOptIn : undefined,
+          preferredTopics: Array.isArray(payload.preferredTopics)
+            ? payload.preferredTopics.map((x: unknown) => String(x).trim()).filter(Boolean)
+            : undefined
+        });
+        result = { preference: pref };
+        break;
+      }
+
+      case 'experience_request_meet_match': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = requestOrRefreshMeetMatch({
+          communityId: guard.communityId,
+          userId: authUser!.id
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_respond_meet_match': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const res = respondMeetMatch({
+          communityId: guard.communityId,
+          userId: authUser!.id,
+          matchId: String(payload.matchId || ''),
+          decision: payload.decision === 'accept' || payload.decision === 'accepted' ? 'accept' : 'decline'
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_owner_update_settings': {
+        const cid = String(payload.communityId || '').trim();
+        const res = updateOwnerExperienceSettings({
+          communityId: cid,
+          actorId: authUser!.id,
+          patch: payload.patch || payload
+        });
+        if (!res.ok) {
+          return NextResponse.json(
+            { success: false, error: res.error },
+            { status: res.error.startsWith('Unauthorized') ? 403 : 400 }
+          );
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_owner_create_challenge': {
+        const res = createOwnerChallenge({
+          communityId: String(payload.communityId || ''),
+          actorId: authUser!.id,
+          title: String(payload.title || ''),
+          titleAr: payload.titleAr ? String(payload.titleAr) : undefined,
+          description: payload.description ? String(payload.description) : undefined,
+          descriptionAr: payload.descriptionAr ? String(payload.descriptionAr) : undefined,
+          mode: payload.mode || 'individual',
+          schedule: payload.schedule || 'weekly',
+          metric: payload.metric || 'verified_contributions',
+          targetCount: Number(payload.targetCount) || 5,
+          startDate: payload.startDate ? String(payload.startDate) : undefined,
+          endDate: payload.endDate ? String(payload.endDate) : undefined
+        });
+        if (!res.ok) {
+          return NextResponse.json(
+            { success: false, error: res.error, upgradeUrl: res.upgradeUrl },
+            { status: res.upgradeUrl || res.error.startsWith('Unauthorized') ? 403 : 400 }
+          );
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_owner_create_team': {
+        const res = createOwnerCommunityTeam({
+          communityId: String(payload.communityId || ''),
+          actorId: authUser!.id,
+          name: String(payload.name || ''),
+          nameAr: payload.nameAr ? String(payload.nameAr) : undefined,
+          color: payload.color ? String(payload.color) : undefined,
+          memberIds: Array.isArray(payload.memberIds) ? payload.memberIds : undefined
+        });
+        if (!res.ok) {
+          return NextResponse.json(
+            { success: false, error: res.error, upgradeUrl: res.upgradeUrl },
+            { status: res.upgradeUrl || res.error.startsWith('Unauthorized') ? 403 : 400 }
+          );
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_owner_create_badge': {
+        const res = createOwnerCustomBadge({
+          communityId: String(payload.communityId || ''),
+          actorId: authUser!.id,
+          title: String(payload.title || ''),
+          titleAr: payload.titleAr ? String(payload.titleAr) : undefined,
+          description: String(payload.description || ''),
+          icon: payload.icon ? String(payload.icon) : undefined,
+          criteriaType: payload.criteriaType || 'custom_award',
+          threshold: payload.threshold ? Number(payload.threshold) : undefined
+        });
+        if (!res.ok) {
+          return NextResponse.json(
+            { success: false, error: res.error, upgradeUrl: res.upgradeUrl },
+            { status: res.upgradeUrl || res.error.startsWith('Unauthorized') ? 403 : 400 }
+          );
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_owner_award_badge': {
+        const res = awardCustomBadgeToMember({
+          communityId: String(payload.communityId || ''),
+          actorId: authUser!.id,
+          targetUserId: String(payload.targetUserId || ''),
+          badgeKey: String(payload.badgeKey || '')
+        });
+        if (!res.ok) {
+          return NextResponse.json(
+            { success: false, error: res.error },
+            { status: res.error.startsWith('Unauthorized') ? 403 : 400 }
+          );
+        }
+        result = res;
+        break;
+      }
+
+      case 'experience_export_report': {
+        const res = exportCommunityExperienceCsv(String(payload.communityId || ''), authUser!.id);
+        if (!res.ok) {
+          return NextResponse.json(
+            { success: false, error: res.error, upgradeUrl: res.upgradeUrl },
+            { status: 403 }
+          );
+        }
+        result = res;
         break;
       }
 

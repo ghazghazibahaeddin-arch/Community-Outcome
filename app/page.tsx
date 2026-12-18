@@ -6,7 +6,6 @@ import dynamic from 'next/dynamic';
 import { Header, WorkspaceMode } from '@/components/Header';
 import { AuthPortal } from '@/components/AuthPortal';
 import type { MemberDiscoveryData } from '@/components/MemberWorkspace';
-import type { DeviceExperienceMode } from '@/components/DeviceAccessCenter';
 
 const SectionSkeleton = () => (
   <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
@@ -66,14 +65,6 @@ const OwnerAnalyticsSection = dynamic(
   () => import('@/components/OwnerAnalyticsSection').then((m) => m.OwnerAnalyticsSection),
   { ssr: false, loading: SectionSkeleton }
 );
-const IntegrationsSection = dynamic(
-  () => import('@/components/IntegrationsSection').then((m) => m.IntegrationsSection),
-  { ssr: false, loading: SectionSkeleton }
-);
-const TestingSuiteSection = dynamic(
-  () => import('@/components/TestingSuiteSection').then((m) => m.TestingSuiteSection),
-  { ssr: false, loading: SectionSkeleton }
-);
 const AccountSettingsModal = dynamic(
   () => import('@/components/AccountSettingsModal').then((m) => m.AccountSettingsModal),
   { ssr: false }
@@ -84,10 +75,6 @@ const OnboardingChoiceModal = dynamic(
 );
 const PricingPlansSection = dynamic(
   () => import('@/components/PricingPlansSection').then((m) => m.PricingPlansSection),
-  { ssr: false, loading: SectionSkeleton }
-);
-const DeviceAccessCenter = dynamic(
-  () => import('@/components/DeviceAccessCenter').then((m) => m.DeviceAccessCenter),
   { ssr: false, loading: SectionSkeleton }
 );
 const PrivacyPoliciesSection = dynamic(
@@ -118,12 +105,9 @@ import {
   TrustedSourceCard,
   CommunityLink,
   AgentKitWorkflow,
-  DiscordCommandTest,
-  MiniAppTestRun,
   User,
   Language,
   OwnerActionItem,
-  DataMode,
   IdentityChallenge,
   NotificationItem,
   UserRole,
@@ -142,7 +126,8 @@ import {
   ExpertProfile,
   Appointment,
   WorkspaceSummary,
-  BillingTargetSummary
+  BillingTargetSummary,
+  CommunityExperienceState
 } from '@/lib/types';
 import { CommunityOutcomeAnalytics } from '@/lib/services/analytics';
 import {
@@ -152,15 +137,12 @@ import {
   MessageSquare,
   LayoutGrid,
   CreditCard,
-  MonitorSmartphone,
   Lock,
   Shield,
   Award,
   Link2,
   BookOpen,
   BarChart3,
-  Bot,
-  FlaskConical,
   ListChecks,
   Compass,
   Vote,
@@ -173,10 +155,9 @@ export default function HomePage() {
   const [darkMode, setDarkMode] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<string>('hub');
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('owner');
-  const [deviceMode, setDeviceMode] = useState<DeviceExperienceMode>('auto');
-  const [ownerSection, setOwnerSection] = useState<'operations' | 'connect' | 'pricing'>('operations');
+  const [ownerSection, setOwnerSection] = useState<'operations' | 'connect'>('operations');
   const [memberSubTab, setMemberSubTab] = useState<
-    'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
+    'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
   >('inbox');
   const explicitTabRef = React.useRef<boolean>(false);
   const explicitWorkspaceIntentRef = React.useRef<'owner' | 'member' | null>(null);
@@ -185,7 +166,6 @@ export default function HomePage() {
   const explicitOnboardingProviderRef = React.useRef<'telegram' | 'discord' | 'email' | undefined>(undefined);
   const hasAppliedInitialRoleRef = React.useRef<boolean>(false);
   const fetchSeqRef = React.useRef<number>(0);
-  const [dataMode, setDataMode] = useState<DataMode>('demo');
   const [currentCommunityId, setCurrentCommunityId] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -231,8 +211,6 @@ export default function HomePage() {
   const [sourceCards, setSourceCards] = useState<TrustedSourceCard[]>([]);
   const [agentKits, setAgentKits] = useState<AgentKitWorkflow[]>([]);
   const [recoveryCandidates, setRecoveryCandidates] = useState<any[]>([]);
-  const [discordTests, setDiscordTests] = useState<DiscordCommandTest[]>([]);
-  const [miniAppTests, setMiniAppTests] = useState<MiniAppTestRun[]>([]);
   const [ownerActionItems, setOwnerActionItems] = useState<OwnerActionItem[]>([]);
   const [identityChallenges, setIdentityChallenges] = useState<IdentityChallenge[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -257,6 +235,7 @@ export default function HomePage() {
   const [billingTargets, setBillingTargets] = useState<BillingTargetSummary[]>([]);
   const [activeScopeKey, setActiveScopeKey] = useState<string>('');
   const [checkoutNotice, setCheckoutNotice] = useState<'pending' | 'success' | null>(null);
+  const [experienceState, setExperienceState] = useState<CommunityExperienceState | null>(null);
   const [analytics, setAnalytics] = useState<CommunityOutcomeAnalytics>({
     totalRequests: 0,
     requestsWithOffers: 0,
@@ -275,11 +254,17 @@ export default function HomePage() {
     eventAttendanceRate: 0
   });
 
-  // Global Cmd/Ctrl + K Quick-Jump Shortcut & Theme Persistence
+  // Global Cmd/Ctrl + K Quick-Jump Shortcut, Theme & RTL Document Sync
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     document.documentElement.classList.toggle('cos-light-root', !darkMode);
   }, [darkMode]);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -369,9 +354,7 @@ export default function HomePage() {
         'passport',
         'links',
         'knowledge',
-        'analytics',
-        'integrations',
-        'tests'
+        'analytics'
       ];
       const isModuleTab = Boolean(tab && moduleTabs.includes(tab));
 
@@ -381,7 +364,7 @@ export default function HomePage() {
         tab === 'modules' ||
         tab === 'billing' ||
         tab === 'pricing' ||
-        tab === 'devices' ||
+        tab === 'integrations' ||
         tab === 'privacy' ||
         isModuleTab;
 
@@ -488,7 +471,7 @@ export default function HomePage() {
             setActiveScopeKey('');
           }
 
-          if (tab === 'owner' || isDiscordGuildConnected) {
+          if (tab === 'owner' || tab === 'integrations' || isDiscordGuildConnected) {
             setWorkspaceMode('owner');
           } else if (
             tab === 'member' ||
@@ -506,8 +489,6 @@ export default function HomePage() {
             }
           } else if (tab === 'billing' || tab === 'pricing') {
             setWorkspaceMode('billing');
-          } else if (tab === 'devices') {
-            setWorkspaceMode('devices');
           } else if (tab === 'privacy') {
             setWorkspaceMode('privacy');
           }
@@ -516,10 +497,10 @@ export default function HomePage() {
             setCheckoutNotice(checkoutParam);
           }
 
-          if (section === 'connect' || isDiscordGuildConnected) {
+          if (section === 'connect' || tab === 'integrations' || isDiscordGuildConnected) {
             setOwnerSection('connect');
           } else if (section === 'pricing' || section === 'billing') {
-            setOwnerSection('pricing');
+            setWorkspaceMode('billing');
           }
 
           if (isIdentityLinkedRedirect) {
@@ -704,8 +685,6 @@ export default function HomePage() {
         setSourceCards(d.sourceCards || []);
         setAgentKits(d.agentKits || []);
         setRecoveryCandidates(d.recoveryCandidates || []);
-        setDiscordTests(d.discordTests || []);
-        setMiniAppTests(d.miniAppTests || []);
         setOwnerActionItems(d.ownerActionItems || []);
         setIdentityChallenges(d.identityChallenges || []);
         setMemberships(d.memberships || []);
@@ -727,7 +706,7 @@ export default function HomePage() {
         setWorkspaceSummary(d.workspaceSummary || undefined);
         setOwnedCommunities(d.ownedCommunities || []);
         setBillingTargets(d.billingTargets || []);
-        if (d.dataMode) setDataMode(d.dataMode);
+        setExperienceState(d.experienceState || null);
         if (d.analytics) setAnalytics(d.analytics);
 
         // Authenticated user resolution via server session cookie
@@ -862,7 +841,7 @@ export default function HomePage() {
       setCurrentUserRole(newRole);
       const isOwnerAdminRole = isOwner || newRole === 'admin';
       const hasGovernanceAccess = isOwnerAdminRole || ['moderator', 'reviewer', 'task_manager'].includes(newRole);
-      if (!isOwnerAdminRole && (activeTab === 'analytics' || activeTab === 'integrations' || activeTab === 'tests')) {
+      if (!isOwnerAdminRole && activeTab === 'analytics') {
         setActiveTab('hub');
       }
       if (!hasGovernanceAccess && (workspaceMode === 'owner' || workspaceMode === 'billing')) {
@@ -901,34 +880,6 @@ export default function HomePage() {
       }
       return next;
     });
-  };
-
-  const handleToggleDataMode = async () => {
-    const nextMode: DataMode = dataMode === 'demo' ? 'production' : 'demo';
-    try {
-      const res = nextMode === 'demo'
-        ? await fetch('/api/data', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ action: 'restore_demo_seed' })
-          })
-        : await fetch('/api/data', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ action: 'set_data_mode', payload: { mode: 'production' } })
-          });
-      const json = (await res.json()) as any;
-      if (!res.ok || !json.success) {
-        setStatusBanner({ type: 'error', text: json.error || 'Failed to switch data mode.' });
-        return;
-      }
-      setDataMode(nextMode);
-      await fetchData(currentCommunityId);
-    } catch (err: any) {
-      setStatusBanner({ type: 'error', text: err?.message || 'Failed to switch data mode.' });
-    }
   };
 
   const handleSignOut = async () => {
@@ -1087,10 +1038,10 @@ export default function HomePage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-[#070b14] flex items-center justify-center">
+      <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#070b14] flex items-center justify-center">
         <div className="flex items-center gap-3 text-xs font-mono text-slate-400">
           <span className="h-2 w-2 rounded-full bg-indigo-500 animate-ping" />
-          <span>Loading Community OS State...</span>
+          <span>{lang === 'ar' ? 'جاري تحميل حالة Community OS...' : 'Loading Community OS State...'}</span>
         </div>
       </div>
     );
@@ -1218,28 +1169,17 @@ export default function HomePage() {
         onSignOut={handleSignOut}
         onOpenCreateCommunity={() => setIsCreateCommunityOpen(true)}
         onOpenAccountSettings={() => setIsAccountSettingsOpen(true)}
-        dataMode={dataMode}
-        onToggleDataMode={handleToggleDataMode}
         onOpenSearch={() => setIsCommandPaletteOpen(true)}
         onOpenTargetPicker={(targetMode) => {
           setOnboardingInitialPath(targetMode === 'pick_owned' ? 'owner' : 'member');
           setOnboardingMode(targetMode);
           setIsOnboardingOpen(true);
         }}
-        deviceMode={deviceMode}
       />
 
-      {/* Main Content Viewport (Adapts to Desktop / Auto / Mobile Preview) */}
-      <div className={deviceMode === 'desktop' ? 'w-full overflow-x-auto' : 'w-full'}>
-      <main
-        className={`min-h-[calc(100vh-140px)] ${
-          deviceMode === 'mobile'
-            ? 'max-w-md mx-auto border-x border-slate-800/80 shadow-2xl pb-24'
-            : deviceMode === 'desktop'
-            ? 'min-w-[960px] pb-16 lg:pb-8'
-            : 'pb-24 lg:pb-8'
-        }`}
-      >
+      {/* Main Content Viewport (Fully Responsive Desktop, Tablet & Mobile) */}
+      <div className="w-full">
+      <main className="min-h-[calc(100vh-140px)] pb-24 lg:pb-8">
         {statusBanner && (
           <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6">
             <div
@@ -1267,7 +1207,7 @@ export default function HomePage() {
           <div className="flex h-96 items-center justify-center">
             <div className="flex items-center gap-3 text-xs font-mono text-slate-400">
               <span className="h-2 w-2 rounded-full bg-indigo-500 animate-ping" />
-              <span>Loading Community OS State...</span>
+              <span>{lang === 'ar' ? 'جاري تحميل حالة Community OS...' : 'Loading Community OS State...'}</span>
             </div>
           </div>
         ) : (
@@ -1332,7 +1272,6 @@ export default function HomePage() {
                 outboundWebhooks={outboundWebhooks}
                 webhookDeliveries={webhookDeliveries}
                 ownerActionItems={ownerActionItems}
-                dataMode={dataMode}
                 lang={lang}
                 subscription={subscription}
                 entitlements={entitlements}
@@ -1352,9 +1291,11 @@ export default function HomePage() {
                 }}
                 onSwitchToMemberSpace={() => setWorkspaceMode('member')}
                 onOpenPrivacy={() => setWorkspaceMode('privacy')}
+                onOpenBilling={() => setWorkspaceMode('billing')}
                 onOpenCreateCommunity={() => setIsCreateCommunityOpen(true)}
                 previewOutcomeId={outcomes.find((o) => o.shareable && o.confirmationStatus === 'verified')?.id}
                 initialSection={ownerSection}
+                experienceState={experienceState}
               />
             )}
 
@@ -1388,6 +1329,8 @@ export default function HomePage() {
                 identityChallenges={identityChallenges}
                 lang={lang}
                 initialSubTab={memberSubTab}
+                experienceState={experienceState}
+                entitlements={entitlements}
                 initialInviteCode={initialInviteCode}
                 onClearInitialInvite={() => {
                   setInitialInviteCode('');
@@ -1487,11 +1430,9 @@ export default function HomePage() {
                         ...(isActiveOwnerOrAdmin
                           ? [
                               {
-                                groupTitle: lang === 'ar' ? '3. الإدارة والبوتات والفحص (للمالك)' : '3. Owner Ops & QA',
+                                groupTitle: lang === 'ar' ? '3. تحليلات المالك والمشرفين' : '3. Owner Analytics',
                                 items: [
-                                  { id: 'analytics', label: t.navigation.analytics, icon: BarChart3 },
-                                  { id: 'integrations', label: t.navigation.integrations, icon: Bot },
-                                  { id: 'tests', label: t.navigation.testSuite, icon: FlaskConical }
+                                  { id: 'analytics', label: t.navigation.analytics, icon: BarChart3 }
                                 ]
                               }
                             ]
@@ -1570,15 +1511,6 @@ export default function HomePage() {
                               <Vote className="h-3.5 w-3.5 text-sky-400" />
                               <span>{lang === 'ar' ? 'التصويت وسجل الوعود' : 'Polls & Promises'}</span>
                             </button>
-                            {isActiveOwnerOrAdmin && (
-                              <button
-                                onClick={() => setActiveTab('tests')}
-                                className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-950/20 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-900/40 transition-colors"
-                              >
-                                <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
-                                <span>{lang === 'ar' ? 'تشغيل اختبارات الرحلات (A–L)' : 'Run E2E User Journeys (A–L)'}</span>
-                              </button>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -1597,7 +1529,7 @@ export default function HomePage() {
                               className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
                             >
                               <span>{lang === 'ar' ? 'عرض الكل' : 'View All'}</span>
-                              <ArrowRight className="h-3 w-3" />
+                              <ArrowRight className="h-3 w-3 rtl:rotate-180" />
                             </button>
                           </div>
 
@@ -1640,7 +1572,7 @@ export default function HomePage() {
                               className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
                             >
                               <span>{lang === 'ar' ? 'سجل المساهمات' : 'Contribution Ledger'}</span>
-                              <ArrowRight className="h-3 w-3" />
+                              <ArrowRight className="h-3 w-3 rtl:rotate-180" />
                             </button>
                           </div>
 
@@ -1683,6 +1615,7 @@ export default function HomePage() {
                       offers={offers}
                       community={currentCommunity}
                       currentUser={currentUser}
+                      currentUserRole={currentUserRole}
                       lang={lang}
                       onRefresh={() => fetchData(currentCommunityId)}
                       onRequestCreated={() => fetchData(currentCommunityId)}
@@ -1698,6 +1631,7 @@ export default function HomePage() {
                       intents={intents}
                       community={currentCommunity}
                       currentUser={currentUser}
+                      currentUserRole={currentUserRole}
                       users={users}
                       lang={lang}
                       onRefresh={() => fetchData(currentCommunityId)}
@@ -1800,25 +1734,7 @@ export default function HomePage() {
                     />
                   )}
 
-                  {/* Tab: Integrations Center */}
-                  {activeTab === 'integrations' && currentCommunity && (
-                    <IntegrationsSection
-                      discordTests={discordTests}
-                      miniAppTests={miniAppTests}
-                      community={currentCommunity}
-                      currentUser={currentUser}
-                      currentUserRole={currentUserRole}
-                      workspaceSummary={workspaceSummary}
-                      ownedCommunities={allOwnedComms}
-                      billingTargets={billingTargets}
-                      activeScopeKey={activeScopeKey}
-                      onSelectScope={(commId, sk) => handleSelectCommunity(commId, sk || '')}
-                      lang={lang}
-                      onRefresh={() => fetchData(currentCommunityId)}
-                    />
-                  )}
-
-                  {activeTab !== 'hub' && activeTab !== 'passport' && activeTab !== 'tests' && !currentCommunity && (
+                  {activeTab !== 'hub' && activeTab !== 'passport' && !currentCommunity && (
                     <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center space-y-3">
                       <p className="text-xs text-slate-400">
                         {lang === 'ar' ? 'اختر أو أنشئ مجتمعاً أولاً لاستخدام هذا القسم.' : 'Select or create a community first to open this module.'}
@@ -1831,20 +1747,6 @@ export default function HomePage() {
                         {lang === 'ar' ? '+ إنشاء مجتمع' : '+ Create Community'}
                       </button>
                     </div>
-                  )}
-
-                  {/* Tab: End-to-End User Journeys Testing Suite (Owner Only) */}
-                  {activeTab === 'tests' && (
-                    isActiveOwnerOrAdmin ? (
-                      <TestingSuiteSection lang={lang} />
-                    ) : (
-                      <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-6 text-center space-y-2">
-                        <Lock className="h-6 w-6 text-amber-400 mx-auto" />
-                        <h3 className="text-sm font-bold text-amber-300">
-                          {lang === 'ar' ? 'قسم الفحص متاح لأصحاب المجموعات فقط' : 'QA Test Suite is Owner-Only'}
-                        </h3>
-                      </div>
-                    )
                   )}
                 </div>
               </div>
@@ -1911,28 +1813,6 @@ export default function HomePage() {
                     previewOutcomeId={outcomes.find((o) => o.shareable && o.confirmationStatus === 'verified')?.id}
                   />
                 )}
-              </div>
-            )}
-
-            {/* WORKSPACE MODE 5: PC / DESKTOP & MOBILE PHONE ACCESS HUB */}
-            {workspaceMode === 'devices' && (
-              <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-                <DeviceAccessCenter
-                  currentUser={currentUser}
-                  community={currentCommunity}
-                  lang={lang}
-                  deviceMode={deviceMode}
-                  onChangeDeviceMode={setDeviceMode}
-                  onNavigateWorkspace={(mode, subTab) => {
-                    if (mode === 'modules' && subTab) {
-                      setActiveTab(subTab);
-                    } else if (mode === 'member' && subTab) {
-                      setMemberSubTab(subTab as any);
-                    }
-                    setWorkspaceMode(mode);
-                  }}
-                  onRefresh={() => fetchData(currentCommunityId)}
-                />
               </div>
             )}
 
@@ -2045,39 +1925,12 @@ export default function HomePage() {
         }}
       />
 
-      {/* Mobile Recovery Strip when Desktop Preview is forced on small screens */}
-      {deviceMode === 'desktop' && (
-        <div className="fixed bottom-0 left-0 right-0 z-40 flex h-12 items-center justify-between border-t border-slate-800 bg-[#090d16]/95 px-4 backdrop-blur-md lg:hidden">
-          <span className="text-[11px] text-slate-400">
-            {lang === 'ar' ? 'معاينة سطح المكتب مفعلة' : 'Desktop preview active'}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setDeviceMode('auto')}
-              className="min-h-[34px] rounded-md bg-indigo-600 px-3 text-[11px] font-semibold text-white hover:bg-indigo-500"
-            >
-              {lang === 'ar' ? 'عودة للتلقائي' : 'Back to Auto'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('devices')}
-              className="min-h-[34px] rounded-md border border-slate-700 bg-slate-800 px-3 text-[11px] font-semibold text-slate-200 hover:text-white"
-            >
-              {lang === 'ar' ? 'الأجهزة' : 'Devices'}
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Mobile Bottom Thumb Navigation Bar (Role-Aware, min-h-[44px] targets) */}
       <nav
         aria-label={lang === 'ar' ? 'تنقل الهاتف السريع' : 'Mobile quick navigation'}
-        className={`fixed bottom-0 left-0 right-0 z-40 h-16 border-t border-slate-800 bg-[#090d16]/95 backdrop-blur-md px-2 ${
-          deviceMode === 'mobile' ? 'block' : deviceMode === 'desktop' ? 'hidden' : 'lg:hidden'
-        }`}
+        className="fixed bottom-0 left-0 right-0 z-40 h-16 border-t border-slate-800 bg-[#090d16]/95 backdrop-blur-md px-2 lg:hidden"
       >
-        <div className={`mx-auto grid h-full max-w-md ${canViewBilling ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-1`}>
+        <div className={`mx-auto grid h-full max-w-md ${canViewBilling ? 'grid-cols-4' : 'grid-cols-3'} items-center gap-1`}>
           <button
             type="button"
             onClick={() => setWorkspaceMode(isActiveOwnerOrAdmin ? 'owner' : 'member')}
@@ -2100,17 +1953,6 @@ export default function HomePage() {
           >
             <LayoutGrid className="h-4 w-4 shrink-0" />
             <span className="truncate max-w-full">{lang === 'ar' ? 'الميزات' : 'Modules'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWorkspaceMode('devices')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold transition-colors ${
-              workspaceMode === 'devices' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <MonitorSmartphone className="h-4 w-4 shrink-0" />
-            <span className="truncate max-w-full">{lang === 'ar' ? 'الأجهزة' : 'Devices'}</span>
           </button>
 
           {canViewBilling && (
@@ -2145,16 +1987,16 @@ export default function HomePage() {
       </nav>
 
       {/* Quiet, Anti-Slop Footer */}
-      <footer
-        className={`border-t border-slate-800 bg-[#090d16] pt-6 text-xs text-slate-500 ${
-          deviceMode === 'mobile' ? 'pb-24' : deviceMode === 'desktop' ? 'pb-6' : 'pb-24 lg:pb-6'
-        }`}
-      >
+      <footer className="border-t border-slate-800 bg-[#090d16] pt-6 pb-24 lg:pb-6 text-xs text-slate-500">
         <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-2">
             <span className="font-semibold text-slate-400">Community OS</span>
             <span>·</span>
-            <span>Outcome Operating System for Discord, Telegram &amp; Web</span>
+            <span>
+              {lang === 'ar'
+                ? 'نظام تشغيل المخرجات لمجتمعات ديسكورد وتيلغرام والويب'
+                : 'Outcome Operating System for Discord, Telegram & Web'}
+            </span>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-400">
             {canViewBilling && (
@@ -2174,14 +2016,6 @@ export default function HomePage() {
                 <span>·</span>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('devices')}
-              className="hover:text-sky-300 transition-colors"
-            >
-              {lang === 'ar' ? 'الكمبيوتر والهاتف' : 'PC & Mobile'}
-            </button>
-            <span>·</span>
             <button
               type="button"
               onClick={() => setWorkspaceMode('privacy')}
