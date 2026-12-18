@@ -174,7 +174,7 @@ export async function GET(req: NextRequest, _context?: any) {
       }
       const safeUser = redactUserForViewer(target, authUser, isPlatformAdmin);
       const userContributions = db.contributions.filter(
-        (c) => c.memberId === target.id && c.reviewStatus === 'verified'
+        (c) => c.memberId === target.id && c.reviewStatus === 'verified' && c.sharingValidity !== false
       );
       const userOutcomes = db.outcomes.filter(
         (o) =>
@@ -693,7 +693,21 @@ export async function POST(req: NextRequest, _context?: any) {
       if (!targetComm || targetComm.ownerId === authUser!.id) {
         return null;
       }
-      const resolvedScopeKey = scopeKey || (payload?.scopeKey ? String(payload.scopeKey).trim() || undefined : undefined);
+      let resolvedScopeKey: string | undefined;
+      const rawSk = String(scopeKey || payload?.scopeKey || '').trim();
+      if (rawSk.startsWith('discord:')) {
+        const ext = rawSk.slice('discord:'.length).trim();
+        const valid =
+          targetComm.discordConfig?.serverId === ext ||
+          Boolean(targetComm.connectedDiscordServers?.some((s) => s.serverId === ext));
+        if (valid) resolvedScopeKey = `discord:${ext}`;
+      } else if (rawSk.startsWith('telegram:')) {
+        const ext = rawSk.slice('telegram:'.length).trim();
+        const valid =
+          targetComm.telegramConfig?.groupId === ext ||
+          Boolean(targetComm.connectedTelegramGroups?.some((g) => g.groupId === ext));
+        if (valid) resolvedScopeKey = `telegram:${ext}`;
+      }
       const mamRes = await trackMonthlyActiveMemberForCommunity({
         communityId: commId,
         scopeKey: resolvedScopeKey,
@@ -720,7 +734,28 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'record_link_event': {
-        result = dbOperations.recordLinkEvent(payload.linkId, payload.eventType);
+        const evtType = String(payload.eventType || '').trim();
+        if (!['visit', 'start', 'submission', 'completion', 'verifiedOutcome'].includes(evtType)) {
+          return NextResponse.json({ success: false, error: 'Invalid link eventType.' }, { status: 400 });
+        }
+        // Only authenticated users may record state-advancing / maxUses-consuming events
+        if (!authUser && (evtType === 'completion' || evtType === 'verifiedOutcome' || evtType === 'submission')) {
+          return NextResponse.json(
+            { success: false, error: 'Authentication required to record this action link event.' },
+            { status: 401 }
+          );
+        }
+        if (evtType === 'verifiedOutcome') {
+          const targetLink = db.links.find((l) => l.id === payload.linkId || l.slug.toLowerCase() === String(payload.linkId || '').toLowerCase());
+          const actorRole = targetLink ? getUserRoleInCommunity(authUser!.id, targetLink.communityId) : 'guest';
+          if (!['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(actorRole)) {
+            return NextResponse.json(
+              { success: false, error: 'Staff role required to record verifiedOutcome events.' },
+              { status: 403 }
+            );
+          }
+        }
+        result = dbOperations.recordLinkEvent(payload.linkId, evtType as 'visit' | 'start' | 'submission' | 'completion' | 'verifiedOutcome');
         if (!result) {
           return NextResponse.json({ success: false, error: 'Action link is inactive, expired, revoked, or reached max uses.' }, { status: 410 });
         }
@@ -3383,10 +3418,29 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        const requestedRole = String(payload.roleAssigned || 'member').trim();
+        const allowedForOwner = new Set([
+          'member',
+          'expert',
+          'event_organizer',
+          'task_manager',
+          'reviewer',
+          'moderator',
+          'admin'
+        ]);
+        const allowedForAdmin = new Set(['member', 'expert', 'event_organizer', 'task_manager', 'reviewer', 'moderator']);
+        const isOwnerOrPlatformAdmin = role === 'community_owner' || role === 'platform_admin';
+        const allowedSet = isOwnerOrPlatformAdmin ? allowedForOwner : allowedForAdmin;
+        if (!allowedSet.has(requestedRole)) {
+          return NextResponse.json(
+            { success: false, error: `Invalid or unauthorized invite role "${requestedRole}".` },
+            { status: 403 }
+          );
+        }
         result = dbOperations.createInviteCode({
           communityId: commId,
           createdBy: actorId,
-          roleAssigned: payload.roleAssigned || 'member',
+          roleAssigned: requestedRole as UserRole,
           maxUses: Number(payload.maxUses || 25),
           expiresInDays: payload.expiresInDays ? Number(payload.expiresInDays) : undefined,
           requireGroupVerification: Boolean(payload.requireGroupVerification)

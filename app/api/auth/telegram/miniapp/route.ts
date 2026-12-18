@@ -274,6 +274,7 @@ export async function POST(req: NextRequest, _context?: any) {
       verification.chatType === 'supergroup'
   );
 
+  let mamAlreadyCheckedForResolved = false;
   // If opened from or bound to a Telegram group and user isn't yet an active verified member, verify live via getChatMember
   if (targetCommunity) {
     const existingMem = db.memberships.find(
@@ -352,6 +353,7 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
+        mamAlreadyCheckedForResolved = true;
 
         dbOperations.upsertVerifiedGroupMembership({
           userId: outcome.user.id,
@@ -405,14 +407,25 @@ export async function POST(req: NextRequest, _context?: any) {
       ttlMinutes: 60 * 24 * 30
     });
 
-    await trackMonthlyActiveMemberForCommunity({
-      communityId: resolvedCommunityId,
-      scopeKey: launchedGroupChatId ? `telegram:${launchedGroupChatId}` : undefined,
-      userId: outcome.user.id,
-      platform: 'telegram',
-      externalUserId: verification.user.id,
-      explicitEnv: env
-    }).catch(() => {});
+    if (!mamAlreadyCheckedForResolved || resolvedCommunityId !== targetCommunity?.id) {
+      const mamRes = await trackMonthlyActiveMemberForCommunity({
+        communityId: resolvedCommunityId,
+        scopeKey: launchedGroupChatId ? `telegram:${launchedGroupChatId}` : undefined,
+        userId: outcome.user.id,
+        platform: 'telegram',
+        externalUserId: verification.user.id,
+        explicitEnv: env
+      });
+      if (!mamRes.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: mamRes.memberMessage || 'Community active member limit reached.'
+          },
+          { status: 403 }
+        );
+      }
+    }
   }
 
   await persistDatabaseNow(env, { scope: 'auth' });

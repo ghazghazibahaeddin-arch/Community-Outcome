@@ -40,6 +40,10 @@ export async function GET(req: NextRequest, _context?: any) {
       targetPath = `/p/${ref.targetId}?ref=${code}`;
     }
 
+    if (url.searchParams.get('redirect') === '1') {
+      return NextResponse.redirect(`${appUrl}${targetPath}`);
+    }
+
     return NextResponse.json({
       success: true,
       referral: ref,
@@ -85,8 +89,27 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const db = getDatabase();
-    if (!db.communities.some((c) => c.id === communityId)) {
+    const targetComm = db.communities.find((c) => c.id === communityId);
+    if (!targetComm) {
       return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+    }
+    const isAuthorizedMember =
+      authUser.platformRole === 'platform_admin' ||
+      targetComm.ownerId === authUser.id ||
+      db.memberships.some(
+        (m) =>
+          m.communityId === communityId &&
+          m.userId === authUser.id &&
+          m.moderationStatus !== 'suspended' &&
+          m.status !== 'removed' &&
+          m.status !== 'left' &&
+          m.status !== 'suspended'
+      );
+    if (!isAuthorizedMember) {
+      return NextResponse.json(
+        { success: false, error: 'Active membership in this community is required to create referral links.' },
+        { status: 403 }
+      );
     }
 
     const referral = createOrGetReferral({

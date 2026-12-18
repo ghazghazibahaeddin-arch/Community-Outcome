@@ -50,7 +50,7 @@ export async function POST(req: NextRequest, _context?: any) {
   }
   const db = getDatabase();
   const ownsCommunity = db.communities.some((c) => c.ownerId === authUser.id);
-  if (!['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) && !ownsCommunity) {
+  if (!['platform_admin', 'community_owner'].includes(authUser.platformRole) && !ownsCommunity) {
     return NextResponse.json({ success: false, error: 'Owner or admin access required' }, { status: 403 });
   }
 

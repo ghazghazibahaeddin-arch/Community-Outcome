@@ -417,12 +417,31 @@ export async function POST(req: NextRequest, _context?: any) {
       }
     }
 
+    const verifiedAppUrl = (env.APP_URL || '').trim().replace(/\/$/, '');
+    let safeReturnUrl: string | undefined;
+    if (body.returnUrl && typeof body.returnUrl === 'string') {
+      const candidate = body.returnUrl.trim();
+      if (candidate.startsWith('/') && !candidate.startsWith('//') && !candidate.startsWith('/\\')) {
+        safeReturnUrl = verifiedAppUrl ? `${verifiedAppUrl}${candidate}` : undefined;
+      } else if (verifiedAppUrl) {
+        try {
+          const parsedRet = new URL(candidate);
+          const parsedApp = new URL(verifiedAppUrl);
+          if (parsedRet.origin === parsedApp.origin) {
+            safeReturnUrl = parsedRet.toString();
+          }
+        } catch {
+          safeReturnUrl = undefined;
+        }
+      }
+    }
+
     const sessionRes = await createWhopCheckoutSession({
       ownerUserId: community.ownerId || authUser.id,
       communityId,
       scopeKey: parsedScope.scopeKey,
       email: authUser.email,
-      returnUrl: body.returnUrl,
+      returnUrl: safeReturnUrl,
       explicitEnv: env
     });
     const persistRes = await persistDatabaseNow(env);

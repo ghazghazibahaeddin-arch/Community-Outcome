@@ -323,7 +323,24 @@ export default function HomePage() {
       const accountUpdated = urlParams.get('account_updated');
       const connected = urlParams.get('connected');
       const checkoutParam = urlParams.get('checkout');
+      const refParam = urlParams.get('ref') || '';
+      const requestIdParam = urlParams.get('requestId') || '';
+      const taskIdParam = urlParams.get('taskId') || '';
+      const returnToParam = urlParams.get('returnTo') || '';
       const oauthError = urlParams.get('discord_error') || urlParams.get('auth_error') || urlParams.get('error');
+
+      if (refParam) {
+        try {
+          const seenKey = `cos_ref_clicked_${refParam}`;
+          if (!sessionStorage.getItem(seenKey)) {
+            sessionStorage.setItem(seenKey, '1');
+            sessionStorage.setItem('cos_pending_ref', refParam);
+            fetch(`/api/referrals?code=${encodeURIComponent(refParam)}`, { cache: 'no-store' }).catch(() => {});
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
 
       if (inviteParam) {
         try {
@@ -428,6 +445,9 @@ export default function HomePage() {
         'auth_method',
         'community_name',
         'checkout',
+        'ref',
+        'requestId',
+        'taskId',
         'error'
       ];
       let urlChanged = false;
@@ -456,9 +476,19 @@ export default function HomePage() {
         Boolean(communityIdParam) ||
         Boolean(discoveryParam) ||
         Boolean(entryStatusParam) ||
-        Boolean(effectiveInvite)
+        Boolean(effectiveInvite) ||
+        Boolean(requestIdParam) ||
+        Boolean(taskIdParam) ||
+        Boolean(returnToParam)
       ) {
         const timer = setTimeout(() => {
+          if (requestIdParam && !tab) {
+            setWorkspaceMode('modules');
+            setActiveTab('requests');
+          } else if (taskIdParam && !tab) {
+            setWorkspaceMode('modules');
+            setActiveTab('tasks');
+          }
           if (entryTicketParam) {
             setPendingEntryTicket(entryTicketParam);
           }
@@ -711,6 +741,13 @@ export default function HomePage() {
 
         // Authenticated user resolution via server session cookie
         if (d.authUser) {
+          if (typeof window !== 'undefined') {
+            const retParam = new URLSearchParams(window.location.search).get('returnTo') || '';
+            if (retParam.startsWith('/') && !retParam.startsWith('//') && !retParam.startsWith('/\\')) {
+              window.location.assign(retParam);
+              return;
+            }
+          }
           const resolvedRole: UserRole = d.currentUserRole || 'guest';
           setAuthUser(d.authUser);
           setCurrentUserRole(resolvedRole);
@@ -1353,8 +1390,17 @@ export default function HomePage() {
                 }}
                 entryTicket={pendingEntryTicket || undefined}
                 onSelectTab={(tab) => {
-                  setWorkspaceMode('modules');
-                  setActiveTab(tab);
+                  const normalized = tab.toLowerCase();
+                  if (normalized === 'billing' || normalized === 'pricing') {
+                    setWorkspaceMode('billing');
+                  } else if (normalized === 'owner') {
+                    setWorkspaceMode('owner');
+                  } else if (normalized === 'member') {
+                    setWorkspaceMode('member');
+                  } else {
+                    setWorkspaceMode('modules');
+                    setActiveTab(tab);
+                  }
                 }}
               />
             )}

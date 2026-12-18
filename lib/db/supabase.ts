@@ -1077,7 +1077,7 @@ export async function syncDatabaseToSupabase(
           community_id: n.communityId,
           title: n.title,
           message: n.message,
-          link_url: n.linkUrl || '/hub',
+          link_url: n.linkUrl || '/?tab=hub',
           type: n.type || 'event',
           read: Boolean(n.read),
           channel_attempts: n.channelAttempts || {},
@@ -2397,7 +2397,7 @@ export async function hydrateDatabaseFromSupabase(
       communityId: n.community_id,
       title: n.title,
       message: n.message,
-      linkUrl: n.link_url || '/hub',
+      linkUrl: n.link_url || '/?tab=hub',
       type: n.type || 'event',
       read: Boolean(n.read),
       channelAttempts: n.channel_attempts || { inApp: true, discord: false, telegram: false },
@@ -2892,21 +2892,50 @@ export async function hydrateDatabaseFromSupabase(
         reason: m.reason || '',
         createdAt: m.created_at
       })),
-      pendingCheckouts: pendingCheckoutsRows.map((p: any) => ({
-        id: p.id,
-        communityId: p.community_id,
-        billingWorkspaceId: p.billing_workspace_id || undefined,
-        ownerUserId: p.owner_user_id || undefined,
-        userId: p.user_id,
-        planId: p.plan_id,
-        provider: p.provider || 'whop',
-        checkoutUrl: p.checkout_url,
-        whopCheckoutConfigId: p.whop_checkout_config_id || undefined,
-        status: p.status || 'pending',
-        createdAt: p.created_at,
-        expiresAt: p.expires_at,
-        completedAt: p.completed_at || undefined
-      })),
+      pendingCheckouts: pendingCheckoutsRows.map((p: any) => {
+        let inferredScopeKey: string | undefined = p.scope_key || undefined;
+        if (!inferredScopeKey && typeof p.checkout_url === 'string') {
+          try {
+            const parsedUrl = new URL(p.checkout_url);
+            const rawSk = parsedUrl.searchParams.get('custom_scope_key') || '';
+            if (rawSk) inferredScopeKey = rawSk;
+          } catch {
+            inferredScopeKey = undefined;
+          }
+        }
+        const inferredPlatform: 'community' | 'discord' | 'telegram' =
+          p.scope_platform ||
+          (inferredScopeKey?.startsWith('discord:')
+            ? 'discord'
+            : inferredScopeKey?.startsWith('telegram:')
+              ? 'telegram'
+              : 'community');
+        const inferredExternalId: string | undefined =
+          p.scope_external_id ||
+          (inferredScopeKey?.startsWith('discord:')
+            ? inferredScopeKey.slice('discord:'.length)
+            : inferredScopeKey?.startsWith('telegram:')
+              ? inferredScopeKey.slice('telegram:'.length)
+              : undefined);
+        return {
+          id: p.id,
+          communityId: p.community_id,
+          scopeKey: inferredScopeKey,
+          scopePlatform: inferredPlatform,
+          scopeExternalId: inferredExternalId,
+          billingWorkspaceId: p.billing_workspace_id || undefined,
+          ownerUserId: p.owner_user_id || undefined,
+          userId: p.user_id,
+          planId: p.plan_id,
+          provider: p.provider || 'whop',
+          checkoutUrl: p.checkout_url,
+          whopCheckoutConfigId: p.whop_checkout_config_id || undefined,
+          status: p.status || 'pending',
+          createdAt: p.created_at,
+          expiresAt: p.expires_at,
+          completedAt: p.completed_at || undefined
+        };
+      }),
       scheduledPosts: scheduledPostsRows.map((p: any) => ({
         id: p.id,
         communityId: p.community_id,

@@ -3985,7 +3985,7 @@ async function processTelegramUpdateCore(
           communityId: channelComm.id,
           title: isArPost ? `منشور قناة ${chanTitle}: ${firstLine.slice(0, 50)}` : `Channel ${chanTitle}: ${firstLine.slice(0, 50)}`,
           message: postText.slice(0, 220),
-          linkUrl: '/hub',
+          linkUrl: '/?tab=hub',
           type: 'event',
           read: false,
           channelAttempts: { inApp: true, discord: false, telegram: true },

@@ -18,13 +18,16 @@ interface MiniAppAgentButton {
   url?: string;
 }
 
-function sanitizeSafeButtonUrl(rawUrl: unknown): string | undefined {
+function sanitizeSafeButtonUrl(rawUrl: unknown, isProd = false): string | undefined {
   const val = String(rawUrl || '').trim();
   if (!val) return undefined;
-  if (val.startsWith('/')) return val;
+  if (val.startsWith('/') && !val.startsWith('//') && !val.startsWith('/\\')) return val;
   try {
     const parsed = new URL(val);
-    if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && parsed.hostname === 'localhost')) {
+    if (
+      parsed.protocol === 'https:' ||
+      (!isProd && parsed.protocol === 'http:' && parsed.hostname === 'localhost')
+    ) {
       return val;
     }
   } catch {
@@ -33,7 +36,7 @@ function sanitizeSafeButtonUrl(rawUrl: unknown): string | undefined {
   return undefined;
 }
 
-function normalizeInlineKeyboard(reply: TelegramReplyPayload): MiniAppAgentButton[][] {
+function normalizeInlineKeyboard(reply: TelegramReplyPayload, isProd = false): MiniAppAgentButton[][] {
   const rawRows = reply?.reply_markup?.inline_keyboard;
   if (!Array.isArray(rawRows)) return [];
 
@@ -53,7 +56,7 @@ function normalizeInlineKeyboard(reply: TelegramReplyPayload): MiniAppAgentButto
       const text = String(btn.text || '').trim();
       if (!text) continue;
       const callbackData = typeof btn.callback_data === 'string' && btn.callback_data.trim() ? btn.callback_data.trim() : undefined;
-      const safeUrl = sanitizeSafeButtonUrl(btn.url);
+      const safeUrl = sanitizeSafeButtonUrl(btn.url, isProd);
       if (!callbackData && !safeUrl) continue;
       cleanRow.push({
         text,
@@ -76,6 +79,7 @@ function buildAgentResponsePayload(params: {
   authUserId: string;
   matchedIntent?: string;
   shouldRefreshWorkspace?: boolean;
+  isProd?: boolean;
 }) {
   const db = getDatabase();
   const activeState = dbOperations.getBotConversationState('telegram', params.actorKey, params.chatKey);
@@ -116,7 +120,7 @@ function buildAgentResponsePayload(params: {
     method: params.reply.method || 'sendMessage',
     messageId: params.reply.message_id,
     text: params.reply.text || '',
-    buttons: normalizeInlineKeyboard(params.reply),
+    buttons: normalizeInlineKeyboard(params.reply, Boolean(params.isProd)),
     activeWizard,
     matchedIntent: params.matchedIntent,
     shouldRefreshWorkspace: Boolean(params.shouldRefreshWorkspace)
@@ -230,6 +234,7 @@ export async function GET(req: NextRequest, _context?: any) {
       payload: { communityId: requestedCommId },
       ttlMinutes: 60 * 24 * 30
     });
+    await persistDatabaseNow(env).catch(() => {});
   }
 
   const actorKey = String(authUser.identities?.telegramId || `miniapp_${authUser.id}`);
@@ -267,7 +272,8 @@ export async function GET(req: NextRequest, _context?: any) {
       actorKey,
       chatKey,
       communityId: activeCommunityId,
-      authUserId: authUser.id
+      authUserId: authUser.id,
+      isProd: env.NODE_ENV === 'production'
     })
   );
 }
@@ -456,7 +462,8 @@ export async function POST(req: NextRequest, _context?: any) {
       communityId: effectiveCommunityId,
       authUserId: authUser.id,
       matchedIntent,
-      shouldRefreshWorkspace: shouldRefresh
+      shouldRefreshWorkspace: shouldRefresh,
+      isProd: env.NODE_ENV === 'production'
     })
   );
 }

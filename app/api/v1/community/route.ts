@@ -46,7 +46,15 @@ export async function GET(req: NextRequest, _context?: any) {
     return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
   }
 
-  const membersCount = db.memberships.filter((m) => m.communityId === community.id).length;
+  const membersCount = db.memberships.filter(
+    (m) =>
+      m.communityId === community.id &&
+      m.moderationStatus !== 'suspended' &&
+      m.status !== 'left' &&
+      m.status !== 'removed' &&
+      m.status !== 'suspended' &&
+      m.status !== 'pending'
+  ).length;
   const openRequests = db.requests.filter(
     (r) => r.communityId === community.id && ['open', 'receiving_offers', 'in_progress'].includes(r.status)
   );
@@ -92,6 +100,11 @@ export async function POST(req: NextRequest, _context?: any) {
   const payload = body.payload || {};
 
   if (action === 'create_request') {
+    const db = getDatabase();
+    const community = db.communities.find((c) => c.id === apiKey.communityId);
+    if (!community) {
+      return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+    }
     const title = String(payload.title || '').trim();
     if (!title) {
       return NextResponse.json({ success: false, error: 'payload.title is required' }, { status: 400 });

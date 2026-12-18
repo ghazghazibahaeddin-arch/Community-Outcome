@@ -184,6 +184,7 @@ export function isSubscriptionProEffective(sub?: CommunitySubscription | null): 
     sub.cancelAtPeriodEnd = false;
     sub.amountUsd = 0;
     sub.updatedAt = new Date().toISOString();
+    saveDatabase(getDatabase());
     return false;
   }
   return true;
@@ -414,7 +415,11 @@ export function getWorkspaceMamCount(workspaceId: string, monthKey: string = get
   const entries = (db.monthlyActiveMembersLedger || []).filter(
     (e) => e.workspaceId === workspaceId && e.monthKey === monthKey
   );
-  return entries.length;
+  const uniqueKeys = new Set<string>();
+  for (const e of entries) {
+    uniqueKeys.add(e.userId ? `user:${e.userId}` : e.identityKey);
+  }
+  return uniqueKeys.size;
 }
 
 export function getScopedMamCount(params: {
@@ -467,9 +472,7 @@ export function getBillingWorkspaceSummary(
       : 'free';
   const plan = PLAN_DEFINITIONS[effectiveTier];
   const monthKey = getCurrentMonthKey();
-  const mamUsed = targetCommId
-    ? getScopedMamCount({ communityId: targetCommId, scopeKey: options?.scopeKey, monthKey })
-    : getWorkspaceMamCount(ws.id, monthKey);
+  const mamUsed = getWorkspaceMamCount(ws.id, monthKey);
   const mamLimit = plan.maxMonthlyActiveMembers;
   const mamPercentage = mamLimit > 0 ? Math.min(999, Math.round((mamUsed / mamLimit) * 100)) : 0;
 
@@ -477,7 +480,7 @@ export function getBillingWorkspaceSummary(
   const pauseState = getWorkspaceConnectionPauseState(ownerUserId);
   const workspaceHasAnyPro = hasOwnerActiveProSubscription(ownerUserId);
 
-  const overMam = effectiveTier === 'free' && mamUsed > PLAN_DEFINITIONS.free.maxMonthlyActiveMembers;
+  const overMam = !workspaceHasAnyPro && mamUsed > PLAN_DEFINITIONS.free.maxMonthlyActiveMembers;
   const overTg = !workspaceHasAnyPro && inv.telegramGroups.length > PLAN_DEFINITIONS.free.maxTelegramGroups;
   const overDc = !workspaceHasAnyPro && inv.discordServers.length > PLAN_DEFINITIONS.free.maxDiscordServers;
   const overComm = !workspaceHasAnyPro && inv.communities.length > PLAN_DEFINITIONS.free.maxCommunities;
@@ -660,10 +663,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       ? normalizeExternalUserId(params.platform, params.externalUserId)
       : undefined;
 
-  const getCurrentScopedTotal = () =>
-    params.communityId
-      ? getScopedMamCount({ communityId: params.communityId, scopeKey: parsedScope?.scopeKey, monthKey })
-      : getWorkspaceMamCount(ws.id, monthKey);
+  const getCurrentWorkspaceTotal = () => getWorkspaceMamCount(ws.id, monthKey);
 
   // 1. Owner is ALWAYS exempt
   if (params.userId && params.userId === ws.ownerUserId) {
@@ -672,7 +672,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       newlyCounted: false,
       alreadyCounted: true,
       ownerExempt: true,
-      currentCount: getCurrentScopedTotal(),
+      currentCount: getCurrentWorkspaceTotal(),
       mamLimit
     };
   }
@@ -695,7 +695,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       newlyCounted: false,
       alreadyCounted: true,
       ownerExempt: true,
-      currentCount: getCurrentScopedTotal(),
+      currentCount: getCurrentWorkspaceTotal(),
       mamLimit
     };
   }
@@ -726,8 +726,6 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
     (e) =>
       e.workspaceId === ws.id &&
       e.monthKey === monthKey &&
-      (!parsedScope?.scopeKey || !e.scopeKey || e.scopeKey === parsedScope.scopeKey) &&
-      (!params.communityId || !e.communityId || e.communityId === params.communityId) &&
       (e.identityKey === identityKey ||
         (resolvedUserId && (e.userId === resolvedUserId || e.identityKey === `user:${resolvedUserId}`)) ||
         (currentExtKey && e.identityKey === currentExtKey) ||
@@ -762,7 +760,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       allowed: true,
       newlyCounted: false,
       alreadyCounted: true,
-      currentCount: getCurrentScopedTotal(),
+      currentCount: getCurrentWorkspaceTotal(),
       mamLimit
     };
   }
@@ -801,7 +799,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       };
     }
     if (rpcRes && rpcRes.alreadyCounted) {
-      const existingCount = Math.max(getCurrentScopedTotal(), rpcRes.currentCount || 0);
+      const existingCount = Math.max(getCurrentWorkspaceTotal(), rpcRes.currentCount || 0);
       return {
         allowed: true,
         newlyCounted: false,
@@ -816,7 +814,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
     }
   }
 
-  const currentCount = getCurrentScopedTotal();
+  const currentCount = getCurrentWorkspaceTotal();
   if (!rpcAuthorizedNew && currentCount >= mamLimit) {
     recordWarningOnce(ws, monthKey, 100, currentCount, mamLimit, params.communityId);
     return {
@@ -833,9 +831,8 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
     };
   }
 
-  const safeScopePart = (parsedScope?.scopeKey || 'ws').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeIdPart = identityKey.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const deterministicMamId = `mam_${monthKey}_${ws.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${safeScopePart}_${safeIdPart}`;
+  const deterministicMamId = `mam_${monthKey}_${ws.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${safeIdPart}`;
   const newEntry: MonthlyActiveMemberEntry = {
     id: deterministicMamId,
     workspaceId: ws.id,
@@ -1161,7 +1158,8 @@ export function getCommunityEntitlements(communityId: string, scopeKey?: string)
 
   if (comm?.ownerId) {
     const inv = getWorkspaceConnectionInventory(comm.ownerId);
-    const mamUsed = getScopedMamCount({ communityId, scopeKey });
+    const ws = getOwnerBillingWorkspace(comm.ownerId);
+    const mamUsed = getWorkspaceMamCount(ws.id);
     return {
       ...plan,
       subscription: sub,
@@ -1433,8 +1431,11 @@ export async function createWhopCheckoutSession(params: {
       if (created?.id) {
         whopConfigId = created.id;
       }
-    } catch {
-      // Fall back to direct verified Whop checkout URL with tracking metadata
+    } catch (err) {
+      console.warn(
+        '[Whop Checkout] checkoutConfigurations.create failed, falling back to direct checkout URL:',
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 

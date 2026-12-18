@@ -1158,20 +1158,31 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const raw = (notif.linkUrl || '/requests').trim();
+                            if (
+                              notif.communityId &&
+                              notif.communityId !== currentCommunityId &&
+                              communities.some((c) => c.id === notif.communityId)
+                            ) {
+                              onSelectCommunity?.(notif.communityId);
+                            }
+                            const raw = (notif.linkUrl || '/?tab=requests').trim();
                             let pathname = raw;
                             let tabParam = '';
                             let subtabParam = '';
+                            let sectionParam = '';
                             try {
                               const parsed = new URL(raw, 'https://community-os.local');
                               pathname = parsed.pathname;
                               tabParam = (parsed.searchParams.get('tab') || '').toLowerCase();
                               subtabParam = (parsed.searchParams.get('subtab') || '').toLowerCase();
+                              sectionParam = (parsed.searchParams.get('section') || '').toLowerCase();
                             } catch {
                               pathname = raw.split('?')[0];
                             }
                             const clean = pathname.replace(/^\/+/, '').toLowerCase();
-                            if (subtabParam === 'tasks' || clean === 'member/tasks' || clean === 'my-tasks') {
+                            if (sectionParam === 'pricing' || sectionParam === 'billing' || tabParam === 'pricing' || tabParam === 'billing') {
+                              onSelectTab('billing');
+                            } else if (subtabParam === 'tasks' || clean === 'member/tasks' || clean === 'my-tasks') {
                               setActiveSubTab('tasks');
                             } else if (subtabParam === 'communities' || clean === 'member/communities' || clean === 'communities' || clean === 'invites') {
                               setActiveSubTab('communities');
@@ -1183,6 +1194,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                               setActiveSubTab('identity');
                             } else if (subtabParam === 'discover' || clean === 'member/discover') {
                               setActiveSubTab('discover');
+                            } else if (tabParam === 'member' || clean === 'member') {
+                              setActiveSubTab('feed');
+                            } else if (tabParam === 'hub' || clean === 'hub') {
+                              onSelectTab('hub');
                             } else if (tabParam) {
                               onSelectTab(tabParam);
                             } else if (clean.includes('task')) {

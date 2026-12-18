@@ -504,14 +504,32 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
       setTgSelectionOverride((prevOverride) => {
         const prev = prevOverride ?? defaultSelectedTgIds;
         if (prev.includes(id)) return prev.filter((x) => x !== id);
-        if (prev.length >= telegramMax) return [...prev.slice(1), id];
+        if (prev.length >= telegramMax) {
+          const evictedId = prev[0];
+          const evictedTitle = ownedTelegramGroups.find((g) => g.id === evictedId)?.title || evictedId;
+          setBillingStatusNote(
+            isRtl
+              ? `تم بلوغ حد مجموعات تيلغرام (${telegramMax}). سيؤدي الحفظ إلى إيقاف «${evictedTitle}» مؤقتاً دون حذف بياناتها.`
+              : `Telegram group cap (${telegramMax}) reached. Saving will pause "${evictedTitle}" without deleting its data.`
+          );
+          return [...prev.slice(1), id];
+        }
         return [...prev, id];
       });
     } else {
       setDcSelectionOverride((prevOverride) => {
         const prev = prevOverride ?? defaultSelectedDcIds;
         if (prev.includes(id)) return prev.filter((x) => x !== id);
-        if (prev.length >= discordMax) return [...prev.slice(1), id];
+        if (prev.length >= discordMax) {
+          const evictedId = prev[0];
+          const evictedTitle = ownedDiscordServers.find((s) => s.id === evictedId)?.title || evictedId;
+          setBillingStatusNote(
+            isRtl
+              ? `تم بلوغ حد خوادم ديسكورد (${discordMax}). سيؤدي الحفظ إلى إيقاف «${evictedTitle}» مؤقتاً دون حذف بياناته.`
+              : `Discord server cap (${discordMax}) reached. Saving will pause "${evictedTitle}" without deleting its data.`
+          );
+          return [...prev.slice(1), id];
+        }
         return [...prev, id];
       });
     }
@@ -672,14 +690,14 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <Layers className="h-4 w-4 text-indigo-400" />
                 <span>
                   {isRtl
-                    ? 'اختر الخادم أو مجموعة تيلغرام أو المجتمع (تسعير مستقل لكل خادم وجروب)'
-                    : 'Select Discord Server, Telegram Group, or Community (Independent Plan Per Target)'}
+                    ? 'استعرض استهلاك كل خادم ديسكورد أو مجموعة تيلغرام أو مجتمع'
+                    : 'Inspect Discord Server, Telegram Group, or Community Usage'}
                 </span>
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {isRtl
-                  ? 'كل خادم ديسكورد وكل جروب تيلغرام له خطته المستقلة (Free $0 أو Pro) وحدود الأعضاء والمزايا الخاصة به دون اختلاط.'
-                  : 'Every Discord server and Telegram group keeps its own separate Free ($0) or Pro plan, MAM counter, and entitlements.'}
+                  ? 'خطة Community Pro تغطي مساحة عمل المالك بالكامل (حتى 1,000 عضو نشط، 5 مجموعات تيلغرام، 5 خوادم ديسكورد، و10 مجتمعات). اختر هدفاً أدناه لعرض تفاصيله أو بدء الترقية.'
+                  : 'Community Pro covers your entire owner workspace (up to 1,000 MAM, 5 Telegram groups, 5 Discord servers, and 10 communities). Select a target below to inspect usage or start checkout.'}
               </p>
             </div>
             <span className="text-[11px] font-mono text-indigo-300 shrink-0">
@@ -757,7 +775,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span>{isRtl ? 'نموذج التسعير المستقل لكل خادم ومجموعة' : 'Independent Per-Server & Per-Group Billing'}</span>
+              <span>{isRtl ? 'اشتراك موحّد لمساحة عمل المالك' : 'Owner Workspace Subscription'}</span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-400 font-medium">
                 {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك فقط يدفع عند التوسع' : 'Members Always Free ($0) · Owner Plan'}
@@ -770,8 +788,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               {isRtl
-                ? `النطاق المحدد حالياً: ${selectedTarget?.label || community.name}. كل خادم ديسكورد أو جروب تيلغرام يحتفظ باشتراكه وحدوده المستقلة.`
-                : `Active billing target: ${selectedTarget?.label || community.name}. Upgrading one Discord server or Telegram group applies strictly to that target without altering others.`}
+                ? `الهدف المعروض: ${selectedTarget?.label || community.name}. ترقية Community Pro واحدة تفتح السعة الكاملة عبر مساحة عمل المالك (1,000 عضو شهرياً، 5 تيلغرام، 5 ديسكورد، 10 مجتمعات).`
+                : `Viewing target: ${selectedTarget?.label || community.name}. A single Community Pro subscription unlocks full workspace capacity (1,000 MAM, 5 Telegram groups, 5 Discord servers, 10 communities).`}
             </p>
           </div>
 
@@ -1264,8 +1282,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     </button>
                     <p className="text-[11px] text-center text-slate-400">
                       {isRtl
-                        ? 'دفع آمن عبر Whop · يسري على هذا النطاق فقط · تفعيل فوري عبر Webhook'
-                        : 'Server-verified Whop Checkout · Scoped cleanly to this target · Automatic webhook sync'}
+                        ? 'دفع آمن عبر Whop · يشمل مساحة عمل المالك بالكامل · تفعيل فوري عبر Webhook'
+                        : 'Server-verified Whop Checkout · Covers full owner workspace · Automatic webhook sync'}
                     </p>
                   </div>
                 )}

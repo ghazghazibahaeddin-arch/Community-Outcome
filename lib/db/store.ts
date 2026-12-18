@@ -1346,7 +1346,7 @@ function getInitialSeedData(): DatabaseSchema {
       communityId: 'comm_devforge',
       title: 'Offer Accepted on NeedSignal Request',
       message: 'Sarah Al-Mansoor accepted your offer for "Fix Discord Slash Command Latency". QuestLoop task has been created.',
-      linkUrl: '/requests',
+      linkUrl: '/?tab=requests',
       type: 'request',
       read: false,
       channelAttempts: { inApp: true, discord: true, telegram: false },
@@ -1358,7 +1358,7 @@ function getInitialSeedData(): DatabaseSchema {
       communityId: 'comm_devforge',
       title: 'Contribution Verified',
       message: 'Your contribution "Database Schema & Multi-Tenant Isolation" was verified and added to your Portable Outcome Record.',
-      linkUrl: '/contributions',
+      linkUrl: '/?tab=trust',
       type: 'review',
       read: true,
       channelAttempts: { inApp: true, discord: true, telegram: true },
@@ -2761,7 +2761,7 @@ export const dbOperations = {
       communityId: offer.communityId,
       title: 'Offer Accepted & Task Assigned',
       message: `Your offer for "${req?.title || 'Help Request'}" was accepted! Task ${newTask.id} is now in your active tasks.`,
-      linkUrl: '/tasks',
+      linkUrl: '/?tab=tasks',
       type: 'task',
       read: false,
       channelAttempts: { inApp: true, discord: true, telegram: true },
@@ -3144,7 +3144,7 @@ export const dbOperations = {
         communityId: task.communityId,
         title: 'Task Deliverable Ready for Review',
         message: `Task "${task.title}" was marked completed with evidence (${newContribution.id}).`,
-        linkUrl: '/contributions',
+        linkUrl: '/?tab=trust',
         type: 'review',
         read: false,
         channelAttempts: { inApp: true, discord: true, telegram: true },
@@ -3337,7 +3337,7 @@ export const dbOperations = {
         communityId: contribution.communityId,
         title: `Revision Resubmitted: ${contribution.title}`,
         message: `${memberId} uploaded updated evidence for review.`,
-        linkUrl: '/trust',
+        linkUrl: '/?tab=trust',
         type: 'review',
         read: false,
         channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -3550,7 +3550,7 @@ export const dbOperations = {
           ? `Submission Rejected: ${contribution.title}`
           : `Dispute Opened: ${contribution.title}`,
       message: reason || `Your deliverable was marked as ${decision}.`,
-      linkUrl: '/passport',
+      linkUrl: '/?tab=passport',
       type: 'review',
       read: false,
       channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -3595,7 +3595,7 @@ export const dbOperations = {
         communityId: disp.communityId,
         title: 'New Community Shield Dispute Filed',
         message: `Dispute opened on contribution ${disp.contributionId}: ${disp.reason}`,
-        linkUrl: '/trust',
+        linkUrl: '/?tab=trust',
         type: 'dispute',
         read: false,
         channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -3697,7 +3697,7 @@ export const dbOperations = {
         communityId: disp.communityId,
         title: `Dispute ${decision === 'resolved' ? 'Resolved' : 'Appealed'}`,
         message: resolution || `Dispute ${disp.id} has been marked as ${decision}.`,
-        linkUrl: '/trust',
+        linkUrl: '/?tab=trust',
         type: 'dispute',
         read: false,
         channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -3760,7 +3760,7 @@ export const dbOperations = {
         communityId: disp.communityId,
         title: `Dispute Appeal Filed (${disp.id})`,
         message: appealNotes.trim(),
-        linkUrl: '/trust',
+        linkUrl: '/?tab=trust',
         type: 'dispute',
         read: false,
         channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -3877,6 +3877,7 @@ export const dbOperations = {
         }) || null;
 
       if (community) {
+        const requiresMembership = Boolean(community.settings?.requireInviteCode);
         link =
           db.links.find(
             l => l.communityId === community!.id && l.linkType === 'hub_multipurpose' && !l.isRevoked
@@ -3889,7 +3890,7 @@ export const dbOperations = {
             description:
               community.description ||
               'Central synchronized Action Hub for NeedSignal help requests, QuestLoop tasks, and verified outcomes.',
-            audience: 'public',
+            audience: requiresMembership ? 'members_only' : 'public',
             stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 },
             createdAt: community.createdAt,
             isRevoked: false
@@ -5658,7 +5659,7 @@ export const dbOperations = {
           communityId: input.communityId,
           title: `Announcement: ${announcement.title}`,
           message: announcement.message,
-          linkUrl: '/hub',
+          linkUrl: '/?tab=hub',
           type: 'event',
           read: uid === input.authorId,
           channelAttempts: {
@@ -5716,12 +5717,23 @@ export const dbOperations = {
     const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
     const code = `${prefix}-${rand}`;
     const now = Date.now();
+    const safeInviteRoles: UserRole[] = [
+      'member',
+      'expert',
+      'event_organizer',
+      'task_manager',
+      'reviewer',
+      'moderator',
+      'admin'
+    ];
+    const assignedRole: UserRole =
+      input.roleAssigned && safeInviteRoles.includes(input.roleAssigned) ? input.roleAssigned : 'member';
     const invite: CommunityInviteCode = {
       id: `inv_${now}`,
       communityId: input.communityId,
       code,
       createdBy: input.createdBy,
-      roleAssigned: input.roleAssigned || 'member',
+      roleAssigned: assignedRole,
       maxUses: Math.max(1, Number(input.maxUses || 25)),
       usesCount: 0,
       expiresAt: input.expiresInDays ? new Date(now + input.expiresInDays * 86400000).toISOString() : undefined,
@@ -5842,7 +5854,7 @@ export const dbOperations = {
       communityId: invite.communityId,
       title: `Joined ${comm?.name || 'Community'} via Invite`,
       message: comm?.welcomeMessage || `Welcome! Your membership role is ${mem.role}.`,
-      linkUrl: '/hub',
+      linkUrl: '/?tab=hub',
       type: 'event',
       read: false,
       channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -5945,7 +5957,7 @@ export const dbOperations = {
       communityId: input.communityId,
       title: `Moderation Notice: ${input.action.toUpperCase()}`,
       message: input.reason || `Your membership status was updated (${input.action}).`,
-      linkUrl: '/member',
+      linkUrl: '/?tab=member',
       type: 'dispute',
       read: false,
       channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -6013,7 +6025,7 @@ export const dbOperations = {
         communityId: input.communityId,
         title: `New Task Assigned: ${task.title}`,
         message: `You were assigned a deliverable due ${new Date(task.deadline).toLocaleDateString()}.`,
-        linkUrl: '/tasks',
+        linkUrl: '/?tab=tasks',
         type: 'task',
         read: false,
         channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -6086,7 +6098,7 @@ export const dbOperations = {
       communityId: offer.communityId,
       title: 'Offer Update',
       message: reason ? `Your assistance offer was declined: ${reason}` : 'Your assistance offer was declined by the community admin.',
-      linkUrl: '/requests',
+      linkUrl: '/?tab=requests',
       type: 'offer',
       read: false,
       channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -6204,7 +6216,7 @@ export const dbOperations = {
       communityId: communityId || '',
       title: `Skill Endorsed: ${skill.name}`,
       message: `${endorser?.name || endorserId} endorsed your skill "${skill.name}".`,
-      linkUrl: '/member',
+      linkUrl: '/?tab=member',
       type: 'review',
       read: false,
       channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -6270,7 +6282,7 @@ export const dbOperations = {
         communityId: input.communityId,
         title: 'New PromiseGraph Commitment Logged',
         message: `${input.committedById} committed to: "${newCommitment.agreedWhat}"`,
-        linkUrl: '/polls',
+        linkUrl: '/?tab=polls',
         type: 'task',
         read: false,
         channelAttempts: { inApp: true, discord: false, telegram: false },
@@ -6303,7 +6315,7 @@ export const dbOperations = {
       communityId,
       title: `We'd love your help in ${comm?.name || 'the community'}`,
       message: 'A community organizer shared open NeedSignal requests and QuestLoop bounties matching your verified skills.',
-      linkUrl: '/requests',
+      linkUrl: '/?tab=requests',
       type: 'request',
       read: false,
       channelAttempts: { inApp: true, discord: false, telegram: false },

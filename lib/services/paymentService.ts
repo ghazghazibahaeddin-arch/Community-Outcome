@@ -25,6 +25,8 @@ export interface WebhookVerificationResult {
   providerCustomerId?: string;
   periodStart?: string;
   periodEnd?: string;
+  amountUsd?: number;
+  currency?: string;
   error?: string;
   statusCode?: number;
   rawPayload?: any;
@@ -466,6 +468,20 @@ export function verifyWhopWebhook(
           error: 'Member account cannot activate Pro billing for another owner community'
         };
       }
+      // On Pro activation with no explicit owner/pending checkout correlation, fail closed if email is unrecognized
+      if (
+        !buyerUser &&
+        PRO_ACTIVE_ACTIONS.has(action) &&
+        !explicitOwnerId &&
+        !matchedPendingCheckout
+      ) {
+        return {
+          valid: false,
+          provider: 'whop',
+          statusCode: 403,
+          error: 'Unrecognized buyer email without verified checkout or owner correlation'
+        };
+      }
     }
     if (!resolvedOwnerId) {
       resolvedOwnerId = targetComm.ownerId;
@@ -477,6 +493,34 @@ export function verifyWhopWebhook(
     .update(rawBody)
     .digest('hex')
     .slice(0, 24)}`;
+
+  const rawAmount =
+    payload.data?.final_amount ??
+    payload.data?.amount_paid ??
+    payload.data?.subtotal ??
+    payload.data?.amount ??
+    payload.data?.plan?.renewal_price ??
+    payload.data?.plan?.initial_price ??
+    undefined;
+  let parsedAmountUsd: number | undefined;
+  if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount >= 0) {
+    // Whop amounts may arrive in cents on payment/invoice objects when > 200 and integer
+    const isLikelyCents =
+      (action.startsWith('payment.') || action.startsWith('invoice.')) &&
+      Number.isInteger(rawAmount) &&
+      rawAmount >= 100 &&
+      payload.data?.amount_in_cents !== false;
+    parsedAmountUsd = isLikelyCents ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
+  } else if (typeof rawAmount === 'string' && rawAmount.trim() !== '') {
+    const n = Number(rawAmount);
+    if (Number.isFinite(n) && n >= 0) parsedAmountUsd = Number(n.toFixed(2));
+  }
+  const parsedCurrencyRaw =
+    payload.data?.currency || payload.data?.plan?.currency || payload.currency || undefined;
+  const parsedCurrency =
+    typeof parsedCurrencyRaw === 'string' && /^[A-Za-z]{3}$/.test(parsedCurrencyRaw.trim())
+      ? parsedCurrencyRaw.trim().toUpperCase()
+      : undefined;
 
   return {
     valid: true,
@@ -496,6 +540,8 @@ export function verifyWhopWebhook(
     providerCustomerId,
     periodStart,
     periodEnd,
+    amountUsd: parsedAmountUsd,
+    currency: parsedCurrency,
     rawPayload: payload
   };
 }
@@ -556,7 +602,9 @@ export function processVerifiedPaymentEvent(
       eventId: verification.eventId,
       currentPeriodStart: verification.periodStart || now.toISOString(),
       currentPeriodEnd: verification.periodEnd || nextMonth.toISOString(),
-      cancelAtPeriodEnd: verification.cancelAtPeriodEnd ?? false
+      cancelAtPeriodEnd: verification.cancelAtPeriodEnd ?? false,
+      amountUsd: verification.amountUsd,
+      currency: verification.currency
     });
     dbOperations.completePendingCheckout(
       targetCommId,
