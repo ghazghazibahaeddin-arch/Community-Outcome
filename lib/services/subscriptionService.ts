@@ -16,7 +16,7 @@ import {
   SubscriptionStatus,
   WorkspaceSummary
 } from '@/lib/types';
-import { getDatabase, normalizeExternalUserId, saveDatabase } from '@/lib/db/store';
+import { getDatabase, isProductionRuntime, normalizeExternalUserId, saveDatabase } from '@/lib/db/store';
 import { isSupabaseConfigured, recordMonthlyActiveMemberInSupabase } from '@/lib/db/supabase';
 import { CloudflareEnv, getRuntimeEnv } from '@/lib/env';
 import {
@@ -679,6 +679,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   mamLimit: number;
   warning80Triggered?: boolean;
   reason?: string;
+  reasonCode?: 'cap_reached' | 'rpc_error';
   memberMessage?: string;
   upgradeUrl?: string;
 }> {
@@ -814,11 +815,29 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
         platform: params.platform,
         externalUserId: cleanExt,
         communityId: params.communityId,
+        scopeKey: parsedScope?.scopeKey,
         maxMam: mamLimit
       },
       params.explicitEnv
     );
-    if (rpcRes && !rpcRes.allowed) {
+    if (rpcRes?.rpcErrorCode) {
+      if (isProductionRuntime(params.explicitEnv)) {
+        console.error(
+          `[MAM RPC] Production fail-closed (code=${rpcRes.rpcErrorCode}): blocking silent non-atomic fallback for workspace=${ws.id}`
+        );
+        return {
+          allowed: false,
+          newlyCounted: false,
+          alreadyCounted: false,
+          currentCount: getCurrentWorkspaceTotal(),
+          mamLimit,
+          reasonCode: 'rpc_error',
+          reason: `Atomic capacity verification temporarily unavailable (${rpcRes.rpcErrorCode}). Please apply pending DB migration or retry shortly.`,
+          memberMessage: 'This community is temporarily unable to verify member capacity. Please try again shortly.'
+        };
+      }
+      console.warn(`[MAM RPC] Non-production fallback after RPC error (${rpcRes.rpcErrorCode}): ${rpcRes.rpcErrorMessage}`);
+    } else if (rpcRes && !rpcRes.allowed) {
       recordWarningOnce(ws, monthKey, 100, rpcRes.currentCount, mamLimit, params.communityId);
       return {
         allowed: false,
@@ -826,14 +845,14 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
         alreadyCounted: false,
         currentCount: rpcRes.currentCount,
         mamLimit,
+        reasonCode: 'cap_reached',
         reason: `Monthly Active Members limit reached (${rpcRes.currentCount}/${mamLimit}). Upgrade to Community Pro for up to 1,000 MAM.`,
         memberMessage: MEMBER_CAPACITY_MESSAGE,
         upgradeUrl: `${getWhopCheckoutUrl(params.explicitEnv)}?custom_owner_id=${encodeURIComponent(ws.ownerUserId)}${
           params.communityId ? `&custom_community_id=${encodeURIComponent(params.communityId)}` : ''
         }${parsedScope?.scopeKey ? `&custom_scope_key=${encodeURIComponent(parsedScope.scopeKey)}` : ''}`
       };
-    }
-    if (rpcRes && rpcRes.alreadyCounted) {
+    } else if (rpcRes && rpcRes.alreadyCounted) {
       const existingCount = Math.max(getCurrentWorkspaceTotal(), rpcRes.currentCount || 0);
       return {
         allowed: true,
@@ -842,8 +861,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
         currentCount: existingCount,
         mamLimit
       };
-    }
-    if (rpcRes && rpcRes.allowed && rpcRes.newlyCounted) {
+    } else if (rpcRes && rpcRes.allowed && rpcRes.newlyCounted) {
       rpcCount = rpcRes.currentCount;
       rpcAuthorizedNew = true;
     }
@@ -858,6 +876,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       alreadyCounted: false,
       currentCount,
       mamLimit,
+      reasonCode: 'cap_reached',
       reason: `Monthly Active Members limit reached (${currentCount}/${mamLimit}). Upgrade to Community Pro for up to 1,000 MAM.`,
       memberMessage: MEMBER_CAPACITY_MESSAGE,
       upgradeUrl: `${getWhopCheckoutUrl(params.explicitEnv)}?custom_owner_id=${encodeURIComponent(ws.ownerUserId)}${

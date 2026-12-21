@@ -447,6 +447,7 @@ export async function recordMonthlyActiveMemberInSupabase(
     platform: 'web' | 'telegram' | 'discord';
     externalUserId?: string;
     communityId?: string;
+    scopeKey?: string;
     maxMam: number;
   },
   explicitEnv?: CloudflareEnv
@@ -456,22 +457,58 @@ export async function recordMonthlyActiveMemberInSupabase(
   alreadyCounted: boolean;
   currentCount: number;
   reason?: string;
+  rpcErrorCode?: string;
+  rpcErrorMessage?: string;
 } | null> {
   const client = getSupabaseClient(explicitEnv);
   if (!client) return null;
+  const baseArgs = {
+    p_workspace_id: params.workspaceId,
+    p_owner_user_id: params.ownerUserId,
+    p_month_key: params.monthKey,
+    p_identity_key: params.identityKey,
+    p_user_id: params.userId || null,
+    p_platform: params.platform,
+    p_external_user_id: params.externalUserId || null,
+    p_community_id: params.communityId || null,
+    p_max_mam: params.maxMam
+  };
   try {
-    const { data, error } = await client.rpc('record_workspace_monthly_active_member', {
-      p_workspace_id: params.workspaceId,
-      p_owner_user_id: params.ownerUserId,
-      p_month_key: params.monthKey,
-      p_identity_key: params.identityKey,
-      p_user_id: params.userId || null,
-      p_platform: params.platform,
-      p_external_user_id: params.externalUserId || null,
-      p_community_id: params.communityId || null,
-      p_max_mam: params.maxMam
+    let { data, error } = await client.rpc('record_workspace_monthly_active_member', {
+      ...baseArgs,
+      p_scope_key: params.scopeKey || null
     });
-    if (error || !data) return null;
+    // Rolling-migration compatibility: retry 9-arg signature ONLY if the 10-arg RPC is not yet deployed
+    if (error && error.code === 'PGRST202') {
+      console.warn('[MAM RPC] 10-arg record_workspace_monthly_active_member not found (PGRST202); retrying legacy 9-arg signature. Apply migration 20261221_fix_mam_rpc_distinct_and_conflict.sql.');
+      const legacyRes = await client.rpc('record_workspace_monthly_active_member', baseArgs);
+      data = legacyRes.data;
+      error = legacyRes.error;
+    }
+    if (error) {
+      console.error('[MAM RPC Error]:', error.code || 'UNKNOWN', error.message || 'Unknown RPC failure');
+      return {
+        allowed: false,
+        newlyCounted: false,
+        alreadyCounted: false,
+        currentCount: 0,
+        reason: 'mam_rpc_error',
+        rpcErrorCode: String(error.code || 'RPC_ERROR'),
+        rpcErrorMessage: String(error.message || 'Supabase MAM RPC failed')
+      };
+    }
+    if (!data) {
+      console.error('[MAM RPC Error]: EMPTY_RESPONSE');
+      return {
+        allowed: false,
+        newlyCounted: false,
+        alreadyCounted: false,
+        currentCount: 0,
+        reason: 'mam_rpc_empty',
+        rpcErrorCode: 'EMPTY_RESPONSE',
+        rpcErrorMessage: 'Supabase MAM RPC returned empty data'
+      };
+    }
     return {
       allowed: Boolean((data as any).allowed),
       newlyCounted: Boolean((data as any).newly_counted),
@@ -479,8 +516,17 @@ export async function recordMonthlyActiveMemberInSupabase(
       currentCount: Number((data as any).current_count || 0),
       reason: (data as any).reason || undefined
     };
-  } catch {
-    return null;
+  } catch (err: any) {
+    console.error('[MAM RPC Exception]:', err?.message || err);
+    return {
+      allowed: false,
+      newlyCounted: false,
+      alreadyCounted: false,
+      currentCount: 0,
+      reason: 'mam_rpc_exception',
+      rpcErrorCode: 'EXCEPTION',
+      rpcErrorMessage: String(err?.message || err)
+    };
   }
 }
 

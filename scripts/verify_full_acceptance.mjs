@@ -193,24 +193,43 @@ async function main() {
     saveDatabase(db);
 
     // -----------------------------------------------------------------------
-    // 3. Action Links Types, Expiry, Revocation, MaxUses & Access Control
+    // 3. ALL 26 Real Action Link Types + Expiry, Revocation, MaxUses & RBAC
     // -----------------------------------------------------------------------
     const linkTypes = [
-      'hub_multipurpose',
       'link_1_ranking',
-      'link_2_invite_onboarding',
-      'link_3_request_intake',
-      'link_4_task_evidence',
-      'link_5_thanks',
-      'link_6_booking',
-      'link_7_review',
-      'link_8_dispute',
-      'link_9_poll',
-      'link_10_event',
-      'link_11_knowledge',
-      'link_12_status'
+      'link_3_thanks',
+      'link_4_confirmable',
+      'link_5_portable_card',
+      'link_6_owner_dashboard',
+      'link_7_bounties',
+      'link_8_approval_rules',
+      'link_9_help_request',
+      'link_10_service_offer',
+      'link_11_booking',
+      'link_12_rsvp',
+      'link_13_checklist',
+      'link_14_evidence',
+      'link_15_decision',
+      'link_16_knowledge_source',
+      'link_17_onboarding',
+      'link_18_task_card',
+      'link_19_status_update',
+      'link_20_multi_community',
+      'link_21_attendance',
+      'link_22_single_contribution',
+      'link_23_referral',
+      'link_24_issue_report',
+      'link_25_audience_expiry',
+      'link_26_outcome_report',
+      'hub_multipurpose'
     ];
+    assert.equal(linkTypes.length, 26, 'Expected exactly 26 real LinkType values');
+
+    const actionViewsSrc = fs.readFileSync(path.resolve(process.cwd(), 'components', 'ActionLinkViews.tsx'), 'utf8');
     for (const lt of linkTypes) {
+      if (lt !== 'hub_multipurpose') {
+        assert.ok(actionViewsSrc.includes(`'${lt}'`), `ActionLinkViews.tsx missing handler for ${lt}`);
+      }
       const slug = `${lt}-${testId}`;
       db.links.push({
         id: `lnk_${lt}_${testId}`,
@@ -227,7 +246,38 @@ async function main() {
       const res = dbOperations.resolveActionLinkAccess(slug, null);
       assert.equal(res.allowed, true, `Link type ${lt} should resolve`);
       assert.equal(res.community.id, commId);
+      const visitEvt = dbOperations.recordLinkEvent(`lnk_${lt}_${testId}`, 'visit');
+      assert.equal(visitEvt.stats.visits, 1, `Link type ${lt} visit mutation should persist`);
     }
+
+    const removedMemId = `usr_rem_${testId}`;
+    const removedAdminId = `usr_rem_adm_${testId}`;
+    db.users.push(
+      {
+        id: removedMemId,
+        name: 'Removed Member',
+        email: `rem.${testId}@example.com`,
+        avatar: 'https://example.com/r.png',
+        platformRole: 'member',
+        identities: {},
+        passport: { displayName: 'Removed', biography: '', languages: ['en'], skills: [], privacy: { showBio: true, showSkills: true, showContributions: true, showOutcomes: true } },
+        createdAt: new Date().toISOString()
+      },
+      {
+        id: removedAdminId,
+        name: 'Removed Admin',
+        email: `remadm.${testId}@example.com`,
+        avatar: 'https://example.com/ra.png',
+        platformRole: 'member',
+        identities: {},
+        passport: { displayName: 'Removed Admin', biography: '', languages: ['en'], skills: [], privacy: { showBio: true, showSkills: true, showContributions: true, showOutcomes: true } },
+        createdAt: new Date().toISOString()
+      }
+    );
+    db.memberships.push(
+      { id: `mem_rem_${testId}`, communityId: commId, userId: removedMemId, role: 'member', status: 'removed', moderationStatus: 'active', joinedAt: new Date().toISOString() },
+      { id: `mem_remadm_${testId}`, communityId: commId, userId: removedAdminId, role: 'admin', status: 'suspended', moderationStatus: 'active', joinedAt: new Date().toISOString() }
+    );
 
     const expSlug = `exp-${testId}`;
     const revSlug = `rev-${testId}`;
@@ -237,9 +287,9 @@ async function main() {
     db.links.push(
       { id: `lnk_exp_${testId}`, communityId: commId, linkType: 'hub_multipurpose', slug: expSlug, title: 'Expired', description: '', audience: 'public', isRevoked: false, expiresAt: new Date(Date.now() - 60_000).toISOString(), stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() },
       { id: `lnk_rev_${testId}`, communityId: commId, linkType: 'hub_multipurpose', slug: revSlug, title: 'Revoked', description: '', audience: 'public', isRevoked: true, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() },
-      { id: `lnk_max_${testId}`, communityId: commId, linkType: 'link_3_request_intake', slug: maxSlug, title: 'Single Use', description: '', audience: 'public', isRevoked: false, maxUses: 1, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() },
-      { id: `lnk_mem_${testId}`, communityId: commId, linkType: 'link_3_request_intake', slug: memSlug, title: 'Members Only', description: '', audience: 'members_only', isRevoked: false, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() },
-      { id: `lnk_role_${testId}`, communityId: commId, linkType: 'link_7_review', slug: roleSlug, title: 'Owner Only', description: '', audience: 'role_restricted', requiredRole: 'community_owner', isRevoked: false, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() }
+      { id: `lnk_max_${testId}`, communityId: commId, linkType: 'link_9_help_request', slug: maxSlug, title: 'Single Use', description: '', audience: 'public', isRevoked: false, maxUses: 1, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() },
+      { id: `lnk_mem_${testId}`, communityId: commId, linkType: 'link_9_help_request', slug: memSlug, title: 'Members Only', description: '', audience: 'members_only', isRevoked: false, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() },
+      { id: `lnk_role_${testId}`, communityId: commId, linkType: 'link_6_owner_dashboard', slug: roleSlug, title: 'Owner Only', description: '', audience: 'role_restricted', requiredRole: 'community_owner', isRevoked: false, stats: { visits: 0, starts: 0, submissions: 0, completions: 0, verifiedOutcomes: 0 }, createdAt: new Date().toISOString() }
     );
     saveDatabase(db);
 
@@ -252,11 +302,74 @@ async function main() {
     const outsiderUser = db.users.find((u) => u.id === outsiderId);
     const memberUser = db.users.find((u) => u.id === memberId);
     const ownerUser = db.users.find((u) => u.id === ownerId);
+    const removedMemUser = db.users.find((u) => u.id === removedMemId);
+    const removedAdminUser = db.users.find((u) => u.id === removedAdminId);
     assert.equal(dbOperations.resolveActionLinkAccess(memSlug, outsiderUser).statusCode, 403);
+    assert.equal(dbOperations.resolveActionLinkAccess(memSlug, removedMemUser).statusCode, 403, 'Removed member must be blocked even if moderationStatus is active');
     assert.equal(dbOperations.resolveActionLinkAccess(memSlug, memberUser).statusCode, 200);
     assert.equal(dbOperations.resolveActionLinkAccess(roleSlug, memberUser).statusCode, 403);
+    assert.equal(dbOperations.resolveActionLinkAccess(roleSlug, removedAdminUser).statusCode, 403, 'Suspended admin must be blocked from role_restricted link');
     assert.equal(dbOperations.resolveActionLinkAccess(roleSlug, ownerUser).statusCode, 200);
-    pass('Action Links Matrix & Security', `${linkTypes.length} types + expiry/revoke/maxUses/RBAC`);
+    pass('Action Links Matrix & Security (All 26 Real Types)', `${linkTypes.length}/26 types + UI coverage + expiry/revoke/maxUses/RBAC/removed-member checks`);
+
+    // -----------------------------------------------------------------------
+    // 3b. Cross-Channel Lifecycle (TG/Web -> Request -> Offer -> Task -> Evidence -> Review)
+    // -----------------------------------------------------------------------
+    const xReq = dbOperations.createRequest({
+      communityId: commId,
+      creatorId: ownerId,
+      title: 'Cross-channel API audit',
+      description: 'Need audit across TG, Web, and Discord',
+      category: 'security',
+      priority: 'high',
+      status: 'open'
+    });
+    assert.ok(xReq && xReq.communityId === commId);
+    const xOffer = dbOperations.createOffer({
+      communityId: commId,
+      requestId: xReq.id,
+      memberId,
+      proposedHelp: 'I will audit webhook signatures and RLS policies'
+    });
+    assert.ok(xOffer && xOffer.status === 'pending');
+    const xAccept = dbOperations.acceptOffer(xOffer.id);
+    assert.ok(xAccept && xAccept.task, 'Accepting offer should atomically create a linked QuestLoop task');
+    assert.equal(xAccept.task.communityId, commId);
+    assert.equal(xAccept.task.assigneeId, memberId);
+    const xContrib = dbOperations.submitContribution({
+      communityId: commId,
+      memberId,
+      relatedTaskId: xAccept.task.id,
+      relatedRequestId: xReq.id,
+      category: 'core',
+      title: 'Webhook audit completed',
+      description: 'Verified timing-safe HMAC and Ed25519 checks',
+      evidence: [{ id: `ev_${testId}`, type: 'link', title: 'Audit Report', url: 'https://example.com/audit-report' }]
+    });
+    assert.ok(xContrib && xContrib.reviewStatus === 'pending');
+    const xRev = dbOperations.reviewContribution(xContrib.id, ownerId, 'verified', 'Approved after verification');
+    assert.ok(xRev && xRev.reviewStatus === 'verified', 'Owner review must mark contribution verified');
+    const passportContribs = db.contributions.filter((c) => c.memberId === memberId && c.reviewStatus === 'verified' && c.sharingValidity !== false);
+    assert.ok(passportContribs.some((c) => c.id === xContrib.id), 'Verified contribution must surface in Passport query');
+    // Tenant isolation check: other community does not contain cross-channel records
+    assert.equal(db.requests.filter((r) => r.communityId === otherCommId).length, 0);
+    assert.equal(db.tasks.filter((t) => t.communityId === otherCommId).length, 0);
+    assert.equal(db.contributions.filter((c) => c.communityId === otherCommId).length, 0);
+    pass('Cross-Channel Lifecycle & Tenant Isolation', 'Request -> Offer -> Task -> Evidence -> Review -> Passport (0 bleed to other tenant)');
+
+    // -----------------------------------------------------------------------
+    // 3c. Static Audit of Reversible MAM SQL Migration 20261221
+    // -----------------------------------------------------------------------
+    const mamSqlPath = path.resolve(process.cwd(), 'supabase', 'migrations', '20261221_fix_mam_rpc_distinct_and_conflict.sql');
+    const mamSql = fs.readFileSync(mamSqlPath, 'utf8');
+    assert.ok(mamSql.includes('ROLLBACK SQL'), 'Migration must document rollback SQL');
+    assert.ok(mamSql.includes('DROP FUNCTION IF EXISTS record_workspace_monthly_active_member('), 'Must drop old 9-arg overload to prevent 42725 ambiguity');
+    assert.ok(mamSql.includes("ON CONFLICT (workspace_id, month_key, identity_key, COALESCE(scope_key, '')) DO UPDATE"), 'ON CONFLICT target must match idx_mam_ledger_scoped_unique');
+    assert.ok(mamSql.includes("COUNT(DISTINCT COALESCE('user:' || user_id, identity_key))"), 'Must count distinct members across scopes');
+    assert.ok(mamSql.includes('FROM PUBLIC, anon, authenticated;'), 'Must revoke EXECUTE from PUBLIC/anon/authenticated');
+    assert.ok(mamSql.includes('TO service_role;'), 'Must grant EXECUTE to service_role');
+    assert.ok(!/DROP\s+TABLE/i.test(mamSql), 'Migration must be non-destructive (no DROP TABLE)');
+    pass('MAM SQL Migration 20261221 Static Verification', 'Conflict target, COUNT(DISTINCT), overload drop, grants, rollback comments');
 
     // -----------------------------------------------------------------------
     // 4. Identity Challenge Sanitization
@@ -501,9 +614,26 @@ async function main() {
     });
     assert.equal(badDiscord.status, 401, 'Discord invalid Ed25519 signature must return 401');
 
+    const badTelegram = await fetch(`${BASE_URL}/api/telegram/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-telegram-bot-api-secret-token': 'invalid-secret-probe'
+      },
+      body: JSON.stringify({ update_id: 0 })
+    });
+    assert.ok([403, 503].includes(badTelegram.status), `Telegram webhook bad secret must return 403/503 (got ${badTelegram.status})`);
+
+    const unauthData = await fetch(`${BASE_URL}/api/data?communityId=comm_devforge`);
+    assert.equal(unauthData.status, 200);
+    const unauthDataJson = await unauthData.json();
+    assert.equal(unauthDataJson.data.authUser, null);
+    assert.equal(unauthDataJson.data.communities.length, 0, 'Unauthenticated GET /api/data must expose 0 communities');
+    assert.equal(unauthDataJson.data.requests.length, 0, 'Unauthenticated GET /api/data must expose 0 requests');
+
     pass(
       'Live Read-Only HTTP Smoke Checks',
-      `/health=200, /=200, /miniapp=200, /auth/login=200, /billing unauth=401, /discord bad sig=401, persistence=${healthJson?.persistenceMode || 'unknown'}`
+      `/health=200, /=200, /miniapp=200, /auth/login=200, /billing unauth=401, /discord bad sig=401, /tg bad secret=${badTelegram.status}, /api/data unauth=empty, persistence=${healthJson?.persistenceMode || 'unknown'}`
     );
 
     console.log(`\nALL ${results.length}/${results.length} ACCEPTANCE SUITES PASSED`);

@@ -717,9 +717,10 @@ export async function POST(req: NextRequest, _context?: any) {
         explicitEnv: env
       });
       if (!mamRes.allowed) {
+        const statusCode = mamRes.reasonCode === 'rpc_error' ? 503 : 403;
         return NextResponse.json(
           { success: false, error: mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE },
-          { status: 403 }
+          { status: statusCode }
         );
       }
       return null;
@@ -752,6 +753,15 @@ export async function POST(req: NextRequest, _context?: any) {
             { success: false, error: 'Action link does not belong to this community.' },
             { status: 403 }
           );
+        }
+        if (targetLinkForEvent && (evtType === 'submission' || evtType === 'completion')) {
+          const accessCheck = dbOperations.resolveActionLinkAccess(targetLinkForEvent.slug, authUser);
+          if (!accessCheck.allowed) {
+            return NextResponse.json(
+              { success: false, error: accessCheck.reason || 'Access denied for this action link.' },
+              { status: accessCheck.statusCode }
+            );
+          }
         }
         if (evtType === 'verifiedOutcome') {
           const actorRole = targetLinkForEvent ? getUserRoleInCommunity(authUser!.id, targetLinkForEvent.communityId) : 'guest';

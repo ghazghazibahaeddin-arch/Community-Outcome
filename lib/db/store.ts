@@ -1512,7 +1512,7 @@ function getInitialSeedData(): DatabaseSchema {
   };
 }
 
-function isProductionRuntime(explicitEnv?: CloudflareEnv): boolean {
+export function isProductionRuntime(explicitEnv?: CloudflareEnv): boolean {
   const env = getRuntimeEnv(explicitEnv);
   return env.NODE_ENV === 'production';
 }
@@ -2187,7 +2187,7 @@ export function getCommunityHubSlug(
   community: Pick<Community, 'id' | 'slug'> | undefined,
   linksList?: CommunityLink[]
 ): string {
-  if (!community) return 'devforge-hub';
+  if (!community) return '';
   const links = linksList || getDatabase().links || [];
   const activeHub = links.find(
     (l) => l.communityId === community.id && l.linkType === 'hub_multipurpose' && !l.isRevoked
@@ -3928,7 +3928,7 @@ export const dbOperations = {
       const isMember =
         user.platformRole === 'platform_admin' ||
         community.ownerId === user.id ||
-        db.memberships.some(m => m.communityId === link!.communityId && m.userId === user.id && m.moderationStatus !== 'suspended');
+        db.memberships.some(m => m.communityId === link!.communityId && m.userId === user.id && isMembershipActive(m));
       if (!isMember) {
         return { found: true as const, link, community, allowed: false, reason: 'membership_required', statusCode: 403 };
       }
@@ -3937,7 +3937,7 @@ export const dbOperations = {
       if (!user) {
         return { found: true as const, link, community, allowed: false, requiresAuth: true, reason: 'auth_required', statusCode: 401 };
       }
-      const mem = db.memberships.find(m => m.communityId === link!.communityId && m.userId === user.id);
+      const mem = db.memberships.find(m => m.communityId === link!.communityId && m.userId === user.id && isMembershipActive(m));
       const isOwner = community.ownerId === user.id || user.platformRole === 'platform_admin';
       const required = link.requiredRole || 'community_owner';
       const roleHierarchy = ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer', 'task_manager', 'event_organizer', 'expert', 'member'];
