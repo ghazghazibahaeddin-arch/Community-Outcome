@@ -20,6 +20,7 @@ import {
   Unlink
 } from 'lucide-react';
 import { TelegramLoginButton } from './TelegramLoginButton';
+import { formatPlatformIdentityStatus, getDisplayEmail } from '@/lib/utils/identityDisplay';
 
 interface PassportPortfolioSectionProps {
   currentUser: User;
@@ -482,7 +483,9 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">{currentUser.passport.displayName}</h3>
-                  <p className="text-xs text-indigo-400 font-mono mt-0.5">{currentUser.email}</p>
+                  {getDisplayEmail(currentUser.email) && (
+                    <p className="text-xs text-indigo-400 font-mono mt-0.5">{getDisplayEmail(currentUser.email)}</p>
+                  )}
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">{currentUser.passport.biography}</p>
 
@@ -492,14 +495,14 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
                   </span>
                   <div className="flex items-center justify-between text-slate-300">
                     <span>Discord:</span>
-                    <span className="font-mono text-indigo-400">
-                      {currentUser.identities.discordUsername || (isRtl ? 'غير مربوط' : 'Not connected')}
+                    <span className={`font-mono ${currentUser.identities?.discordId ? 'text-indigo-400' : 'text-slate-500'}`}>
+                      {formatPlatformIdentityStatus(currentUser.identities?.discordId, currentUser.identities?.discordUsername, lang).label}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-300">
                     <span>Telegram:</span>
-                    <span className="font-mono text-sky-400">
-                      {currentUser.identities.telegramUsername || (isRtl ? 'غير مربوط' : 'Not connected')}
+                    <span className={`font-mono ${currentUser.identities?.telegramId ? 'text-sky-400' : 'text-slate-500'}`}>
+                      {formatPlatformIdentityStatus(currentUser.identities?.telegramId, currentUser.identities?.telegramUsername, lang).label}
                     </span>
                   </div>
                 </div>
@@ -789,7 +792,7 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
                   </span>
                   {currentUser.identities?.discordId && (
                     <span className="text-[11px] font-mono text-emerald-400">
-                      @{currentUser.identities.discordUsername || currentUser.identities.discordId}
+                      {formatPlatformIdentityStatus(currentUser.identities.discordId, currentUser.identities.discordUsername, lang).label}
                     </span>
                   )}
                 </div>
@@ -851,7 +854,7 @@ export const PassportPortfolioSection: React.FC<PassportPortfolioSectionProps> =
                   </span>
                   {currentUser.identities?.telegramId && (
                     <span className="text-[11px] font-mono text-sky-400">
-                      @{currentUser.identities.telegramUsername || currentUser.identities.telegramId}
+                      {formatPlatformIdentityStatus(currentUser.identities.telegramId, currentUser.identities.telegramUsername, lang).label}
                     </span>
                   )}
                 </div>

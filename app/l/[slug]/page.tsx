@@ -192,11 +192,13 @@ export default function ActionLinkPage() {
   const handleAction = async (action: string, payload: Record<string, any>, successMsg: string): Promise<boolean> => {
     setErrorMsg(null);
     try {
+      const scopedPayload =
+        community?.id && !payload.communityId ? { ...payload, communityId: community.id } : payload;
       const res = await fetch('/api/data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ action, payload })
+        body: JSON.stringify({ action, payload: scopedPayload })
       });
       const json = (await res.json().catch(() => ({}))) as any;
       if (!res.ok || !json.success) {

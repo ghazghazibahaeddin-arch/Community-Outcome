@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { User, Contribution, OutcomeRecord, Language, PlanEntitlements, Community } from '@/lib/types';
 import { isValidHttpUrl } from '@/lib/services/validation';
+import { formatSocialHandle } from '@/lib/utils/identityDisplay';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -260,14 +261,14 @@ export default function PublicPassportPage() {
             </div>
 
             <div className="flex flex-wrap gap-2 text-xs font-mono">
-              {user.identities?.discordUsername && (
+              {user.identities?.discordId && (
                 <span className="rounded-md bg-[#5865F2]/10 border border-[#5865F2]/30 px-2.5 py-1 text-[#8ea1ff]">
-                  Discord: @{user.identities.discordUsername}
+                  Discord: {formatSocialHandle(user.identities.discordUsername) || (isRtl ? 'متصل' : 'Connected')}
                 </span>
               )}
-              {user.identities?.telegramUsername && (
+              {user.identities?.telegramId && (
                 <span className="rounded-md bg-[#229ED9]/10 border border-[#229ED9]/30 px-2.5 py-1 text-[#54bbf0]">
-                  Telegram: @{user.identities.telegramUsername}
+                  Telegram: {formatSocialHandle(user.identities.telegramUsername) || (isRtl ? 'متصل' : 'Connected')}
                 </span>
               )}
             </div>

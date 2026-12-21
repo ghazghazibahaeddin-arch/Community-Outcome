@@ -1829,7 +1829,7 @@ export async function POST(req: NextRequest, _context?: any) {
     const discordUsername =
       discordUser.username && discordUser.discriminator && discordUser.discriminator !== '0'
         ? `${discordUser.username}#${discordUser.discriminator}`
-        : String(discordUser.username || 'discord_user');
+        : String(discordUser.username || '').trim();
     const appUrl = getVerifiedAppUrl(env);
 
     // Multi-Tenant Guild Isolation (ZERO fallback to comm_devforge)

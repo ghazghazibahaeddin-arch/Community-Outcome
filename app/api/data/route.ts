@@ -1,6 +1,7 @@
 // Community OS — Central Data & Actions API Route with Server-Side Authorization
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
+import { getDisplayEmail, isValidSocialHandle } from '@/lib/utils/identityDisplay';
 import { computeCommunityAnalytics } from '@/lib/services/analytics';
 import { runAllJourneyVerifications } from '@/lib/services/testingSuite';
 import {
@@ -745,9 +746,15 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 401 }
           );
         }
+        const targetLinkForEvent = db.links.find((l) => l.id === payload.linkId || l.slug.toLowerCase() === String(payload.linkId || '').toLowerCase());
+        if (targetLinkForEvent && payload.communityId && String(payload.communityId).trim() !== targetLinkForEvent.communityId) {
+          return NextResponse.json(
+            { success: false, error: 'Action link does not belong to this community.' },
+            { status: 403 }
+          );
+        }
         if (evtType === 'verifiedOutcome') {
-          const targetLink = db.links.find((l) => l.id === payload.linkId || l.slug.toLowerCase() === String(payload.linkId || '').toLowerCase());
-          const actorRole = targetLink ? getUserRoleInCommunity(authUser!.id, targetLink.communityId) : 'guest';
+          const actorRole = targetLinkForEvent ? getUserRoleInCommunity(authUser!.id, targetLinkForEvent.communityId) : 'guest';
           if (!['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(actorRole)) {
             return NextResponse.json(
               { success: false, error: 'Staff role required to record verifiedOutcome events.' },
@@ -1800,7 +1807,13 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 400 }
           );
         }
-        const targetCommId = targetReqForOffer.communityId || payload.communityId;
+        if (payload.communityId && String(payload.communityId).trim() !== targetReqForOffer.communityId) {
+          return NextResponse.json(
+            { success: false, error: 'Help request does not belong to this community.' },
+            { status: 403 }
+          );
+        }
+        const targetCommId = targetReqForOffer.communityId;
         const guard = requireActiveMember(targetCommId);
         if (!guard.ok) return guard.res;
         const mamOfferGuard = await enforceMamForMemberAction(guard.communityId);
@@ -2054,6 +2067,12 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'resubmit_contribution': {
         const targetContrib = db.contributions.find((c) => c.id === payload.contributionId);
         if (targetContrib) {
+          if (payload.communityId && String(payload.communityId).trim() !== targetContrib.communityId) {
+            return NextResponse.json(
+              { success: false, error: 'Contribution does not belong to this community.' },
+              { status: 403 }
+            );
+          }
           if (getUserRoleInCommunity(authUser!.id, targetContrib.communityId) === 'guest') {
             return NextResponse.json({ success: false, error: 'Active membership required.' }, { status: 403 });
           }
@@ -2347,6 +2366,12 @@ export async function POST(req: NextRequest, _context?: any) {
         const poll = db.polls.find((p) => p.id === payload.pollId);
         if (!poll) {
           return NextResponse.json({ success: false, error: 'Poll not found' }, { status: 404 });
+        }
+        if (payload.communityId && String(payload.communityId).trim() !== poll.communityId) {
+          return NextResponse.json(
+            { success: false, error: 'Poll does not belong to this community.' },
+            { status: 403 }
+          );
         }
         if (getUserRoleInCommunity(voterId, poll.communityId) === 'guest') {
           return NextResponse.json(
@@ -2809,11 +2834,19 @@ export async function POST(req: NextRequest, _context?: any) {
           return [
             u.id,
             u.name,
-            u.email,
+            getDisplayEmail(u.email) || '',
             effectiveRole,
             mem?.moderationStatus || 'active',
-            u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : 'No'),
-            u.identities?.telegramUsername || (u.identities?.telegramId ? 'Linked' : 'No'),
+            isValidSocialHandle(u.identities?.discordUsername)
+              ? u.identities?.discordUsername
+              : u.identities?.discordId
+                ? 'Connected'
+                : 'No',
+            isValidSocialHandle(u.identities?.telegramUsername)
+              ? u.identities?.telegramUsername
+              : u.identities?.telegramId
+                ? 'Connected'
+                : 'No',
             contribCount
           ]
             .map(sanitizeCsvCell)
@@ -3477,6 +3510,12 @@ export async function POST(req: NextRequest, _context?: any) {
         }
 
         const inv = validation.invite;
+        if (payload.communityId && String(payload.communityId).trim() !== inv.communityId) {
+          return NextResponse.json(
+            { success: false, error: 'This invite code belongs to a different community.' },
+            { status: 403 }
+          );
+        }
         if (isUserSuspendedInCommunity(userId, inv.communityId)) {
           return NextResponse.json(
             { success: false, error: 'Your membership in this community is currently suspended or removed.' },
@@ -3762,6 +3801,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!taskForCheck) {
           return NextResponse.json({ success: false, error: 'Task not found' }, { status: 404 });
         }
+        if (payload.communityId && String(payload.communityId).trim() !== taskForCheck.communityId) {
+          return NextResponse.json(
+            { success: false, error: 'Task does not belong to this community.' },
+            { status: 403 }
+          );
+        }
         if (getUserRoleInCommunity(userId, taskForCheck.communityId) === 'guest') {
           return NextResponse.json(
             { success: false, error: 'Active verified membership required to claim tasks in this community.' },
@@ -3885,6 +3930,12 @@ export async function POST(req: NextRequest, _context?: any) {
         const evtForCheck = db.events.find((e) => e.id === payload.eventId);
         if (!evtForCheck) {
           return NextResponse.json({ success: false, error: 'Event not found' }, { status: 404 });
+        }
+        if (payload.communityId && String(payload.communityId).trim() !== evtForCheck.communityId) {
+          return NextResponse.json(
+            { success: false, error: 'Event does not belong to this community.' },
+            { status: 403 }
+          );
         }
         if (getUserRoleInCommunity(userId, evtForCheck.communityId) === 'guest') {
           return NextResponse.json(

@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { translations } from '@/lib/i18n';
+import { formatPlatformIdentityStatus, formatRoleLabel } from '@/lib/utils/identityDisplay';
 import {
   Community,
   CommunityMembership,
@@ -266,29 +267,35 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Authenticated Account & Quick Platform Links */}
             {authUser ? (
               <div className="flex items-center gap-1.5">
-                {authUser.identities?.discordId && (
-                  <button
-                    type="button"
-                    onClick={onOpenAccountSettings}
-                    title={`Discord linked: @${authUser.identities.discordUsername || authUser.identities.discordId}`}
-                    className="hidden xl:flex h-7 items-center gap-1 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/15 px-2 text-[11px] font-medium text-[#a5b2ff] hover:bg-[#5865F2]/25 transition-colors whitespace-nowrap"
-                  >
-                    <Bot className="h-3 w-3" />
-                    <span className="max-w-[85px] truncate">@{authUser.identities.discordUsername || 'Discord'}</span>
-                  </button>
-                )}
+                {authUser.identities?.discordId && (() => {
+                  const dc = formatPlatformIdentityStatus(authUser.identities.discordId, authUser.identities.discordUsername, lang);
+                  return (
+                    <button
+                      type="button"
+                      onClick={onOpenAccountSettings}
+                      title={isRtl ? `Discord: ${dc.label}` : `Discord linked: ${dc.label}`}
+                      className="hidden xl:flex h-7 items-center gap-1 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/15 px-2 text-[11px] font-medium text-[#a5b2ff] hover:bg-[#5865F2]/25 transition-colors whitespace-nowrap"
+                    >
+                      <Bot className="h-3 w-3" />
+                      <span className="max-w-[95px] truncate">{dc.handle || (isRtl ? 'Discord متصل' : 'Discord')}</span>
+                    </button>
+                  );
+                })()}
 
-                {authUser.identities?.telegramId && (
-                  <button
-                    type="button"
-                    onClick={onOpenAccountSettings}
-                    title={`Telegram linked: @${authUser.identities.telegramUsername || authUser.identities.telegramId}`}
-                    className="hidden xl:flex h-7 items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/15 px-2 text-[11px] font-medium text-[#6ecdf9] hover:bg-[#229ED9]/25 transition-colors whitespace-nowrap"
-                  >
-                    <Send className="h-3 w-3" />
-                    <span className="max-w-[85px] truncate">@{authUser.identities.telegramUsername || 'Telegram'}</span>
-                  </button>
-                )}
+                {authUser.identities?.telegramId && (() => {
+                  const tg = formatPlatformIdentityStatus(authUser.identities.telegramId, authUser.identities.telegramUsername, lang);
+                  return (
+                    <button
+                      type="button"
+                      onClick={onOpenAccountSettings}
+                      title={isRtl ? `Telegram: ${tg.label}` : `Telegram linked: ${tg.label}`}
+                      className="hidden xl:flex h-7 items-center gap-1 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/15 px-2 text-[11px] font-medium text-[#6ecdf9] hover:bg-[#229ED9]/25 transition-colors whitespace-nowrap"
+                    >
+                      <Send className="h-3 w-3" />
+                      <span className="max-w-[95px] truncate">{tg.handle || (isRtl ? 'Telegram متصل' : 'Telegram')}</span>
+                    </button>
+                  );
+                })()}
 
                 <button
                   type="button"
@@ -298,7 +305,7 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <span className="font-medium text-slate-200 max-w-[85px] sm:max-w-[115px] truncate">{authUser.name}</span>
                   <span className="hidden sm:inline text-[11px] text-slate-400">
-                    {currentUserRole === 'community_owner' ? (isRtl ? '· مالك' : '· Owner') : `· ${currentUserRole}`}
+                    · {formatRoleLabel(currentUserRole, lang)}
                   </span>
                   <Settings className="h-3 w-3 text-slate-400" />
                 </button>

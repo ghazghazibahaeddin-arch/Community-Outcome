@@ -53,6 +53,16 @@ import {
   respondMeetMatch,
   submitQotdAnswer
 } from '@/lib/services/experienceService';
+import {
+  buildTelegramRequestChatKeyboard,
+  createOwnedCommunityForExternalLink,
+  getPendingTelegramGroupSelection,
+  inspectTelegramGroupAndMembers,
+  TELEGRAM_PERMISSION_REASONS,
+  TG_PICKER_FLOW_OWNER_PENDING,
+  TG_REQ_MEMBER_JOIN_GROUP,
+  TG_REQ_OWNER_CONNECT_GROUP
+} from '@/lib/services/telegramChatPicker';
 
 export const TELEGRAM_BOT_COMMANDS = [
   { command: 'start', description: 'Open Community OS hub menu' },
@@ -1957,9 +1967,19 @@ async function processTelegramUpdateCore(
         chat_id: chatId,
         text:
           `👋 <b>Community OS Bot Added!</b>\n\n` +
-          `Next step: an admin of this group should generate a <code>CONNECT-TG-XXXX</code> code in <b>Community OS Owner Workspace &rarr; Connections</b> and send:\n` +
-          `<code>/connect CONNECT-TG-XXXX</code>`,
-        parse_mode: 'HTML'
+          `<b>Fastest way to connect (no codes):</b> Open your private chat with @${escapeHtml(botUsername)} and tap <b>Connect Telegram Group</b> to pick this group directly.\n\n` +
+          `<i>Fallback (manual):</i> An admin can generate a <code>CONNECT-TG-XXXX</code> code in Owner Workspace and send <code>/connect CONNECT-TG-XXXX</code>.`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: '🔗 Connect Group in Bot DM',
+                url: `https://t.me/${botUsername}?start=pick_owner_group`
+              }
+            ]
+          ]
+        }
       };
     }
 
@@ -2055,6 +2075,163 @@ async function processTelegramUpdateCore(
           ? `⛔ <b>مجموعة تيليغرام هذه غير مربوطة بأي مجتمع في Community OS بعد.</b>\nيجب على المشرف تشغيل <code>/connect CONNECT-TG-XXXX</code> داخل المجموعة أولاً.`
           : `⛔ <b>This Telegram group is not linked to a Community OS community.</b>\nAn administrator must run <code>/connect CONNECT-TG-XXXX</code> inside this group first.`,
         parse_mode: 'HTML'
+      };
+    }
+
+    // Handle native Telegram Chat Picker owner confirmation callbacks BEFORE !community guard
+    if (cbData.startsWith('tgpick_')) {
+      if (!linkedUser) {
+        await answerCallback(token, cb.id, isAr ? 'اربط حسابك أولاً' : 'Link your account first', true, env);
+        return buildLinkAccountReply(cbChatId, appUrl, isAr, isAr ? 'ربط مجموعة تيليغرام' : 'Connect Telegram Group');
+      }
+      if (cbData === 'tgpick_cancel') {
+        dbOperations.clearBotConversationState('telegram', linkedUser.id, 'tg_picker', env);
+        await answerCallback(token, cb.id, isAr ? 'تم الإلغاء' : 'Cancelled', false, env);
+        logCallback('ok');
+        return {
+          method: cbMsgId ? 'editMessageText' : 'sendMessage',
+          chat_id: cbChatId,
+          message_id: cbMsgId,
+          text: isAr ? 'تم إلغاء عملية ربط المجموعة. لم يتم حذف أو تعديل أي مجتمع.' : 'Group connection cancelled. No existing communities or memberships were modified.',
+          parse_mode: 'HTML'
+        };
+      }
+
+      const pending = getPendingTelegramGroupSelection(linkedUser.id);
+      if (!pending) {
+        await answerCallback(token, cb.id, isAr ? 'انتهت صلاحية الاختيار' : 'Selection expired', true, env);
+        logCallback('rejected', 'No pending chat_shared selection');
+        return {
+          method: cbMsgId ? 'editMessageText' : 'sendMessage',
+          chat_id: cbChatId,
+          message_id: cbMsgId,
+          text: isAr
+            ? '⚠️ انتهت صلاحية اختيار المجموعة. أعد تشغيل <code>/connect_group</code> لاختيارها من جديد.'
+            : '⚠️ This group selection expired. Run <code>/connect_group</code> to pick the group again.',
+          parse_mode: 'HTML'
+        };
+      }
+
+      // Re-verify live admin & bot permissions before finalizing (unless suppressed in unit/Mini App sandbox)
+      let verifiedPerms = pending.permissions;
+      let verifiedBotIsAdmin = pending.botIsAdmin;
+      let verifiedTitle = pending.groupTitle;
+      if (!options?.suppressExternalSideEffects && (env.TELEGRAM_BOT_TOKEN || '').trim()) {
+        const recheck = await inspectTelegramGroupAndMembers(pending.groupChatId, telegramUserId, 'owner', env);
+        if (!recheck.ok) {
+          await answerCallback(token, cb.id, isAr ? 'فشل التحقق' : 'Verification failed', true, env);
+          logCallback('rejected', recheck.failureCode || 'verification_failed');
+          return {
+            method: cbMsgId ? 'editMessageText' : 'sendMessage',
+            chat_id: cbChatId,
+            message_id: cbMsgId,
+            text: `⛔ <b>${escapeHtml(isAr ? recheck.reasonAr || recheck.reasonEn : recheck.reasonEn)}</b>`,
+            parse_mode: 'HTML'
+          };
+        }
+        verifiedPerms = recheck.grantedPermissions;
+        verifiedBotIsAdmin = recheck.botIsAdmin;
+        if (recheck.chatTitle) verifiedTitle = recheck.chatTitle;
+      }
+
+      let targetComm: Community | undefined;
+      if (cbData === 'tgpick_new') {
+        const created = createOwnedCommunityForExternalLink(
+          linkedUser.id,
+          verifiedTitle,
+          `${verifiedTitle} — connected via Telegram.`
+        );
+        if (!created.ok) {
+          await answerCallback(token, cb.id, created.error.slice(0, 120), true, env);
+          logCallback('rejected', 'create_community_blocked');
+          return {
+            method: cbMsgId ? 'editMessageText' : 'sendMessage',
+            chat_id: cbChatId,
+            message_id: cbMsgId,
+            text: `⚠️ <b>${escapeHtml(created.error)}</b>`,
+            parse_mode: 'HTML'
+          };
+        }
+        targetComm = created.community;
+      } else if (cbData.startsWith('tgpick_link:')) {
+        const targetId = cbData.slice('tgpick_link:'.length).trim();
+        targetComm = db.communities.find((c) => c.id === targetId && c.ownerId === linkedUser.id);
+        if (!targetComm) {
+          await answerCallback(token, cb.id, isAr ? 'المجتمع غير مصرح به' : 'Unauthorized community', true, env);
+          logCallback('rejected', 'community_not_owned');
+          return { ok: true };
+        }
+        const ent = verifyCommunityEntitlement(targetComm.id, 'telegram_group_connect', pending.groupChatId);
+        if (!ent.allowed) {
+          await answerCallback(token, cb.id, (ent.reason || 'Plan limit reached').slice(0, 120), true, env);
+          logCallback('rejected', 'entitlement_blocked');
+          return {
+            method: cbMsgId ? 'editMessageText' : 'sendMessage',
+            chat_id: cbChatId,
+            message_id: cbMsgId,
+            text: `⚠️ <b>${escapeHtml(ent.reason || 'Upgrade required to link another Telegram group.')}</b>`,
+            parse_mode: 'HTML'
+          };
+        }
+      } else {
+        return { ok: true };
+      }
+
+      const connectRes = dbOperations.connectTelegramGroup(
+        targetComm.id,
+        pending.groupChatId,
+        verifiedTitle,
+        linkedUser.id,
+        { botIsAdmin: verifiedBotIsAdmin, permissions: verifiedPerms }
+      );
+      if (!connectRes.success) {
+        await answerCallback(token, cb.id, (connectRes.message || 'Conflict').slice(0, 120), true, env);
+        logCallback('rejected', 'connect_conflict');
+        return {
+          method: cbMsgId ? 'editMessageText' : 'sendMessage',
+          chat_id: cbChatId,
+          message_id: cbMsgId,
+          text: `⛔ <b>${escapeHtml(connectRes.message || 'Could not link Telegram group.')}</b>`,
+          parse_mode: 'HTML'
+        };
+      }
+
+      dbOperations.upsertVerifiedGroupMembership({
+        userId: linkedUser.id,
+        communityId: targetComm.id,
+        platform: 'telegram',
+        externalChatId: pending.groupChatId,
+        externalUserId: telegramUserId,
+        status: 'verified',
+        verificationMethod: 'telegram_group_check'
+      });
+      dbOperations.clearBotConversationState('telegram', linkedUser.id, 'tg_picker', env);
+      await answerCallback(token, cb.id, isAr ? 'تم ربط المجموعة!' : 'Group connected!', false, env);
+      logCallback('ok');
+
+      const ownerUrl = `${appUrl}/?tab=owner&communityId=${encodeURIComponent(targetComm.id)}&section=connect`;
+      return {
+        method: cbMsgId ? 'editMessageText' : 'sendMessage',
+        chat_id: cbChatId,
+        message_id: cbMsgId,
+        text: isAr
+          ? `✅ <b>تم التحقق من مجموعة تيليغرام وربطها بنجاح!</b>\n\n` +
+            `• المجموعة: <b>${escapeHtml(verifiedTitle)}</b>\n` +
+            `• معرف المحادثة الثابت: <code>${escapeHtml(pending.groupChatId)}</code>\n` +
+            `• المجتمع: <b>${escapeHtml(targetComm.name)}</b>\n` +
+            `• الصلاحيات: <code>${escapeHtml(verifiedPerms.join(', ') || 'can_manage_chat')}</code>`
+          : `✅ <b>Telegram Group Verified & Connected!</b>\n\n` +
+            `• Group: <b>${escapeHtml(verifiedTitle)}</b>\n` +
+            `• Stable Chat ID: <code>${escapeHtml(pending.groupChatId)}</code>\n` +
+            `• Community: <b>${escapeHtml(targetComm.name)}</b>\n` +
+            `• Verified Rights: <code>${escapeHtml(verifiedPerms.join(', ') || 'can_manage_chat')}</code>`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: isAr ? '🧭 فتح لوحة المالك' : '🧭 Open Owner Workspace', url: ownerUrl }],
+            [{ text: isAr ? '🚀 فتح Mini App' : '🚀 Open Mini App', url: buildMiniAppDirectUrl(botUsername, targetComm.id, pending.groupChatId) }]
+          ]
+        }
       };
     }
 
@@ -4097,6 +4274,259 @@ async function processTelegramUpdateCore(
     });
   };
 
+  // Official Telegram Chat Selection Result (message.chat_shared) — Owner & Member Flows
+  if (message.chat_shared && !isGroupChat) {
+    const shared = message.chat_shared;
+    const reqId = Number(shared.request_id || 0);
+    const sharedChatId = String(shared.chat_id || '').trim();
+    const sharedTitle = String(shared.title || '').trim() || `Telegram Group (${sharedChatId})`;
+
+    if (!sharedChatId || !/^-?\d+$/.test(sharedChatId)) {
+      logMessage('rejected', 'chat_shared:invalid_id', 'Invalid shared chat_id');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? '⚠️ لم نتمكن من قراءة معرّف المجموعة الصحيح من تيليغرام. حاول الاختيار مرة أخرى.'
+          : '⚠️ Could not read a valid Telegram group ID from your selection. Please try again.',
+        parse_mode: 'HTML',
+        reply_markup: { remove_keyboard: true }
+      };
+    }
+
+    if (!linkedUser) {
+      logMessage('rejected', 'chat_shared:unlinked_user', 'Telegram user not linked');
+      return buildLinkAccountReply(
+        chatId,
+        appUrl,
+        isAr,
+        reqId === TG_REQ_OWNER_CONNECT_GROUP
+          ? isAr
+            ? 'ربط مجموعة تيليغرام'
+            : 'Connect Telegram Group'
+          : isAr
+            ? 'اختيار مجموعة تيليغرام'
+            : 'Choose Telegram Group'
+      );
+    }
+
+    const mode: 'owner' | 'member' = reqId === TG_REQ_OWNER_CONNECT_GROUP ? 'owner' : 'member';
+    const inspection = await inspectTelegramGroupAndMembers(sharedChatId, telegramUserId, mode, env);
+    if (!inspection.ok) {
+      logMessage('rejected', `chat_shared:${mode}:${inspection.failureCode || 'failed'}`, inspection.reasonEn);
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `⛔ <b>تعذر اعتماد المجموعة "${escapeHtml(inspection.chatTitle || sharedTitle)}"</b>\n\n` +
+            `${escapeHtml(inspection.reasonAr || inspection.reasonEn)}\n\n` +
+            `لم يتم حذف أي مجتمعات أو عضويات سابقة.`
+          : `⛔ <b>Could not verify "${escapeHtml(inspection.chatTitle || sharedTitle)}"</b>\n\n` +
+            `${escapeHtml(inspection.reasonEn || 'Verification failed.')}\n\n` +
+            `No existing communities or memberships were removed.`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          remove_keyboard: true
+        }
+      };
+    }
+
+    const verifiedTitle = inspection.chatTitle || sharedTitle;
+
+    if (mode === 'owner') {
+      const existingLinked = findCommunityForExternalChat(db, 'telegram', sharedChatId);
+      if (existingLinked && existingLinked.ownerId !== linkedUser.id) {
+        logMessage('rejected', 'chat_shared:owner:conflict', 'Group linked to another owner');
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAr
+            ? `⛔ مجموعة <b>${escapeHtml(verifiedTitle)}</b> مربوطة بالفعل بمجتمع آخر لا تملكه.`
+            : `⛔ Group <b>${escapeHtml(verifiedTitle)}</b> is already linked to another community you do not own.`,
+          parse_mode: 'HTML',
+          reply_markup: { remove_keyboard: true }
+        };
+      }
+
+      dbOperations.setBotConversationState({
+        platform: 'telegram',
+        externalUserId: linkedUser.id,
+        chatId: 'tg_picker',
+        flow: TG_PICKER_FLOW_OWNER_PENDING,
+        step: 'confirm_target',
+        payload: {
+          groupChatId: sharedChatId,
+          groupTitle: verifiedTitle,
+          botIsAdmin: inspection.botIsAdmin,
+          permissions: inspection.grantedPermissions,
+          missingPermissions: inspection.missingPermissions,
+          existingCommunityId: existingLinked?.id || null
+        },
+        ttlMinutes: 30
+      });
+
+      const ownedComms = (db.communities || []).filter((c) => c.ownerId === linkedUser.id);
+      const inlineRows: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [];
+      for (const c of ownedComms.slice(0, 6)) {
+        const isCurrent = existingLinked?.id === c.id;
+        inlineRows.push([
+          {
+            text: `${isCurrent ? '🔄 ' : '🔗 '}${shortLabel(
+              isAr ? `ربط بـ: ${c.name}${isCurrent ? ' (متصل حالياً)' : ''}` : `Link to: ${c.name}${isCurrent ? ' (already linked)' : ''}`,
+              44
+            )}`,
+            callback_data: safeCallbackData(`tgpick_link:${c.id}`)
+          }
+        ]);
+      }
+      if (!existingLinked) {
+        inlineRows.push([
+          {
+            text: shortLabel(
+              isAr ? `➕ إنشاء مجتمع جديد: ${verifiedTitle}` : `➕ Create New Community: ${verifiedTitle}`,
+              44
+            ),
+            callback_data: 'tgpick_new'
+          }
+        ]);
+      }
+      inlineRows.push([{ text: isAr ? 'إلغاء' : 'Cancel', callback_data: 'tgpick_cancel' }]);
+
+      logMessage('ok', 'chat_shared:owner:verified');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `✅ <b>تم التحقق من صلاحياتك وبوت Community OS!</b>\n\n` +
+            `• المجموعة: <b>${escapeHtml(verifiedTitle)}</b>\n` +
+            `• معرّف المحادثة الثابت: <code>${escapeHtml(sharedChatId)}</code>\n` +
+            `• الصلاحيات المؤكدة: <code>${escapeHtml(inspection.grantedPermissions.join(', ') || 'can_manage_chat')}</code>\n\n` +
+            `اختر الآن: هل تريد <b>ربط المجموعة بمجتمع موجود</b> أم <b>إنشاء مجتمع جديد</b>؟`
+          : `✅ <b>Admin & Bot Permissions Verified!</b>\n\n` +
+            `• Group: <b>${escapeHtml(verifiedTitle)}</b>\n` +
+            `• Stable Chat ID: <code>${escapeHtml(sharedChatId)}</code>\n` +
+            `• Verified Rights: <code>${escapeHtml(inspection.grantedPermissions.join(', ') || 'can_manage_chat')}</code>\n\n` +
+            `Next step: choose whether to <b>link to an existing community</b> or <b>create a new community</b>:`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: inlineRows
+        }
+      };
+    }
+
+    // Member flow (TG_REQ_MEMBER_JOIN_GROUP): match strictly by stable chat_id
+    const targetComm = findCommunityForExternalChat(db, 'telegram', sharedChatId);
+    if (!targetComm) {
+      logMessage('rejected', 'chat_shared:member:unconnected', 'Group not connected to any community');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `⚠️ مجموعة <b>${escapeHtml(verifiedTitle)}</b> غير مربوطة بمجتمع في Community OS بعد.\n\n` +
+            `اطلب من مشرف المجموعة ربطها عبر زر <b>Connect Telegram Group</b>، أو يمكنك استخدام رمز دعوة في المنصة.`
+          : `⚠️ Group <b>${escapeHtml(verifiedTitle)}</b> is not connected to a Community OS community yet.\n\n` +
+            `Ask the group owner to connect it via <b>Connect Telegram Group</b>, or redeem an invite code on the web app.`,
+        parse_mode: 'HTML',
+        reply_markup: { remove_keyboard: true }
+      };
+    }
+
+    const mamCheck = await trackMonthlyActiveMemberForCommunity({
+      communityId: targetComm.id,
+      scopeKey: `telegram:${sharedChatId}`,
+      userId: linkedUser.id,
+      platform: 'telegram',
+      externalUserId: telegramUserId,
+      explicitEnv: env
+    });
+    if (!mamCheck.allowed) {
+      logMessage('rejected', 'chat_shared:member:mam_cap', 'Workspace MAM limit reached');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: `⚠️ ${escapeHtml(mamCheck.memberMessage || MEMBER_CAPACITY_MESSAGE)}`,
+        parse_mode: 'HTML',
+        reply_markup: { remove_keyboard: true }
+      };
+    }
+
+    const memRes = dbOperations.upsertVerifiedGroupMembership({
+      userId: linkedUser.id,
+      communityId: targetComm.id,
+      platform: 'telegram',
+      externalChatId: sharedChatId,
+      externalUserId: telegramUserId,
+      status: 'verified',
+      verificationMethod: 'telegram_group_check'
+    });
+    if (memRes.denied) {
+      logMessage('rejected', 'chat_shared:member:suspended', 'Membership suspended or removed');
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `⛔ عضويتك في <b>${escapeHtml(targetComm.name)}</b> معلقة أو تمت إزالتها. تواصل مع مالك المجتمع.`
+          : `⛔ Your membership in <b>${escapeHtml(targetComm.name)}</b> is suspended or removed. Contact the community owner.`,
+        parse_mode: 'HTML',
+        reply_markup: { remove_keyboard: true }
+      };
+    }
+
+    dbOperations.setBotConversationState({
+      platform: 'telegram',
+      externalUserId: linkedUser.id,
+      chatId: String(chatId),
+      communityId: targetComm.id,
+      flow: 'active_community',
+      step: 'selected',
+      payload: { communityId: targetComm.id, groupChatId: sharedChatId },
+      ttlMinutes: 60 * 24 * 30
+    });
+
+    const userComms = getUserCommunitiesForBot(db, linkedUser.id);
+    const memberMiniAppUrl = buildMiniAppDirectUrl(botUsername, targetComm.id, sharedChatId);
+    const memberWebUrl = `${appUrl}/?tab=member&communityId=${encodeURIComponent(targetComm.id)}`;
+    logMessage('ok', 'chat_shared:member:joined');
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr
+        ? `✅ <b>تم التحقق من عضويتك بنجاح!</b>\n\n` +
+          `• المجتمع: <b>${escapeHtml(targetComm.name)}</b>\n` +
+          `• المجموعة: <b>${escapeHtml(verifiedTitle)}</b>\n` +
+          (userComms.length > 1
+            ? `\nلديك <b>${userComms.length}</b> مجتمعات موثقة — يمكنك التبديل بينها عبر <code>/switch</code>.`
+            : '')
+        : `✅ <b>Membership Verified!</b>\n\n` +
+          `• Community: <b>${escapeHtml(targetComm.name)}</b>\n` +
+          `• Group: <b>${escapeHtml(verifiedTitle)}</b>\n` +
+          (userComms.length > 1
+            ? `\nYou belong to <b>${userComms.length}</b> verified communities — switch anytime with <code>/switch</code>.`
+            : ''),
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: isAr ? '🚀 فتح المجتمع في Mini App' : '🚀 Open in Mini App', url: memberMiniAppUrl }],
+          [{ text: isAr ? '🌐 فتح مساحة العضو' : '🌐 Open Member Space', url: memberWebUrl }],
+          ...(userComms.length > 1
+            ? [[{ text: isAr ? `🔄 عرض كل مجتمعاتي (${userComms.length})` : `🔄 Switch Community (${userComms.length})`, callback_data: 'menu_switch_comm' }]]
+            : [])
+        ]
+      }
+    };
+  }
+
+  // Handle Cancel tapped from native request_chat ReplyKeyboard
+  if (rawText && !isGroupChat && (rawText === 'Cancel' || rawText === 'إلغاء')) {
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text: isAr ? 'تم إغلاق منتقي المجموعات.' : 'Group picker closed.',
+      parse_mode: 'HTML',
+      reply_markup: { remove_keyboard: true }
+    };
+  }
+
   // Multi-Tenant Group Isolation: Unlinked groups can ONLY run /connect CONNECT-TG-... or /status or /help
   if (isGroupChat && !community && !['/connect', '/status', '/help'].includes(normalizedCmd)) {
     logMessage('rejected', normalizedCmd || 'group_message', 'Unlinked Telegram group');
@@ -4759,6 +5189,59 @@ async function processTelegramUpdateCore(
     return { ok: true, ignored: true };
   }
 
+  // Native Telegram Chat Selection commands & deep links (/start pick_owner_group | /start pick_group | /connect_group | /join_group)
+  if (
+    !isGroupChat &&
+    (normalizedCmd === '/connect_group' ||
+      normalizedCmd === '/join_group' ||
+      (normalizedCmd === '/start' && ['pick_owner_group', 'pick_group'].includes(argsText.toLowerCase())))
+  ) {
+    const pickerMode: 'owner' | 'member' =
+      normalizedCmd === '/connect_group' || argsText.toLowerCase() === 'pick_owner_group' ? 'owner' : 'member';
+    if (!linkedUser) {
+      return buildLinkAccountReply(
+        chatId,
+        appUrl,
+        isAr,
+        pickerMode === 'owner'
+          ? isAr
+            ? 'ربط مجموعة تيليغرام'
+            : 'Connect Telegram Group'
+          : isAr
+            ? 'اختيار مجموعة تيليغرام'
+            : 'Choose Telegram Group'
+      );
+    }
+    const permsList = TELEGRAM_PERMISSION_REASONS.map(
+      (p) =>
+        `• <b>${escapeHtml(isAr ? p.labelAr : p.labelEn)}</b>${
+          p.required ? (isAr ? ' (مطلوب)' : ' (Required)') : ''
+        }: ${escapeHtml(isAr ? p.reasonAr : p.reasonEn)}`
+    ).join('\n');
+
+    logMessage('ok', `picker:${pickerMode}`);
+    return {
+      method: 'sendMessage',
+      chat_id: chatId,
+      text:
+        pickerMode === 'owner'
+          ? isAr
+            ? `🔗 <b>ربط مجموعة تيليغرام (الاختيار الرسمي)</b>\n\n` +
+              `اضغط الزر بالأسفل لاختيار مجموعتك مباشرة من واجهة تيليغرام دون كتابة الاسم أو المعرّف.\n\n` +
+              `<b>أقل الصلاحيات المطلوبة وسببها:</b>\n${permsList}`
+            : `🔗 <b>Connect Telegram Group (Native Picker)</b>\n\n` +
+              `Tap the button below to pick your group directly inside Telegram — no need to type its name or ID.\n\n` +
+              `<b>Minimum permissions & why:</b>\n${permsList}`
+          : isAr
+            ? `👥 <b>اختر مجموعة تيليغرام للانضمام</b>\n\n` +
+              `اضغط الزر بالأسفل لاختيار مجموعة تحتوي على البوت للتحقق من عضويتك تلقائياً وفتح مساحة المجتمع.`
+            : `👥 <b>Choose Telegram Group to Join</b>\n\n` +
+              `Tap the button below to select a group where @${escapeHtml(botUsername)} is installed. We will verify your membership server-side and open the community.`,
+      parse_mode: 'HTML',
+      reply_markup: buildTelegramRequestChatKeyboard(pickerMode, isAr)
+    };
+  }
+
   // Command: /start (including deep links: /start mytasks | mycontributions | passport | requests | tasks | events | help_request | contribution)
   if (normalizedCmd === '/start' || normalizedCmd === '/help') {
     const startArg = normalizedCmd === '/start' ? argsText.toLowerCase() : '';
@@ -5022,7 +5505,7 @@ async function processTelegramUpdateCore(
       if (!telegramUserId) {
         return { method: 'sendMessage', chat_id: chatId, text: '❌ Missing Telegram sender ID.', parse_mode: 'HTML' };
       }
-      const displayHandle = telegramUsername || `tg_${telegramUserId}`;
+      const displayHandle = telegramUsername || '';
       const verifyRes = dbOperations.verifyIdentityChallenge(codeArg, telegramUserId, displayHandle);
       if (!verifyRes.success || !verifyRes.user) {
         logMessage('rejected', '/connect:personal', verifyRes.message);

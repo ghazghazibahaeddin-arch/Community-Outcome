@@ -793,6 +793,7 @@ export type SubscriptionStatus =
   | 'expired';
 
 export type PaymentProvider = 'whop' | 'gumroad' | 'manual';
+export type PaymentStatus = 'paid' | 'failed' | 'refunded' | 'disputed' | 'pending' | 'free';
 
 export interface CommunitySubscription {
   id: string;
@@ -816,6 +817,8 @@ export interface CommunitySubscription {
   billingInterval: 'month';
   lastPaymentEventId?: string;
   lastPaymentAt?: string;
+  lastPaymentEventAt?: string;
+  lastPaymentStatus?: PaymentStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -837,6 +840,8 @@ export interface BillingTargetSummary {
   currentPeriodEnd: string;
   providerSubscriptionId?: string;
   paused?: boolean;
+  lastPaymentStatus?: PaymentStatus;
+  lastPaymentAmountUsd?: number;
 }
 
 export type PriceSource = 'whop_live' | 'fallback_unverified';
@@ -883,6 +888,8 @@ export interface BillingWorkspace {
   canceledAt?: string;
   lastPaymentEventId?: string;
   lastPaymentAt?: string;
+  lastPaymentEventAt?: string;
+  lastPaymentStatus?: PaymentStatus;
   communityMode: 'unified' | 'separate';
   activeTelegramGroupIds: string[];
   activeDiscordServerIds: string[];

@@ -120,7 +120,23 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const [isPublishingDiscordMenu, setIsPublishingDiscordMenu] = useState(false);
   const [isLoadingChannels, setIsLoadingChannels] = useState(false);
   const [discordChannels, setDiscordChannels] = useState<{ id: string; name: string; type: number }[]>([]);
-  const [manageableGuilds, setManageableGuilds] = useState<Array<{ id: string; name: string; isOwner: boolean }>>([]);
+  const [manageableGuilds, setManageableGuilds] = useState<Array<{
+    id: string;
+    name: string;
+    isOwner: boolean;
+    botPresent?: boolean;
+    linkedCommunityId?: string | null;
+    linkedCommunityName?: string | null;
+  }>>([]);
+  const [pendingDiscordGuild, setPendingDiscordGuild] = useState<{
+    guildId: string;
+    serverName: string;
+    channelId?: string;
+    channelName?: string;
+    grantedPermissions: string[];
+    missingPermissions: string[];
+  } | null>(null);
+  const [isConfirmingPendingDiscord, setIsConfirmingPendingDiscord] = useState(false);
   const [discordInstallUrl, setDiscordInstallUrl] = useState<string | null>(null);
   const [discordGuildInput, setDiscordGuildInput] = useState(community.discordConfig?.serverId || '');
   const [discordGuildNameInput, setDiscordGuildNameInput] = useState(community.discordConfig?.serverName || '');
@@ -189,6 +205,25 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
   const [isGeneratingChallenge, setIsGeneratingChallenge] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [telegramStatusMsg, setTelegramStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [telegramPickerOwnerUrl, setTelegramPickerOwnerUrl] = useState<string>('https://t.me/CommunityOutcomeBot?start=pick_owner_group');
+  const [isSendingTelegramPicker, setIsSendingTelegramPicker] = useState(false);
+  const [isConfirmingPendingTelegram, setIsConfirmingPendingTelegram] = useState(false);
+  const [pendingTelegramGroup, setPendingTelegramGroup] = useState<{
+    groupChatId: string;
+    groupTitle: string;
+    botIsAdmin: boolean;
+    permissions: string[];
+    missingPermissions: string[];
+    selectedAt?: string;
+  } | null>(null);
+  const [telegramPermissionReasons, setTelegramPermissionReasons] = useState<Array<{
+    key: string;
+    required: boolean;
+    labelEn: string;
+    labelAr: string;
+    reasonEn: string;
+    reasonAr: string;
+  }>>([]);
   const [telegramLiveCheck, setTelegramLiveCheck] = useState<IntegrationCheckResult | null>(null);
   const [telegramServiceSettings, setTelegramServiceSettings] = useState<BotServiceSettings>({
     ...DEFAULT_SERVICE_SETTINGS,
@@ -455,11 +490,60 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       try {
         const discRes = await fetch('/api/member/discovery', { credentials: 'include' });
         const discData = await discRes.json();
-        if (active && discData?.success && Array.isArray(discData.discovery?.manageableDiscordGuilds)) {
-          setManageableGuilds(discData.discovery.manageableDiscordGuilds);
+        if (active && discData?.success) {
+          const ownerServers: Array<{
+            serverId: string;
+            name: string;
+            isOwner: boolean;
+            botPresent?: boolean;
+            linkedCommunityId?: string | null;
+            linkedCommunityName?: string | null;
+          }> = Array.isArray(discData.ownerDiscovery?.discordServers) ? discData.ownerDiscovery.discordServers : [];
+          const cookieGuilds: Array<{ id: string; name: string; isOwner: boolean }> =
+            Array.isArray(discData.discovery?.manageableDiscordGuilds) ? discData.discovery.manageableDiscordGuilds : [];
+          const merged = new Map<string, {
+            id: string;
+            name: string;
+            isOwner: boolean;
+            botPresent?: boolean;
+            linkedCommunityId?: string | null;
+            linkedCommunityName?: string | null;
+          }>();
+          for (const s of ownerServers) {
+            merged.set(s.serverId, {
+              id: s.serverId,
+              name: s.name,
+              isOwner: s.isOwner,
+              botPresent: s.botPresent,
+              linkedCommunityId: s.linkedCommunityId,
+              linkedCommunityName: s.linkedCommunityName
+            });
+          }
+          for (const g of cookieGuilds) {
+            if (!merged.has(g.id)) {
+              merged.set(g.id, { id: g.id, name: g.name, isOwner: g.isOwner });
+            }
+          }
+          setManageableGuilds(Array.from(merged.values()));
+          if (discData.ownerDiscovery?.telegramPickerOwnerUrl) {
+            setTelegramPickerOwnerUrl(discData.ownerDiscovery.telegramPickerOwnerUrl);
+          }
+          setPendingTelegramGroup(discData.ownerDiscovery?.pendingTelegramGroup || null);
+          setPendingDiscordGuild(discData.ownerDiscovery?.pendingDiscordGuild || null);
         }
       } catch {
         // ignore if discovery unavailable
+      }
+      try {
+        const pickRes = await fetch('/api/telegram/chat-picker', { credentials: 'include' });
+        const pickData = await pickRes.json();
+        if (active && pickData?.success) {
+          if (pickData.fallbackOwnerUrl) setTelegramPickerOwnerUrl(pickData.fallbackOwnerUrl);
+          if (Array.isArray(pickData.permissionReasons)) setTelegramPermissionReasons(pickData.permissionReasons);
+          setPendingTelegramGroup(pickData.pendingSelection || null);
+        }
+      } catch {
+        // ignore
       }
       if (community.discordConfig?.serverId) {
         try {
@@ -730,6 +814,128 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
       onRefresh();
     } catch (err: any) {
       setDiscordStatusMsg({ type: 'error', text: `Connection error: ${err.message}` });
+    }
+  };
+
+  const handleConfirmPendingDiscordGuild = async (target: 'link' | 'create', targetCommId?: string) => {
+    if (!pendingDiscordGuild) return;
+    setIsConfirmingPendingDiscord(true);
+    setDiscordStatusMsg(null);
+    try {
+      const res = await fetch('/api/discord/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          ...(target === 'create'
+            ? { createNew: true, newCommunityName: pendingDiscordGuild.serverName }
+            : { communityId: targetCommId || community.id }),
+          serverId: pendingDiscordGuild.guildId,
+          serverName: pendingDiscordGuild.serverName,
+          channelId: pendingDiscordGuild.channelId,
+          channelName: pendingDiscordGuild.channelName
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setDiscordStatusMsg({ type: 'error', text: data.error || 'Failed to finalize Discord server link.' });
+        return;
+      }
+      setPendingDiscordGuild(null);
+      setDiscordStatusMsg({
+        type: 'success',
+        text: isRtl
+          ? `تم التحقق وربط خادم Discord "${data.server?.name || pendingDiscordGuild.serverName}" بنجاح!`
+          : `Verified and connected Discord server "${data.server?.name || pendingDiscordGuild.serverName}"!`
+      });
+      onRefresh();
+    } catch (err: any) {
+      setDiscordStatusMsg({ type: 'error', text: `Connection error: ${err.message}` });
+    } finally {
+      setIsConfirmingPendingDiscord(false);
+    }
+  };
+
+  const handleSendTelegramPickerToDm = async () => {
+    setIsSendingTelegramPicker(true);
+    setTelegramStatusMsg(null);
+    try {
+      const res = await fetch('/api/telegram/chat-picker', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ mode: 'owner', action: 'send_to_dm', lang })
+      });
+      const data = await res.json();
+      if (data.fallbackBotUrl) setTelegramPickerOwnerUrl(data.fallbackBotUrl);
+      if (res.ok && data.success && data.dmSent) {
+        setTelegramStatusMsg({
+          type: 'success',
+          text: isRtl
+            ? 'تم إرسال زر اختيار المجموعة الرسمي إلى محادثتك الخاصة مع البوت في تيليغرام. افتح المحادثة واختر مجموعتك.'
+            : 'Sent the official Telegram Group Picker button to your bot DM. Open Telegram and tap it to pick your group.'
+        });
+      } else {
+        setTelegramStatusMsg({
+          type: 'info',
+          text:
+            data.error ||
+            (isRtl
+              ? 'افتح البوت مباشرة عبر زر "فتح البوت لاختيار المجموعة" لإطلاق الاختيار الرسمي.'
+              : 'Tap "Open Bot Picker" to launch the official Telegram group selector directly inside Telegram.')
+        });
+      }
+    } catch (err: any) {
+      setTelegramStatusMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsSendingTelegramPicker(false);
+    }
+  };
+
+  const handleConfirmPendingTelegramGroup = async (target: 'link' | 'create', targetCommId?: string) => {
+    if (!pendingTelegramGroup) return;
+    setIsConfirmingPendingTelegram(true);
+    setTelegramStatusMsg(null);
+    try {
+      const res = await fetch('/api/telegram/chat-picker', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(
+          target === 'create'
+            ? { createNew: true, name: pendingTelegramGroup.groupTitle }
+            : { communityId: targetCommId || community.id }
+        )
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setTelegramStatusMsg({
+          type: 'error',
+          text: (isRtl ? data.errorAr || data.error : data.error) || 'Failed to finalize Telegram group link.'
+        });
+        return;
+      }
+      setPendingTelegramGroup(null);
+      setTelegramStatusMsg({
+        type: 'success',
+        text: isRtl
+          ? `تم التحقق وربط مجموعة تيليغرام "${data.group?.title || pendingTelegramGroup.groupTitle}" بنجاح!`
+          : `Verified and connected Telegram group "${data.group?.title || pendingTelegramGroup.groupTitle}"!`
+      });
+      onRefresh();
+    } catch (err: any) {
+      setTelegramStatusMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsConfirmingPendingTelegram(false);
+    }
+  };
+
+  const handleCancelPendingTelegramGroup = async () => {
+    try {
+      await fetch('/api/telegram/chat-picker', { method: 'DELETE', credentials: 'include' });
+      setPendingTelegramGroup(null);
+    } catch {
+      // ignore
     }
   };
 
@@ -1866,6 +2072,44 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                 </div>
               </div>
 
+              {pendingDiscordGuild && (
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/25 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-emerald-200 flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <span>
+                        {isRtl
+                          ? `تم التحقق من تثبيت البوت في "${pendingDiscordGuild.serverName}" (${pendingDiscordGuild.guildId})`
+                          : `Bot Verified in "${pendingDiscordGuild.serverName}" (${pendingDiscordGuild.guildId})`}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    {isRtl
+                      ? 'اختر الآن: ربط هذا الخادم بمجتمع موجود أو إنشاء مجتمع جديد له.'
+                      : 'Choose whether to link this Discord server to an existing community or create a new community:'}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isConfirmingPendingDiscord}
+                      onClick={() => handleConfirmPendingDiscordGuild('link', community.id)}
+                      className="rounded-lg bg-[#5865F2] hover:bg-[#4752c4] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {isRtl ? `ربط بـ ${community.name}` : `Link to ${community.name}`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isConfirmingPendingDiscord}
+                      onClick={() => handleConfirmPendingDiscordGuild('create')}
+                      className="rounded-lg border border-emerald-500/40 bg-emerald-500/20 hover:bg-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-100 disabled:opacity-50"
+                    >
+                      {isRtl ? 'إنشاء مجتمع جديد لهذا الخادم' : 'Create New Community'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {manageableGuilds.length > 0 && (
                 <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1873,40 +2117,71 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
                       {isRtl ? `خوادم Discord التي تملك صلاحية إدارتها (${manageableGuilds.length})` : `Your Manageable Discord Servers (${manageableGuilds.length})`}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      {isRtl ? 'اختر خادماً لتثبيت البوت وربطه تلقائياً' : 'Pick a server to pre-fill Guild ID & Bot Install link'}
+                      {isRtl ? 'اختر خادماً لتثبيت البوت وربطه دون إدخال Guild ID يدوياً' : 'Select a server to install bot & link without typing Guild ID'}
                     </span>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {manageableGuilds.map((g) => {
                       const selected = discordGuildInput.trim() === g.id;
                       return (
-                        <button
+                        <div
                           key={g.id}
-                          type="button"
-                          onClick={async () => {
-                            setDiscordGuildInput(g.id);
-                            setDiscordGuildNameInput(g.name);
-                            try {
-                              const r = await fetch(`/api/discord/connect?communityId=${community.id}&guildId=${encodeURIComponent(g.id)}`);
-                              const d = await r.json();
-                              if (d?.success && d.installUrl) setDiscordInstallUrl(d.installUrl);
-                            } catch {
-                              // ignore
-                            }
-                          }}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          className={`rounded-lg border p-2.5 flex items-center justify-between gap-2 transition-colors ${
                             selected
-                              ? 'border-[#5865F2] bg-[#5865F2]/25 text-white'
-                              : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                              ? 'border-[#5865F2] bg-[#5865F2]/20'
+                              : 'border-slate-700 bg-slate-900/70'
                           }`}
                         >
-                          {g.name} {g.isOwner ? '★' : ''}
-                        </button>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">
+                              {g.name} {g.isOwner ? '★' : ''}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 flex flex-wrap items-center gap-1.5">
+                              <span>{g.botPresent ? (isRtl ? 'البوت مثبت' : 'Bot installed') : (isRtl ? 'البوت غير مثبت' : 'Bot not installed')}</span>
+                              {g.linkedCommunityName && (
+                                <span className="text-emerald-300">· {g.linkedCommunityName}</span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setDiscordGuildInput(g.id);
+                              setDiscordGuildNameInput(g.name);
+                              try {
+                                const r = await fetch(`/api/discord/connect?communityId=${community.id}&guildId=${encodeURIComponent(g.id)}`);
+                                const d = await r.json();
+                                if (d?.success && d.installUrl) {
+                                  setDiscordInstallUrl(d.installUrl);
+                                  if (!g.botPresent) {
+                                    setDiscordStatusMsg({
+                                      type: 'info',
+                                      text: isRtl
+                                        ? `تم اختيار "${g.name}". اضغط "تثبيت البوت في Discord" لإكمال إضافة البوت ثم الربط.`
+                                        : `Selected "${g.name}". Click "Install Bot on Discord" to authorize the bot before linking.`
+                                    });
+                                  }
+                                }
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="shrink-0 rounded-md border border-[#5865F2]/40 bg-[#5865F2]/20 hover:bg-[#5865F2]/35 px-2.5 py-1 text-[11px] font-semibold text-indigo-100"
+                          >
+                            {selected ? (isRtl ? 'محدد ✓' : 'Selected ✓') : (isRtl ? 'اختيار' : 'Select')}
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
                 </div>
               )}
+
+              <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-400">
+                {isRtl
+                  ? 'المسار الأساسي: اضغط "ربط Discord لجلب خوادمك" بالأعلى لاختيار الخادم تلقائياً. الحقول أدناه كبديل يدوي متقدم فقط.'
+                  : 'Primary path: click "Connect Discord to List Your Servers" above to pick a server via OAuth2. Manual Guild ID entry below is fallback only.'}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -2611,18 +2886,132 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
             </div>
           )}
 
-          {/* Telegram Group Linking & Webhook Sync */}
+          {/* Primary: Official Native Telegram Group Selection (request_chat / chat_shared) */}
+          <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/15 p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Send className="h-5 w-5 text-emerald-400" />
+                  <span>{isRtl ? 'ربط مجموعة تيليغرام (الاختيار الرسمي التلقائي)' : 'Connect Telegram Group (Official Native Picker)'}</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  {isRtl
+                    ? 'اختر مجموعتك مباشرة من واجهة تيليغرام الرسمية دون كتابة الاسم أو المعرّف أو نسخ أكواد. يتحقق الخادم من صلاحيتك كمشرف ومن صلاحيات البوت قبل اعتماد الربط.'
+                    : 'Pick your group straight from Telegram’s official selector — no manual names, IDs, or codes. Our server verifies your admin rights and bot permissions before finalizing.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSendTelegramPickerToDm}
+                  disabled={isSendingTelegramPicker}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  <Send className={`h-3.5 w-3.5 ${isSendingTelegramPicker ? 'animate-pulse' : ''}`} />
+                  <span>{isRtl ? 'إرسال زر الاختيار لحسابي' : 'Send Picker to Telegram DM'}</span>
+                </button>
+                <a
+                  href={telegramPickerOwnerUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 px-3.5 py-2 text-xs font-semibold text-sky-200"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{isRtl ? 'فتح البوت لاختيار المجموعة' : 'Open Bot Picker'}</span>
+                </a>
+              </div>
+            </div>
+
+            {pendingTelegramGroup && (
+              <div className="rounded-xl border border-emerald-500/40 bg-slate-950/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>
+                      {isRtl
+                        ? `تم التحقق من المجموعة: "${pendingTelegramGroup.groupTitle}" (${pendingTelegramGroup.groupChatId})`
+                        : `Verified Group Ready: "${pendingTelegramGroup.groupTitle}" (${pendingTelegramGroup.groupChatId})`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCancelPendingTelegramGroup}
+                    className="text-[11px] text-slate-400 hover:text-white"
+                  >
+                    {isRtl ? 'إلغاء الاختيار' : 'Cancel'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  {isRtl
+                    ? 'اختر الخطوة النهائية: ربط المجموعة بمجتمع موجود أو إنشاء مجتمع جديد لها.'
+                    : 'Choose whether to link this verified group to an existing community or create a new community:'}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={isConfirmingPendingTelegram}
+                    onClick={() => handleConfirmPendingTelegramGroup('link', community.id)}
+                    className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    {isRtl ? `ربط بـ ${community.name}` : `Link to ${community.name}`}
+                  </button>
+                  {(ownedCommunities || [])
+                    .filter((c) => c.id !== community.id)
+                    .slice(0, 3)
+                    .map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={isConfirmingPendingTelegram}
+                        onClick={() => handleConfirmPendingTelegramGroup('link', c.id)}
+                        className="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 disabled:opacity-50"
+                      >
+                        {isRtl ? `ربط بـ ${c.name}` : `Link to ${c.name}`}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    disabled={isConfirmingPendingTelegram}
+                    onClick={() => handleConfirmPendingTelegramGroup('create')}
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-500/20 hover:bg-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-100 disabled:opacity-50"
+                  >
+                    {isRtl ? 'إنشاء مجتمع جديد' : 'Create New Community'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {telegramPermissionReasons.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                {telegramPermissionReasons.map((perm) => (
+                  <div key={perm.key} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-white">
+                      <span>{isRtl ? perm.labelAr : perm.labelEn}</span>
+                      <span className={`text-[10px] font-mono ${perm.required ? 'text-amber-300' : 'text-slate-400'}`}>
+                        {perm.required ? (isRtl ? 'مطلوب' : 'Required') : (isRtl ? 'اختياري' : 'Optional')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      {isRtl ? perm.reasonAr : perm.reasonEn}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Fallback Manual Group Code & Webhook Sync */}
           <div className="rounded-2xl border border-[#229ED9]/30 bg-slate-900/40 p-6 space-y-6">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
                   <Send className="h-5 w-5 text-[#5dc5f7]" />
-                  <span>{isRtl ? 'ربط مجموعة تيلغرام وتفعيل الـ Webhook' : 'Connect Telegram Group & Sync Webhook'}</span>
+                  <span>{isRtl ? 'البديل اليدوي (كود الربط) ومزامنة Webhook' : 'Fallback Manual Code & Webhook Sync'}</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
                   {isRtl
-                    ? 'أنشئ كود ربط خاصاً للمجموعة ثم أرسله داخل الجروب بعد إضافة البوت كمشرف، واضغط مزامنة Webhook لضمان استجابة البوت الفورية.'
-                    : 'Generate a single-use group code, send it inside your Telegram group with the bot added as admin, and sync the webhook endpoint.'}
+                    ? 'إذا تعذر استخدام منتقي تيليغرام الرسمي، أنشئ كود ربط خاصاً للمجموعة ثم أرسله داخل الجروب بعد إضافة البوت كمشرف، واضغط مزامنة Webhook.'
+                    : 'Fallback when the native picker is unavailable: generate a single-use code, send it inside your Telegram group with the bot as admin, and sync the webhook.'}
                 </p>
               </div>
 

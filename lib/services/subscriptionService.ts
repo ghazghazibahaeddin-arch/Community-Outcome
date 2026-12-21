@@ -8,6 +8,7 @@ import {
   CommunitySubscription,
   MonthlyActiveMemberEntry,
   PaymentProvider,
+  PaymentStatus,
   PlanEntitlements,
   PlanTier,
   PriceSource,
@@ -312,6 +313,8 @@ function refreshWorkspaceAggregateTier(ownerUserId: string): void {
     ws.cancelAtPeriodEnd = primaryPro.cancelAtPeriodEnd;
     ws.amountUsd = primaryPro.amountUsd;
     ws.currency = primaryPro.currency;
+    if (primaryPro.lastPaymentEventAt) ws.lastPaymentEventAt = primaryPro.lastPaymentEventAt;
+    if (primaryPro.lastPaymentStatus) ws.lastPaymentStatus = primaryPro.lastPaymentStatus;
     ws.updatedAt = new Date().toISOString();
   } else if (ws.tier === 'pro') {
     const hasOwnerSubs = (db.subscriptions || []).some((s) => ownedCommIds.has(s.communityId));
@@ -320,6 +323,11 @@ function refreshWorkspaceAggregateTier(ownerUserId: string): void {
       ws.status = 'canceled';
       ws.cancelAtPeriodEnd = false;
       ws.amountUsd = 0;
+      const latestSub = (db.subscriptions || [])
+        .filter((s) => ownedCommIds.has(s.communityId))
+        .sort((a, b) => (Date.parse(b.lastPaymentEventAt || b.updatedAt || '') || 0) - (Date.parse(a.lastPaymentEventAt || a.updatedAt || '') || 0))[0];
+      if (latestSub?.lastPaymentEventAt) ws.lastPaymentEventAt = latestSub.lastPaymentEventAt;
+      if (latestSub?.lastPaymentStatus) ws.lastPaymentStatus = latestSub.lastPaymentStatus;
       ws.updatedAt = new Date().toISOString();
     }
   }
@@ -1123,7 +1131,9 @@ export function getBillingTargetsForOwner(
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
       cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
       currentPeriodEnd: sub.currentPeriodEnd,
-      providerSubscriptionId: sub.providerSubscriptionId
+      providerSubscriptionId: sub.providerSubscriptionId,
+      lastPaymentStatus: sub.lastPaymentStatus || (tier === 'pro' ? 'paid' : 'free'),
+      lastPaymentAmountUsd: sub.amountUsd ?? 0
     });
   }
 
@@ -1148,7 +1158,9 @@ export function getBillingTargetsForOwner(
       cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
       currentPeriodEnd: sub.currentPeriodEnd,
       providerSubscriptionId: sub.providerSubscriptionId,
-      paused: pauseState.pausedDiscordServerIds.includes(s.serverId)
+      paused: pauseState.pausedDiscordServerIds.includes(s.serverId),
+      lastPaymentStatus: sub.lastPaymentStatus || (tier === 'pro' ? 'paid' : 'free'),
+      lastPaymentAmountUsd: sub.amountUsd ?? 0
     });
   }
 
@@ -1173,7 +1185,9 @@ export function getBillingTargetsForOwner(
       cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
       currentPeriodEnd: sub.currentPeriodEnd,
       providerSubscriptionId: sub.providerSubscriptionId,
-      paused: pauseState.pausedTelegramGroupIds.includes(g.groupId)
+      paused: pauseState.pausedTelegramGroupIds.includes(g.groupId),
+      lastPaymentStatus: sub.lastPaymentStatus || (tier === 'pro' ? 'paid' : 'free'),
+      lastPaymentAmountUsd: sub.amountUsd ?? 0
     });
   }
 
@@ -1524,6 +1538,8 @@ export function applySubscriptionUpdate(params: {
   cancelAtPeriodEnd?: boolean;
   amountUsd?: number;
   currency?: string;
+  eventTimestamp?: string;
+  paymentStatus?: PaymentStatus;
 }): { success: boolean; subscription: CommunitySubscription; workspace?: BillingWorkspace } {
   const db = getDatabase();
   if (!db.subscriptions) db.subscriptions = [];
@@ -1577,6 +1593,9 @@ export function applySubscriptionUpdate(params: {
       billingInterval: 'month',
       lastPaymentEventId: params.eventId,
       lastPaymentAt: nowIso,
+      lastPaymentEventAt: params.eventTimestamp || nowIso,
+      lastPaymentStatus:
+        params.paymentStatus || (params.status === 'past_due' ? 'failed' : params.tier === 'pro' ? 'paid' : 'free'),
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -1599,6 +1618,10 @@ export function applySubscriptionUpdate(params: {
     else if (!sub.canceledAt) sub.canceledAt = nowIso;
     if (params.eventId) sub.lastPaymentEventId = params.eventId;
     sub.lastPaymentAt = nowIso;
+    if (params.eventTimestamp) sub.lastPaymentEventAt = params.eventTimestamp;
+    if (params.paymentStatus) sub.lastPaymentStatus = params.paymentStatus;
+    else if (params.status === 'past_due') sub.lastPaymentStatus = 'failed';
+    else if (params.tier === 'pro' && params.status === 'active') sub.lastPaymentStatus = 'paid';
     sub.amountUsd = params.amountUsd ?? (params.tier === 'pro' ? PRO_PLAN_PRICE_USD : 0);
     if (params.currency) sub.currency = params.currency.toUpperCase();
     sub.updatedAt = nowIso;
@@ -1635,7 +1658,15 @@ export function applySubscriptionUpdate(params: {
 export function downgradeToFree(
   communityId: string,
   reason = 'subscription_cancelled',
-  options?: { cancelAtPeriodEnd?: boolean; currentPeriodEnd?: string; ownerUserId?: string; scopeKey?: string }
+  options?: {
+    cancelAtPeriodEnd?: boolean;
+    currentPeriodEnd?: string;
+    ownerUserId?: string;
+    scopeKey?: string;
+    eventId?: string;
+    eventTimestamp?: string;
+    paymentStatus?: PaymentStatus;
+  }
 ): CommunitySubscription {
   const db = getDatabase();
   const comm = (db.communities || []).find((c) => c.id === communityId);
@@ -1656,6 +1687,10 @@ export function downgradeToFree(
     target.cancelAtPeriodEnd = keepPaidThrough;
     target.canceledAt = nowIso;
     if (options?.currentPeriodEnd) target.currentPeriodEnd = options.currentPeriodEnd;
+    if (options?.eventId) target.lastPaymentEventId = options.eventId;
+    if (options?.eventTimestamp) target.lastPaymentEventAt = options.eventTimestamp;
+    if (options?.paymentStatus) target.lastPaymentStatus = options.paymentStatus;
+    else if (!keepPaidThrough) target.lastPaymentStatus = 'free';
     if (!keepPaidThrough) target.amountUsd = 0;
     target.updatedAt = nowIso;
   };

@@ -124,6 +124,7 @@ async function main() {
     'app/api/telegram/webhook/route.ts',
     'app/api/telegram/register-webhook/route.ts',
     'app/api/telegram/miniapp-agent/route.ts',
+    'app/api/telegram/chat-picker/route.ts',
     'app/api/discord/interactions/route.ts',
     'app/api/discord/register-commands/route.ts',
     'app/api/referrals/route.ts',

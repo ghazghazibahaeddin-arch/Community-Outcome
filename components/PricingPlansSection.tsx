@@ -644,20 +644,32 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
       )}
 
       {isOwner && workspaceSummary?.mamLimitReached && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200 flex items-start gap-2.5">
-          <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-          <div>
-            <div className="font-bold">
-              {isRtl
-                ? `تم الوصول إلى حد الأعضاء النشطين شهرياً (${membersUsed}/${membersMax})`
-                : `Workspace Monthly Active Members Cap Reached (${membersUsed}/${membersMax})`}
-            </div>
-            <div className="text-rose-200/80 mt-0.5">
-              {isRtl
-                ? 'يحتفظ الأعضاء المحتسبون حالياً بوصولهم، ولا يمكن تفعيل أعضاء جدد غير محتسبين حتى الشهر القادم أو الترقية إلى Community Pro (1,000 عضو شهرياً).'
-                : 'Already-counted members keep access, but new uncounted members cannot be activated until next month or until you upgrade to Community Pro (1,000 MAM).'}
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                {isRtl
+                  ? `تم الوصول إلى حد الأعضاء النشطين شهرياً (${membersUsed}/${membersMax})`
+                  : `Workspace Monthly Active Members Cap Reached (${membersUsed}/${membersMax})`}
+              </div>
+              <div className="text-rose-200/80 mt-0.5">
+                {isRtl
+                  ? 'جميع البيانات محفوظة. يحتفظ الأعضاء الحاليون بوصولهم، ولا يمكن تفعيل أعضاء جدد حتى الشهر القادم أو الترقية إلى Community Pro (1,000 عضو شهرياً).'
+                  : 'All data is preserved. Already-counted members keep access, while new uncounted members pause until next month or until you upgrade to Community Pro (1,000 MAM).'}
+              </div>
             </div>
           </div>
+          {!isPro && (
+            <button
+              type="button"
+              disabled={isStartingCheckout}
+              onClick={handleStartProCheckout}
+              className="shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3.5 py-2 text-xs font-bold text-white transition-colors disabled:opacity-60"
+            >
+              {isRtl ? 'ترقية إلى Pro' : 'Upgrade to Pro'}
+            </button>
+          )}
         </div>
       )}
 
@@ -836,6 +848,49 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   }`
                 : isRtl ? '100 عضو · 1 تيلغرام · 1 ديسكورد · 1 مجتمع' : '100 MAM · 1 TG · 1 DC · 1 Comm'}
             </div>
+            {(() => {
+              const paymentStatus =
+                activeSubscription?.lastPaymentStatus ||
+                effectiveWorkspace?.lastPaymentStatus ||
+                (subStatus === 'past_due' ? 'failed' : isPro ? 'paid' : 'free');
+              const billedAmount =
+                activeSubscription?.amountUsd ??
+                effectiveWorkspace?.amountUsd ??
+                (isPro ? livePricing.priceMonthlyUsd : 0);
+              const billedCurrency =
+                activeSubscription?.currency || effectiveWorkspace?.currency || 'USD';
+              const payLabel =
+                paymentStatus === 'paid'
+                  ? isRtl ? 'مدفوع' : 'Paid'
+                  : paymentStatus === 'failed'
+                    ? isRtl ? 'فشل الدفع' : 'Failed'
+                    : paymentStatus === 'refunded'
+                      ? isRtl ? 'مسترد' : 'Refunded'
+                      : paymentStatus === 'disputed'
+                        ? isRtl ? 'متنازع عليه' : 'Disputed'
+                        : paymentStatus === 'pending'
+                          ? isRtl ? 'قيد التأكيد' : 'Pending'
+                          : isRtl ? 'مجاني' : 'Free';
+              const payTone =
+                paymentStatus === 'paid'
+                  ? 'text-emerald-400'
+                  : paymentStatus === 'failed' || paymentStatus === 'disputed'
+                    ? 'text-rose-400'
+                    : paymentStatus === 'refunded' || paymentStatus === 'pending'
+                      ? 'text-amber-300'
+                      : 'text-slate-300';
+              return (
+                <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px] font-mono">
+                  <span className="text-slate-500">
+                    {isRtl ? 'حالة الدفع:' : 'Payment:'}{' '}
+                    <span className={payTone}>{payLabel}</span>
+                  </span>
+                  <span className="text-slate-300 tabular-nums">
+                    ${Number(billedAmount || 0).toFixed(2)} {billedCurrency}
+                  </span>
+                </div>
+              );
+            })()}
             <div className="text-[10px] font-mono text-slate-500">
               {isRtl ? 'مصدر التسعير:' : 'Pricing Source:'}{' '}
               <span className={livePricing.priceSource === 'whop_live' ? 'text-emerald-400' : 'text-amber-300'}>

@@ -17,6 +17,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { TelegramLoginButton } from './TelegramLoginButton';
+import { formatDisplayEmail, formatPlatformIdentityStatus, getDisplayEmail } from '@/lib/utils/identityDisplay';
 
 interface AccountSettingsModalProps {
   isOpen: boolean;
@@ -305,11 +306,18 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
               {isRtl ? 'البريد الإلكتروني' : 'Email Address'}
             </label>
             <input
-              type="email"
-              value={user.email}
+              type="text"
+              value={formatDisplayEmail(user.email, lang)}
               disabled
               className="w-full rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2 text-xs text-slate-400 cursor-not-allowed"
             />
+            {!getDisplayEmail(user.email) && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                {isRtl
+                  ? 'تم إنشاء هذا الحساب عبر منصة خارجية دون بريد إلكتروني حقيقي.'
+                  : 'This account signed in via a linked platform without a real email address.'}
+              </p>
+            )}
           </div>
 
           <div>
@@ -360,7 +368,10 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                   )}
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono truncate">
-                  {user.identities?.discordUsername ? `@${user.identities.discordUsername}` : (isRtl ? 'لا يوجد حساب مربوط' : 'No Discord linked yet')}
+                  {formatPlatformIdentityStatus(user.identities?.discordId, user.identities?.discordUsername, lang).handle ||
+                    (user.identities?.discordId
+                      ? isRtl ? 'حساب Discord مرتبط وموثق' : 'Discord account linked'
+                      : isRtl ? 'لا يوجد حساب مربوط' : 'No Discord linked yet')}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   <a
@@ -402,7 +413,10 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                   )}
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono truncate">
-                  {user.identities?.telegramUsername ? `@${user.identities.telegramUsername}` : (isRtl ? 'لا يوجد حساب مربوط' : 'No Telegram linked yet')}
+                  {formatPlatformIdentityStatus(user.identities?.telegramId, user.identities?.telegramUsername, lang).handle ||
+                    (user.identities?.telegramId
+                      ? isRtl ? 'حساب Telegram مرتبط وموثق' : 'Telegram account linked'
+                      : isRtl ? 'لا يوجد حساب مربوط' : 'No Telegram linked yet')}
                 </div>
                 <div className="space-y-2 pt-1">
                   <TelegramLoginButton

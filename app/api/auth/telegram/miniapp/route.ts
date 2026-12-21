@@ -438,11 +438,12 @@ export async function POST(req: NextRequest, _context?: any) {
       ? targetCommunity.id
       : '';
 
+  const needsCommunityChoice = !authorizedTargetId && freshDiscovery.verifiedCommunities.length > 1;
   const resolvedCommunityId =
     authorizedTargetId ||
-    freshDiscovery.verifiedCommunities[0]?.community.id ||
-    outcome.discovery.activeCommunityId ||
-    '';
+    (freshDiscovery.verifiedCommunities.length === 1
+      ? freshDiscovery.verifiedCommunities[0].community.id
+      : '');
 
   if (resolvedCommunityId) {
     dbOperations.setBotConversationState({
@@ -489,6 +490,7 @@ export async function POST(req: NextRequest, _context?: any) {
     user: outcome.user,
     languageCode: verification.user.languageCode || 'en',
     communityId: resolvedCommunityId,
+    needsCommunityChoice,
     groupChatId: launchedGroupChatId || null,
     groupTitle: verification.chat?.title || targetCommunity?.telegramConfig?.groupTitle || null,
     launchedFromGroup,

@@ -15,6 +15,8 @@ import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
+import { DISCORD_DISCOVERY_COOKIE_NAME, verifyCookiePayload } from '@/lib/services/securityConfig';
+import { createOwnedCommunityForExternalLink } from '@/lib/services/telegramChatPicker';
 
 export async function GET(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
@@ -31,6 +33,8 @@ export async function GET(req: NextRequest, _context?: any) {
     await ensureDatabaseHydrated(env, { scope: 'auth' });
     const authUser = await getAuthenticatedUserFromRequest(req, env);
 
+    const createNew = url.searchParams.get('createNew') === '1' || url.searchParams.get('createNew') === 'true';
+
     if (!isUserMode) {
       if (!authUser) {
         return NextResponse.json(
@@ -38,18 +42,20 @@ export async function GET(req: NextRequest, _context?: any) {
           { status: 401 }
         );
       }
-      if (!communityId) {
+      if (!communityId && !createNew) {
         return NextResponse.json(
-          { success: false, error: 'communityId query parameter is required for bot installation' },
+          { success: false, error: 'communityId or createNew=1 query parameter is required for bot installation' },
           { status: 400 }
         );
       }
-      const role = getUserRoleInCommunity(authUser.id, communityId);
-      if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
-        return NextResponse.json(
-          { success: false, error: 'Unauthorized: only community owners can initiate Discord bot installation' },
-          { status: 403 }
-        );
+      if (communityId) {
+        const role = getUserRoleInCommunity(authUser.id, communityId);
+        if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
+          return NextResponse.json(
+            { success: false, error: 'Unauthorized: only community owners can initiate Discord bot installation' },
+            { status: 403 }
+          );
+        }
       }
     }
 
@@ -117,6 +123,8 @@ export async function GET(req: NextRequest, _context?: any) {
           intent,
           codeVerifier: pkce?.codeVerifier,
           communityId: communityId || undefined,
+          createNew: createNew || undefined,
+          guildId: /^\d{15,22}$/.test(preselectedGuildId) ? preselectedGuildId : undefined,
           returnTo: returnTo || undefined,
           createdAt: Date.now()
         },
@@ -145,6 +153,8 @@ export async function POST(req: NextRequest, _context?: any) {
     }
     const parsedBody = await safeParseJsonBody<{
       communityId?: string;
+      createNew?: boolean;
+      newCommunityName?: string;
       serverId?: string;
       serverName?: string;
       channelId?: string;
@@ -165,7 +175,9 @@ export async function POST(req: NextRequest, _context?: any) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
     }
     const {
-      communityId,
+      communityId: rawCommunityId,
+      createNew,
+      newCommunityName,
       serverId,
       serverName,
       channelId,
@@ -183,8 +195,8 @@ export async function POST(req: NextRequest, _context?: any) {
       autoRoleSync
     } = parsedBody.data;
 
-    if (!communityId) {
-      return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+    if (!rawCommunityId && !createNew) {
+      return NextResponse.json({ success: false, error: 'communityId or createNew is required' }, { status: 400 });
     }
 
     await ensureDatabaseHydrated(env, { scope: 'auth' });
@@ -192,10 +204,12 @@ export async function POST(req: NextRequest, _context?: any) {
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
-    const role = getUserRoleInCommunity(authUser.id, communityId);
 
-    if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
-      return NextResponse.json({ success: false, error: 'Unauthorized: only community owners can link Discord servers' }, { status: 403 });
+    if (rawCommunityId) {
+      const role = getUserRoleInCommunity(authUser.id, rawCommunityId);
+      if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
+        return NextResponse.json({ success: false, error: 'Unauthorized: only community owners can link Discord servers' }, { status: 403 });
+      }
     }
 
     if (!serverId || !serverId.trim()) {
@@ -203,13 +217,60 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     const cleanServerId = serverId.trim();
-    const entitlementCheck = verifyCommunityEntitlement(communityId, 'discord_server_connect', cleanServerId);
-    if (!entitlementCheck.allowed) {
-      return NextResponse.json({
-        success: false,
-        error: entitlementCheck.reason,
-        upgradeUrl: entitlementCheck.upgradeUrl
-      }, { status: 403 });
+    const dbPre = getDatabase();
+
+    // Verify user actually holds owner/MANAGE_GUILD/ADMINISTRATOR rights for this guild (fail-closed unless already linked to user's own community or platform_admin)
+    const cookieRaw = req.cookies.get(DISCORD_DISCOVERY_COOKIE_NAME)?.value;
+    const discCookie = verifyCookiePayload<{
+      userId?: string;
+      manageableGuilds?: Array<{ id?: string }>;
+      createdAt?: number;
+    }>(cookieRaw, env);
+    const hasCookieManage = Boolean(
+      discCookie &&
+        (!discCookie.userId || discCookie.userId === authUser.id) &&
+        (!discCookie.createdAt || Date.now() - discCookie.createdAt < 30 * 60 * 1000) &&
+        Array.isArray(discCookie.manageableGuilds) &&
+        discCookie.manageableGuilds.some((g) => String(g?.id || '').trim() === cleanServerId)
+    );
+    const savedGuildState = (dbPre.botConversationStates || []).find(
+      (s) => s.platform === 'discord' && s.externalUserId === authUser.id && s.chatId === '__manageable_guilds__'
+    );
+    const hasSavedManage = Boolean(
+      Array.isArray(savedGuildState?.payload?.guilds) &&
+        (savedGuildState!.payload!.guilds as Array<{ id?: string }>).some((g) => String(g?.id || '').trim() === cleanServerId)
+    );
+    const isAlreadyOwnedLink = Boolean(
+      rawCommunityId &&
+        dbPre.communities.some(
+          (c) =>
+            c.id === rawCommunityId &&
+            (c.discordConfig?.serverId === cleanServerId ||
+              (c.connectedDiscordServers || []).some((s) => s.serverId === cleanServerId))
+        )
+    );
+
+    if (!hasCookieManage && !hasSavedManage && !isAlreadyOwnedLink && authUser.platformRole !== 'platform_admin') {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'guild_not_manageable',
+          error:
+            'You do not have verified management permissions (Owner / Manage Server / Administrator) for this Discord server. Click "Connect Discord Server" to authorize with OAuth2 first.'
+        },
+        { status: 403 }
+      );
+    }
+
+    if (rawCommunityId) {
+      const entitlementCheck = verifyCommunityEntitlement(rawCommunityId, 'discord_server_connect', cleanServerId);
+      if (!entitlementCheck.allowed) {
+        return NextResponse.json({
+          success: false,
+          error: entitlementCheck.reason,
+          upgradeUrl: entitlementCheck.upgradeUrl
+        }, { status: 403 });
+      }
     }
 
     const token = (env.DISCORD_BOT_TOKEN || '').trim();
@@ -230,6 +291,7 @@ export async function POST(req: NextRequest, _context?: any) {
       return NextResponse.json(
         {
           success: false,
+          code: 'bot_not_installed',
           error: `Discord Bot is not authorized in server "${cleanServerId}" (${check.error || 'Not a guild member'}). Complete "Install Bot" OAuth first.`
         },
         { status: 400 }
@@ -239,6 +301,22 @@ export async function POST(req: NextRequest, _context?: any) {
     const actualServerName = serverName?.trim() || check.serverName || `Discord Guild (${cleanServerId})`;
     const resolvedChannelId = (channelId && channelId !== 'default' ? channelId.trim() : check.firstChannel?.id) || '';
     const resolvedChannelName = channelName?.trim() || check.firstChannel?.name;
+
+    let communityId = rawCommunityId || '';
+    if (!communityId && createNew) {
+      const created = createOwnedCommunityForExternalLink(
+        authUser.id,
+        newCommunityName?.trim() || actualServerName,
+        `${actualServerName} — connected via Discord.`
+      );
+      if (!created.ok) {
+        return NextResponse.json(
+          { success: false, error: created.error, upgradeUrl: created.upgradeUrl },
+          { status: created.status }
+        );
+      }
+      communityId = created.community.id;
+    }
 
     const result = dbOperations.connectDiscordGuild(
       communityId,
@@ -258,6 +336,7 @@ export async function POST(req: NextRequest, _context?: any) {
         { status: (result as any).conflict ? 409 : 400 }
       );
     }
+    dbOperations.clearBotConversationState('discord', authUser.id, 'dc_picker', env);
 
     const db = getDatabase();
     const comm = db.communities.find((c) => c.id === communityId);

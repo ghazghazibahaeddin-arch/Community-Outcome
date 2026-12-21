@@ -4753,14 +4753,24 @@ export const dbOperations = {
       }
     }
 
+    const cleanUsernameRaw = String(platformUsername || '').trim().replace(/^@+/, '');
+    const isSyntheticHandle =
+      !cleanUsernameRaw ||
+      /^\d+$/.test(cleanUsernameRaw) ||
+      /^(tg|telegram|discord|usr|user)[_-]?\d+$/i.test(cleanUsernameRaw) ||
+      ['discord', 'telegram', 'discord_user', 'telegram_user', 'connected', 'linked'].includes(cleanUsernameRaw.toLowerCase());
+    const safeUsername = isSyntheticHandle ? undefined : cleanUsernameRaw;
+
     if (!user.identities) user.identities = {};
     const linkedAt = new Date().toISOString();
     if (challenge.platform === 'discord') {
       user.identities.discordId = cleanPlatId;
-      user.identities.discordUsername = platformUsername;
+      if (safeUsername) user.identities.discordUsername = safeUsername;
+      else delete user.identities.discordUsername;
     } else {
       user.identities.telegramId = cleanPlatId;
-      user.identities.telegramUsername = platformUsername;
+      if (safeUsername) user.identities.telegramUsername = safeUsername;
+      else delete user.identities.telegramUsername;
     }
     user.identities.linkedAt = linkedAt;
 
@@ -4771,7 +4781,7 @@ export const dbOperations = {
     );
     if (existingExt) {
       existingExt.userId = user.id;
-      existingExt.providerUsername = platformUsername;
+      existingExt.providerUsername = safeUsername;
       existingExt.lastAuthenticatedAt = linkedAt;
     } else {
       db.externalAuthAccounts.push({
@@ -4779,7 +4789,7 @@ export const dbOperations = {
         userId: user.id,
         provider: extProvider,
         providerUserId: cleanPlatId,
-        providerUsername: platformUsername,
+        providerUsername: safeUsername,
         linkedAt,
         lastAuthenticatedAt: linkedAt
       });

@@ -27,6 +27,12 @@ import {
 } from '@/lib/types';
 import { DiscoverPlaySection } from './DiscoverPlaySection';
 import {
+  formatPlatformIdentityStatus,
+  formatRoleLabel,
+  formatSocialHandle,
+  getDisplayEmail
+} from '@/lib/utils/identityDisplay';
+import {
   CheckCircle2,
   Shield,
   Key,
@@ -897,10 +903,12 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 <div className="font-semibold text-white flex items-center gap-1.5">
                   <span>{currentUser.name}</span>
                   <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-mono text-indigo-400 border border-indigo-500/20">
-                    {currentUser.platformRole}
+                    {formatRoleLabel(currentUser.platformRole, lang)}
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-400 font-mono">{currentUser.email}</div>
+                {getDisplayEmail(currentUser.email) && (
+                  <div className="text-[11px] text-slate-400 font-mono">{getDisplayEmail(currentUser.email)}</div>
+                )}
               </div>
             </div>
           </div>
@@ -918,14 +926,18 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           {currentUser.identities?.discordId && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
               <Bot className="h-3.5 w-3.5" />
-              <span>Discord: @{currentUser.identities.discordUsername || 'Connected'}</span>
+              <span>
+                Discord: {formatPlatformIdentityStatus(currentUser.identities.discordId, currentUser.identities.discordUsername, lang).label}
+              </span>
             </span>
           )}
 
           {currentUser.identities?.telegramId && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-300">
               <Send className="h-3.5 w-3.5" />
-              <span>Telegram: @{currentUser.identities.telegramUsername || 'Connected'}</span>
+              <span>
+                Telegram: {formatPlatformIdentityStatus(currentUser.identities.telegramId, currentUser.identities.telegramUsername, lang).label}
+              </span>
             </span>
           )}
 
@@ -1552,6 +1564,23 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="https://t.me/CommunityOutcomeBot?start=pick_group"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#229ED9]/20 border border-[#229ED9]/45 hover:bg-[#229ED9]/30 px-3 py-1.5 text-xs font-semibold text-[#79d4ff]"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{isRtl ? 'اختر مجموعة تيليغرام' : 'Choose Telegram Group'}</span>
+                  </a>
+                  <a
+                    href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
+                    target="_top"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-3 py-1.5 text-xs font-semibold text-[#a5b2ff]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{isRtl ? 'اختر خادم Discord' : 'Choose Discord Server'}</span>
+                  </a>
                   {onOpenMemberTargetPicker && (
                     <button
                       type="button"
@@ -1559,17 +1588,9 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                       className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-200"
                     >
                       <ArrowRightLeft className="h-3.5 w-3.5" />
-                      <span>{isRtl ? 'اختيار الخادم / المجموعة' : 'Server / Group Picker'}</span>
+                      <span>{isRtl ? 'تبديل المجتمع' : 'Switch Community'}</span>
                     </button>
                   )}
-                  <a
-                    href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
-                    target="_top"
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/15 hover:bg-[#5865F2]/25 px-3 py-1.5 text-xs font-semibold text-[#a5b2ff]"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    <span>{isRtl ? 'مزامنة Discord' : 'Sync Discord'}</span>
-                  </a>
                 </div>
               </div>
 
@@ -1622,39 +1643,49 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
                   <div className="flex items-start gap-3">
                     <Lock className="h-5 w-5 text-indigo-400 shrink-0 mt-0.5" />
-                    <div className="space-y-2">
-                      <h4 className="text-sm font-bold text-white">
-                        {isRtl ? 'لا توجد مجتمعات موثقة لحسابك بعد' : 'No Verified Communities Available Yet'}
-                      </h4>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        {isRtl
-                          ? 'لحماية خصوصية المجتمعات، لا تخمن المنصة مجموعتك. يمكنك الانضمام والدخول عبر إحدى الطرق الموثقة التالية:'
-                          : 'To protect multi-tenant communities, Community OS never guesses your group. Enter a community via one of these verified paths:'}
-                      </p>
-                      <ul className="text-xs text-slate-400 space-y-1.5 pt-1 list-disc ps-4">
-                        <li>
-                          <strong className="text-sky-300">Telegram Groups:</strong> Open your linked Telegram group and run{' '}
-                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">/hub</code> or{' '}
-                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">/community</code> to receive a single-use 10m verified entry link.
-                        </li>
-                        <li>
-                          <strong className="text-indigo-300">Discord Servers:</strong> Sign in or sync with Discord (with{' '}
-                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-indigo-300">guilds</code> permission) to unlock linked servers where you are a member.
-                        </li>
-                        <li>
-                          <strong className="text-emerald-300">Invite Code:</strong> Redeem an invite code or link from your community owner below.
-                        </li>
-                      </ul>
-                      <div className="pt-2 flex flex-wrap gap-2">
+                    <div className="space-y-3 w-full">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          {isRtl ? 'لا توجد مجتمعات موثقة لحسابك بعد' : 'No Verified Communities Connected Yet'}
+                        </h4>
+                        <p className="text-xs text-slate-300 leading-relaxed mt-1">
+                          {isRtl
+                            ? 'لحماية خصوصية المجتمعات، لا تخمن المنصة مجموعتك. اختر مجموعتك أو خادمك رسمياً أدناه ليتم التحقق من عضويتك تلقائياً دون كتابة أكواد:'
+                            : 'To protect multi-tenant communities, Community OS never guesses your group. Pick your group or server officially below for automatic verification:'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <a
+                          href="https://t.me/CommunityOutcomeBot?start=pick_group"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] px-3.5 py-2 text-xs font-bold text-white"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>{isRtl ? 'اختر مجموعة تيليغرام' : 'Choose Telegram Group'}</span>
+                        </a>
+                        <a
+                          href={`/api/discord/connect?mode=user&redirect=true&intent=member&returnTo=${encodeURIComponent('/?tab=member')}`}
+                          target="_top"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865F2] hover:bg-[#4752c4] px-3.5 py-2 text-xs font-bold text-white"
+                        >
+                          <Bot className="h-3.5 w-3.5" />
+                          <span>{isRtl ? 'اكتشف خوادم Discord' : 'Discover Discord Servers'}</span>
+                        </a>
                         <button
                           type="button"
                           onClick={() => inviteInputRef.current?.focus()}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-white"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/30 px-3.5 py-2 text-xs font-semibold text-emerald-200"
                         >
                           <Ticket className="h-3.5 w-3.5" />
-                          <span>{isRtl ? 'انضم إلى مجتمع برمز دعوة' : 'Join a Community'}</span>
+                          <span>{isRtl ? 'البديل: رمز دعوة' : 'Fallback: Invite Code'}</span>
                         </button>
                       </div>
+                      <p className="text-[11px] text-slate-400">
+                        {isRtl
+                          ? 'البديل اليدوي: يمكنك أيضاً إرسال /hub أو /community داخل مجموعة تيليغرام المربوطة، أو استخدام رمز الدعوة بالأسفل.'
+                          : 'Fallback: you can also run /hub or /community inside a linked Telegram group, or redeem an invite code below.'}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -2113,10 +2144,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   {communityTeammates.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name}
-                      {u.identities?.discordUsername
-                        ? ` (@${u.identities.discordUsername})`
-                        : u.identities?.telegramUsername
-                          ? ` (@${u.identities.telegramUsername})`
+                      {formatSocialHandle(u.identities?.discordUsername)
+                        ? ` (${formatSocialHandle(u.identities?.discordUsername)})`
+                        : formatSocialHandle(u.identities?.telegramUsername)
+                          ? ` (${formatSocialHandle(u.identities?.telegramUsername)})`
                           : ''}
                     </option>
                   ))}
@@ -2516,7 +2547,9 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">{currentUser.passport.displayName}</h3>
-                  <span className="text-xs text-slate-400 font-mono">{currentUser.email}</span>
+                  {getDisplayEmail(currentUser.email) && (
+                    <span className="text-xs text-slate-400 font-mono">{getDisplayEmail(currentUser.email)}</span>
+                  )}
                   <p className="text-xs text-slate-300 mt-1">{currentUser.passport.biography}</p>
                 </div>
               </div>
@@ -2841,7 +2874,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
               {currentUser.identities?.discordId ? (
                 <div className="space-y-3">
                   <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1 text-xs font-mono">
-                    <div className="text-white font-semibold">@{currentUser.identities.discordUsername || 'discord_user'}</div>
+                    <div className="text-white font-semibold">
+                      {formatSocialHandle(currentUser.identities.discordUsername) ||
+                        (isRtl ? 'حساب Discord مرتبط' : 'Discord Connected')}
+                    </div>
                     <div className="text-[11px] text-slate-500">Discord ID: {currentUser.identities.discordId}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2996,7 +3032,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
               {currentUser.identities?.telegramId ? (
                 <div className="space-y-3">
                   <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1 text-xs font-mono">
-                    <div className="text-white font-semibold">@{currentUser.identities.telegramUsername || 'telegram_user'}</div>
+                    <div className="text-white font-semibold">
+                      {formatSocialHandle(currentUser.identities.telegramUsername) ||
+                        (isRtl ? 'حساب Telegram مرتبط' : 'Telegram Connected')}
+                    </div>
                     <div className="text-[11px] text-slate-500">Telegram ID: {currentUser.identities.telegramId}</div>
                   </div>
                   <div className="space-y-2.5">

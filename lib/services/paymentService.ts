@@ -1,8 +1,8 @@
 // Community OS — Whop Billing Verification & Idempotent Webhook Processor
 // Strict Standard Webhooks v1,<b64> Signature Checks, Owner/Plan Correlation & Paid-Through Lifecycle
 import crypto from 'crypto';
-import { PaymentProvider, PlanTier, SubscriptionStatus } from '@/lib/types';
-import { applySubscriptionUpdate, downgradeToFree } from './subscriptionService';
+import { PaymentProvider, PaymentStatus, PlanTier, SubscriptionStatus } from '@/lib/types';
+import { applySubscriptionUpdate, downgradeToFree, getCommunitySubscription } from './subscriptionService';
 import { dbOperations, getDatabase, saveDatabase } from '@/lib/db/store';
 import { getWhopProPlanId } from '@/lib/plans';
 import { getRuntimeEnv, CloudflareEnv } from '../env';
@@ -27,6 +27,8 @@ export interface WebhookVerificationResult {
   periodEnd?: string;
   amountUsd?: number;
   currency?: string;
+  eventTimestamp?: string;
+  paymentStatus?: PaymentStatus;
   error?: string;
   statusCode?: number;
   rawPayload?: any;
@@ -507,12 +509,24 @@ export function verifyWhopWebhook(
   if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount >= 0) {
     const explicitCentsFlag = payload.data?.amount_in_cents;
     const isPaymentEvent = action.startsWith('payment.') || action.startsWith('invoice.');
-    const isCents =
-      explicitCentsFlag === true
-        ? true
-        : explicitCentsFlag === false || fromPlanPrice
-          ? false
-          : isPaymentEvent && Number.isInteger(rawAmount) && rawAmount >= 500;
+    let isCents = false;
+    if (explicitCentsFlag === true) {
+      isCents = true;
+    } else if (explicitCentsFlag === false || fromPlanPrice) {
+      isCents = false;
+    } else if (
+      typeof planPriceField === 'number' &&
+      Number.isFinite(planPriceField) &&
+      planPriceField > 0 &&
+      Number.isInteger(rawAmount)
+    ) {
+      // Disambiguate cents vs dollars accurately using the plan price when provided
+      const diffDollars = Math.abs(rawAmount - planPriceField);
+      const diffCents = Math.abs(rawAmount / 100 - planPriceField);
+      isCents = diffCents < diffDollars;
+    } else if (isPaymentEvent && Number.isInteger(rawAmount) && rawAmount >= 500) {
+      isCents = true;
+    }
     parsedAmountUsd = isCents ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
   } else if (typeof rawAmount === 'string' && rawAmount.trim() !== '') {
     const n = Number(rawAmount);
@@ -524,6 +538,25 @@ export function verifyWhopWebhook(
     typeof parsedCurrencyRaw === 'string' && /^[A-Za-z]{3}$/.test(parsedCurrencyRaw.trim())
       ? parsedCurrencyRaw.trim().toUpperCase()
       : undefined;
+
+  const eventTimestamp =
+    toIsoIfValid(payload.created_at) ||
+    toIsoIfValid(payload.timestamp) ||
+    toIsoIfValid(payload.data?.updated_at) ||
+    toIsoIfValid(payload.data?.created_at) ||
+    toIsoIfValid(timestamp) ||
+    new Date().toISOString();
+
+  let paymentStatus: PaymentStatus | undefined;
+  if (action === 'payment.refunded' || action === 'refund.created') {
+    paymentStatus = 'refunded';
+  } else if (action === 'charge.disputed' || action === 'dispute.created') {
+    paymentStatus = 'disputed';
+  } else if (PAST_DUE_ACTIONS.has(action)) {
+    paymentStatus = 'failed';
+  } else if (PRO_ACTIVE_ACTIONS.has(action)) {
+    paymentStatus = 'paid';
+  }
 
   return {
     valid: true,
@@ -545,6 +578,8 @@ export function verifyWhopWebhook(
     periodEnd,
     amountUsd: parsedAmountUsd,
     currency: parsedCurrency,
+    eventTimestamp,
+    paymentStatus,
     rawPayload: payload
   };
 }
@@ -554,7 +589,7 @@ export function verifyWhopWebhook(
  */
 export function processVerifiedPaymentEvent(
   verification: WebhookVerificationResult
-): { success: boolean; message: string; duplicate?: boolean } {
+): { success: boolean; message: string; duplicate?: boolean; ignoredOutOfOrder?: boolean } {
   if (!verification.valid || (!verification.communityId && !verification.ownerUserId)) {
     return { success: false, message: verification.error || 'Invalid webhook event verification' };
   }
@@ -583,13 +618,48 @@ export function processVerifiedPaymentEvent(
 
   const now = new Date();
   const nextMonth = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
+  const incomingEventIso = verification.eventTimestamp || now.toISOString();
+  const incomingEventMs = Date.parse(incomingEventIso) || 0;
+
+  // Event-ordering guard: never let a delayed older event overwrite a newer subscription state
+  const existingSub = getCommunitySubscription(targetCommId, verification.scopeKey);
+  const storedEventMs = existingSub?.lastPaymentEventAt ? Date.parse(existingSub.lastPaymentEventAt) || 0 : 0;
+  const isRefundOrDispute =
+    verification.paymentStatus === 'refunded' || verification.paymentStatus === 'disputed';
+  if (
+    storedEventMs > 0 &&
+    incomingEventMs > 0 &&
+    incomingEventMs < storedEventMs &&
+    !isRefundOrDispute
+  ) {
+    db.webhookEvents.push({
+      id: `ev_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      provider: verification.provider,
+      eventId: verification.eventId || `evt_${Date.now()}`,
+      eventType: verification.eventType || 'unknown',
+      communityId: targetCommId,
+      payload: verification.rawPayload,
+      processed: true,
+      processedAt: now.toISOString(),
+      receivedAt: now.toISOString()
+    });
+    saveDatabase(db);
+    return {
+      success: true,
+      ignoredOutOfOrder: true,
+      message: `Ignored stale out-of-order event ${verification.eventType} (${incomingEventIso} < ${existingSub.lastPaymentEventAt}).`
+    };
+  }
 
   if (verification.tier === 'free' || verification.status === 'canceled') {
     downgradeToFree(targetCommId, `Webhook event: ${verification.eventType}`, {
       cancelAtPeriodEnd: verification.cancelAtPeriodEnd,
       currentPeriodEnd: verification.periodEnd,
       ownerUserId: verification.ownerUserId,
-      scopeKey: verification.scopeKey
+      scopeKey: verification.scopeKey,
+      eventId: verification.eventId,
+      eventTimestamp: incomingEventIso,
+      paymentStatus: verification.paymentStatus
     });
   } else {
     applySubscriptionUpdate({
@@ -607,7 +677,9 @@ export function processVerifiedPaymentEvent(
       currentPeriodEnd: verification.periodEnd || nextMonth.toISOString(),
       cancelAtPeriodEnd: verification.cancelAtPeriodEnd ?? false,
       amountUsd: verification.amountUsd,
-      currency: verification.currency
+      currency: verification.currency,
+      eventTimestamp: incomingEventIso,
+      paymentStatus: verification.paymentStatus
     });
     dbOperations.completePendingCheckout(
       targetCommId,

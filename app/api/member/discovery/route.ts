@@ -5,6 +5,7 @@ import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getBillingWorkspaceSummary } from '@/lib/services/subscriptionService';
 import { DISCORD_DISCOVERY_COOKIE_NAME, verifyCookiePayload } from '@/lib/services/securityConfig';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
+import { getPendingTelegramGroupSelection } from '@/lib/services/telegramChatPicker';
 
 interface DiscordDiscoveryCookiePayload {
   userId?: string;
@@ -421,6 +422,28 @@ export async function GET(req: NextRequest, _context?: unknown) {
 
     const wsSummary = getBillingWorkspaceSummary(authUser.id);
 
+    const pendingTelegramGroup = getPendingTelegramGroupSelection(authUser.id);
+    const pendingDiscordState = (db.botConversationStates || []).find(
+      (s) => s.platform === 'discord' && s.externalUserId === authUser.id && s.flow === 'dc_connect_guild_pending'
+    );
+    const pendingDiscordGuild =
+      pendingDiscordState &&
+      (!pendingDiscordState.expiresAt || new Date(pendingDiscordState.expiresAt).getTime() > Date.now()) &&
+      pendingDiscordState.payload?.guildId
+        ? {
+            guildId: String(pendingDiscordState.payload.guildId),
+            serverName: String(pendingDiscordState.payload.serverName || `Discord Server (${pendingDiscordState.payload.guildId})`),
+            channelId: pendingDiscordState.payload.channelId ? String(pendingDiscordState.payload.channelId) : undefined,
+            channelName: pendingDiscordState.payload.channelName ? String(pendingDiscordState.payload.channelName) : undefined,
+            grantedPermissions: Array.isArray(pendingDiscordState.payload.grantedPermissions)
+              ? (pendingDiscordState.payload.grantedPermissions as string[])
+              : [],
+            missingPermissions: Array.isArray(pendingDiscordState.payload.missingPermissions)
+              ? (pendingDiscordState.payload.missingPermissions as string[])
+              : []
+          }
+        : null;
+
     const ownerDiscovery = {
       persona,
       workspaceTier: wsSummary.effectiveTier,
@@ -433,6 +456,10 @@ export async function GET(req: NextRequest, _context?: unknown) {
       },
       telegramBotUsername,
       telegramStartGroupUrl: `https://t.me/${telegramBotUsername}?startgroup=owner_${authUser.id}`,
+      telegramPickerOwnerUrl: `https://t.me/${telegramBotUsername}?start=pick_owner_group`,
+      telegramPickerMemberUrl: `https://t.me/${telegramBotUsername}?start=pick_group`,
+      pendingTelegramGroup,
+      pendingDiscordGuild,
       ownedCommunities: ownedCommunitiesSummary,
       discordServers,
       telegramGroups

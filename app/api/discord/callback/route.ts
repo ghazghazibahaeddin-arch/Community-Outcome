@@ -62,6 +62,8 @@ export async function GET(req: NextRequest, _context?: any) {
     intent?: string;
     codeVerifier?: string;
     communityId?: string;
+    createNew?: boolean;
+    guildId?: string;
     returnTo?: string;
     createdAt?: number;
   } | null = null;
@@ -72,6 +74,8 @@ export async function GET(req: NextRequest, _context?: any) {
       intent?: string;
       codeVerifier?: string;
       communityId?: string;
+      createNew?: boolean;
+      guildId?: string;
       returnTo?: string;
       createdAt?: number;
     }>(rawCookie, env);
@@ -469,9 +473,94 @@ export async function GET(req: NextRequest, _context?: any) {
       );
     }
 
+    // Verify user actually manages this Discord guild (from signed OAuth discovery cookie or persisted manageable guilds)
+    const discRaw = req.cookies.get(DISCORD_DISCOVERY_COOKIE_NAME)?.value;
+    const discPayload = verifyCookiePayload<{
+      userId?: string;
+      manageableGuilds?: Array<{ id?: string }>;
+      createdAt?: number;
+    }>(discRaw, env);
+    const hasCookieManage = Boolean(
+      discPayload &&
+        (!discPayload.userId || discPayload.userId === existingUser.id) &&
+        (!discPayload.createdAt || Date.now() - discPayload.createdAt < 30 * 60 * 1000) &&
+        Array.isArray(discPayload.manageableGuilds) &&
+        discPayload.manageableGuilds.some((g) => String(g?.id || '').trim() === guildId)
+    );
+    const savedMg = (db.botConversationStates || []).find(
+      (s) => s.platform === 'discord' && s.externalUserId === existingUser.id && s.chatId === '__manageable_guilds__'
+    );
+    const hasSavedManage = Boolean(
+      Array.isArray(savedMg?.payload?.guilds) &&
+        (savedMg!.payload!.guilds as Array<{ id?: string }>).some((g) => String(g?.id || '').trim() === guildId)
+    );
+    const alreadyOwnedLink = db.communities.some(
+      (c) =>
+        c.ownerId === existingUser.id &&
+        (c.discordConfig?.serverId === guildId || (c.connectedDiscordServers || []).some((s) => s.serverId === guildId))
+    );
+    if (!hasCookieManage && !hasSavedManage && !alreadyOwnedLink && existingUser.platformRole !== 'platform_admin') {
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=owner&section=connect&discord_error=${encodeURIComponent(
+            'Unauthorized: you do not have verified Owner / Manage Server / Administrator permission on this Discord server.'
+          )}`
+        )
+      );
+    }
+
     const matchedCommunity = db.communities.find(
       (c) => (storedStateObj?.communityId && c.id === storedStateObj.communityId) || state.includes(`_${c.id}_`)
     );
+
+    // If owner chose createNew flow (no target community yet), verify bot presence and persist pending guild selection for explicit Link vs Create confirmation
+    if (!matchedCommunity && storedStateObj?.createNew) {
+      const token = (env.DISCORD_BOT_TOKEN || '').trim();
+      const appId = (env.DISCORD_APPLICATION_ID || '').trim();
+      if (!token || !appId) {
+        return clearStateCookie(
+          NextResponse.redirect(
+            `${appUrl}/?tab=owner&section=connect&discord_error=${encodeURIComponent(
+              'DISCORD_BOT_TOKEN or DISCORD_APPLICATION_ID is not configured on the server.'
+            )}`
+          )
+        );
+      }
+      const check = await inspectDiscordGuildPermissions(guildId, token, appId, discordApiBase);
+      if (!check.botPresent) {
+        return clearStateCookie(
+          NextResponse.redirect(
+            `${appUrl}/?tab=owner&section=connect&discord_error=${encodeURIComponent(
+              `Bot is not installed in Discord server (${guildId}). Please complete the bot authorization prompt and try again.`
+            )}`
+          )
+        );
+      }
+      const pendingName = check.serverName || `Discord Server (${guildId})`;
+      dbOperations.setBotConversationState({
+        platform: 'discord',
+        externalUserId: existingUser.id,
+        chatId: 'dc_picker',
+        flow: 'dc_connect_guild_pending',
+        step: 'confirm_target',
+        payload: {
+          guildId,
+          serverName: pendingName,
+          channelId: check.firstChannel?.id || 'default',
+          channelName: check.firstChannel?.name,
+          grantedPermissions: check.grantedPermissions,
+          missingPermissions: check.missingPermissions
+        },
+        ttlMinutes: 30
+      });
+      await persistDatabaseNow(env, { scope: 'auth' });
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=owner&section=connect&discord_pending_guild=${encodeURIComponent(guildId)}&discord_pending_name=${encodeURIComponent(pendingName)}`
+        )
+      );
+    }
+
     if (!matchedCommunity) {
       return clearStateCookie(
         NextResponse.redirect(

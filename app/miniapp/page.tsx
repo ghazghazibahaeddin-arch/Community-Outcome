@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Script from 'next/script';
 import Link from 'next/link';
+import { formatSocialHandle } from '@/lib/utils/identityDisplay';
 import {
   Award,
   Bell,
@@ -60,6 +61,9 @@ interface TelegramWebAppInstance {
   expand?: () => void;
   close?: () => void;
   openLink?: (url: string) => void;
+  openTelegramLink?: (url: string) => void;
+  /** Official Telegram Bot API 9.6 Mini App method (invokes savePreparedKeyboardButton request_chat sheet). */
+  requestChat?: (id: string, callback?: (confirmed: boolean) => void) => void;
 }
 
 interface AgentButton {
@@ -217,6 +221,8 @@ export default function TelegramMiniAppPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [needsCommunityChoice, setNeedsCommunityChoice] = useState(false);
+  const [isLaunchingPicker, setIsLaunchingPicker] = useState(false);
 
   // Bot Agent Conversation State
   const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
@@ -295,11 +301,15 @@ export default function TelegramMiniAppPage() {
       setAuthUser(d.authUser);
       const accessibleComms: Community[] = Array.isArray(d.communities) ? d.communities : [];
       setCommunities(accessibleComms);
-      const effectiveCommId =
-        targetComm && accessibleComms.some((c) => c.id === targetComm)
-          ? targetComm
-          : accessibleComms[0]?.id || '';
-      if (effectiveCommId && effectiveCommId !== selectedCommId) {
+      const hasExplicitMatch = Boolean(targetComm && accessibleComms.some((c) => c.id === targetComm));
+      const mustChoose = !hasExplicitMatch && accessibleComms.length > 1;
+      setNeedsCommunityChoice(mustChoose);
+      const effectiveCommId = hasExplicitMatch
+        ? (targetComm as string)
+        : accessibleComms.length === 1
+          ? accessibleComms[0].id
+          : '';
+      if (effectiveCommId !== selectedCommId) {
         setSelectedCommId(effectiveCommId);
       }
 
@@ -419,11 +429,14 @@ export default function TelegramMiniAppPage() {
           });
         }
         const resolvedComm = authJson.communityId || urlCommId || '';
+        setNeedsCommunityChoice(Boolean(authJson.needsCommunityChoice && !resolvedComm));
         if (resolvedComm) {
           setSelectedCommId(resolvedComm);
         }
         await loadWorkspace(resolvedComm);
-        await loadAgentGreeting(resolvedComm, initialLang, true);
+        if (resolvedComm) {
+          await loadAgentGreeting(resolvedComm, initialLang, true);
+        }
       } else {
         await loadWorkspace(urlCommId);
       }
@@ -441,14 +454,70 @@ export default function TelegramMiniAppPage() {
     return () => clearTimeout(timer);
   }, [bootMiniApp]);
 
-  // Ensure Agent initializes once workspace resolves an authenticated user
+  // Ensure Agent initializes once workspace resolves a chosen community
   useEffect(() => {
-    if (!authUser || isBooting) return;
+    if (!authUser || isBooting || needsCommunityChoice) return;
+    if (!selectedCommId && communities.length > 1) return;
     const key = selectedCommId || '__default__';
     if (initializedAgentCommRef.current !== key && agentMessages.length === 0) {
       loadAgentGreeting(selectedCommId, lang, true);
     }
-  }, [authUser, isBooting, selectedCommId, lang, agentMessages.length, loadAgentGreeting]);
+  }, [authUser, isBooting, needsCommunityChoice, selectedCommId, communities.length, lang, agentMessages.length, loadAgentGreeting]);
+
+  const handleNativeTelegramChatPicker = async (mode: 'member' | 'owner' = 'member') => {
+    setIsLaunchingPicker(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/telegram/chat-picker', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ mode, action: 'prepare', lang })
+      });
+      const data = (await res.json()) as any;
+      const fallbackUrl: string =
+        data?.fallbackBotUrl ||
+        `https://t.me/CommunityOutcomeBot?start=${mode === 'owner' ? 'pick_owner_group' : 'pick_group'}`;
+
+      const tg =
+        typeof window !== 'undefined'
+          ? ((window as unknown as { Telegram?: { WebApp?: TelegramWebAppInstance } }).Telegram?.WebApp ?? undefined)
+          : undefined;
+
+      // Official Telegram Bot API 9.6 native Mini App sheet when supported by client + API
+      if (res.ok && data?.prepared && data?.buttonId && typeof tg?.requestChat === 'function') {
+        tg.requestChat(data.buttonId, async (confirmed: boolean) => {
+          if (confirmed) {
+            setFeedback({
+              type: 'success',
+              text: isAr
+                ? 'تم إرسال اختيار المجموعة للتحقق. جاري تحديث مجتمعاتك...'
+                : 'Group selection sent for server verification. Refreshing your communities...'
+            });
+            setTimeout(() => loadWorkspace(selectedCommId), 1200);
+          }
+        });
+        return;
+      }
+
+      // Safe fallback for older Telegram clients: open official request_chat picker in bot DM
+      if (typeof tg?.openTelegramLink === 'function') {
+        tg.openTelegramLink(fallbackUrl);
+      } else if (typeof window !== 'undefined') {
+        window.location.href = fallbackUrl;
+      }
+      setFeedback({
+        type: 'success',
+        text: isAr
+          ? 'تم فتح منتقي المجموعات الرسمي في محادثة البوت.'
+          : 'Opened the official Telegram group selector inside the bot chat.'
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Failed to launch group picker.' });
+    } finally {
+      setIsLaunchingPicker(false);
+    }
+  };
 
   const sendAgentCommand = async (rawText: string) => {
     const clean = rawText.trim();
@@ -1843,7 +1912,9 @@ export default function TelegramMiniAppPage() {
             {authUser && (
               <div className="text-[11px] text-slate-400 truncate">
                 {authUser.name}
-                {authUser.identities?.telegramUsername ? ` · @${authUser.identities.telegramUsername}` : ''}
+                {formatSocialHandle(authUser.identities?.telegramUsername)
+                  ? ` · ${formatSocialHandle(authUser.identities?.telegramUsername)}`
+                  : ''}
               </div>
             )}
           </div>
@@ -1922,23 +1993,117 @@ export default function TelegramMiniAppPage() {
           </div>
         ) : (
           <>
-            {communities.length > 1 && (
-              <select
-                value={selectedCommId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedCommId(nextId);
-                  loadWorkspace(nextId);
-                  loadAgentGreeting(nextId, lang, true);
-                }}
-                className="sm:hidden w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white min-h-[42px]"
-              >
-                {communities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {formatCommunityOptionLabel(c)}
-                  </option>
-                ))}
-              </select>
+            {communities.length === 0 && (
+              <div className="rounded-xl border border-sky-500/35 bg-slate-900/60 p-5 text-center space-y-3 max-w-xl mx-auto">
+                <Send className="h-7 w-7 text-sky-400 mx-auto" />
+                <h2 className="text-sm font-bold text-white">
+                  {isAr ? 'اختر مجموعة تيليغرام للانضمام أو الربط' : 'Choose a Telegram Group to Join or Connect'}
+                </h2>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {isAr
+                    ? 'لم تنضم إلى أي مجتمع موثق بعد. اضغط الزر أدناه لاختيار مجموعتك رسمياً عبر تيليغرام وسيتم التحقق من عضويتك تلقائياً دون كتابة أكواد.'
+                    : 'You have no verified communities yet. Tap below to pick your Telegram group natively — we verify your membership automatically without codes.'}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isLaunchingPicker}
+                    onClick={() => handleNativeTelegramChatPicker('member')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] px-4 py-2 text-xs font-bold text-white disabled:opacity-50 min-h-[42px]"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'اختر مجموعة تيليغرام' : 'Choose Telegram Group'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLaunchingPicker}
+                    onClick={() => handleNativeTelegramChatPicker('owner')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/30 px-4 py-2 text-xs font-semibold text-emerald-200 disabled:opacity-50 min-h-[42px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'ربط مجموعتي (كمشرف)' : 'Connect My Group (Owner)'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {needsCommunityChoice && communities.length > 1 && (
+              <div className="rounded-xl border border-indigo-500/40 bg-slate-900/70 p-4 space-y-3 max-w-2xl mx-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">
+                      {isAr ? `اختر المجتمع الذي تريد فتحه (${communities.length})` : `Choose a Community to Open (${communities.length})`}
+                    </h2>
+                    <p className="text-[11px] text-slate-400">
+                      {isAr ? 'أنت عضو في عدة مجتمعات — لا نختار مجتمعاً افتراضياً نيابة عنك.' : 'You belong to multiple verified communities — pick which one to open.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isLaunchingPicker}
+                    onClick={() => handleNativeTelegramChatPicker('member')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>{isAr ? 'اختيار مجموعة أخرى' : 'Choose Another Group'}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {communities.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCommId(c.id);
+                        setNeedsCommunityChoice(false);
+                        loadWorkspace(c.id);
+                        loadAgentGreeting(c.id, lang, true);
+                      }}
+                      className="text-start rounded-lg border border-slate-700 hover:border-sky-500 bg-slate-950/70 p-3 space-y-1 transition-colors"
+                    >
+                      <div className="text-xs font-bold text-white truncate">{c.name}</div>
+                      <div className="text-[10px] text-slate-400 truncate">
+                        {c.telegramConfig?.connected ? `TG: ${c.telegramConfig.groupTitle || 'Connected'}` : ''}
+                        {c.telegramConfig?.connected && c.discordConfig?.connected ? ' · ' : ''}
+                        {c.discordConfig?.connected ? `DC: ${c.discordConfig.serverName || 'Connected'}` : ''}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {communities.length > 0 && !needsCommunityChoice && (
+              <div className="flex flex-wrap items-center gap-2">
+                {communities.length > 1 && (
+                  <select
+                    value={selectedCommId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedCommId(nextId);
+                      setNeedsCommunityChoice(false);
+                      loadWorkspace(nextId);
+                      loadAgentGreeting(nextId, lang, true);
+                    }}
+                    className="sm:hidden flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white min-h-[42px]"
+                  >
+                    {communities.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {formatCommunityOptionLabel(c)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  disabled={isLaunchingPicker}
+                  onClick={() => handleNativeTelegramChatPicker('member')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-3 py-2 text-[11px] font-semibold text-sky-200 min-h-[38px]"
+                >
+                  <Send className="h-3 w-3" />
+                  <span>{isAr ? 'اختر مجموعة تيليغرام' : 'Choose Telegram Group'}</span>
+                </button>
+              </div>
             )}
 
             {feedback && (

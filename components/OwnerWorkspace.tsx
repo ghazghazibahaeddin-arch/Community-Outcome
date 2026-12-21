@@ -34,6 +34,7 @@ import {
 } from '@/lib/types';
 import { OwnerExperiencePanel } from './OwnerExperiencePanel';
 import { GrowthKitCard } from './GrowthKitCard';
+import { formatPlatformIdentityStatus, formatSocialHandle } from '@/lib/utils/identityDisplay';
 import {
   ShieldAlert,
   CheckCircle2,
@@ -1701,10 +1702,10 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     {communityMembers.map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name}
-                        {u.identities?.discordUsername
-                          ? ` (@${u.identities.discordUsername})`
-                          : u.identities?.telegramUsername
-                            ? ` (@${u.identities.telegramUsername})`
+                        {formatSocialHandle(u.identities?.discordUsername)
+                          ? ` (${formatSocialHandle(u.identities?.discordUsername)})`
+                          : formatSocialHandle(u.identities?.telegramUsername)
+                            ? ` (${formatSocialHandle(u.identities?.telegramUsername)})`
                             : ''}
                       </option>
                     ))}
@@ -2305,10 +2306,10 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   {communityMembers.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name}
-                      {u.identities?.discordUsername
-                        ? ` (@${u.identities.discordUsername})`
-                        : u.identities?.telegramUsername
-                          ? ` (@${u.identities.telegramUsername})`
+                      {formatSocialHandle(u.identities?.discordUsername)
+                        ? ` (${formatSocialHandle(u.identities?.discordUsername)})`
+                        : formatSocialHandle(u.identities?.telegramUsername)
+                          ? ` (${formatSocialHandle(u.identities?.telegramUsername)})`
                           : ''}
                     </option>
                   ))}
@@ -2478,11 +2479,11 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
                           <span className={u.identities?.discordId ? 'text-indigo-300' : 'text-slate-500'}>
-                            Discord: {u.identities?.discordUsername || (u.identities?.discordId ? 'Linked' : (lang === 'ar' ? 'غير مربوط' : 'Unlinked'))}
+                            Discord: {formatPlatformIdentityStatus(u.identities?.discordId, u.identities?.discordUsername, lang).label}
                           </span>
                           <span>·</span>
                           <span className={u.identities?.telegramId ? 'text-sky-300' : 'text-slate-500'}>
-                            Telegram: {u.identities?.telegramUsername ? `@${u.identities.telegramUsername}` : (u.identities?.telegramId ? 'Linked' : (lang === 'ar' ? 'غير مربوط' : 'Unlinked'))}
+                            Telegram: {formatPlatformIdentityStatus(u.identities?.telegramId, u.identities?.telegramUsername, lang).label}
                           </span>
                           {mem?.lastVerifiedAt && (
                             <>
