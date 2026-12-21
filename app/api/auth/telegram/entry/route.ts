@@ -131,7 +131,8 @@ export async function GET(req: NextRequest, _context?: any) {
 
   try {
     const checkRes = await fetch(
-      `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(ticket.externalChatId)}&user_id=${encodeURIComponent(ticketTgId)}`
+      `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(ticket.externalChatId)}&user_id=${encodeURIComponent(ticketTgId)}`,
+      { signal: AbortSignal.timeout(5000) }
     );
     const checkJson = (await checkRes.json().catch(() => ({}))) as any;
 

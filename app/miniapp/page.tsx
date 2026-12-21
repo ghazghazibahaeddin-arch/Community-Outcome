@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   ExternalLink,
+  FileCheck2,
   Globe,
   HandHelping,
   Handshake,
@@ -27,6 +28,8 @@ import {
   Commitment,
   Community,
   CommunityEvent,
+  CommunityMembership,
+  Contribution,
   Language,
   NeedSignalRequest,
   NotificationItem,
@@ -75,7 +78,7 @@ interface AgentMessage {
   timestamp: string;
 }
 
-type MiniTab = 'agent' | 'requests' | 'tasks' | 'polls' | 'events' | 'inbox';
+type MiniTab = 'agent' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'inbox';
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -203,6 +206,8 @@ export default function TelegramMiniAppPage() {
   const [requests, setRequests] = useState<NeedSignalRequest[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [tasks, setTasks] = useState<PlanTask[]>([]);
+  const [contributions, setContributions] = useState<Contribution[]>([]);
+  const [memberships, setMemberships] = useState<CommunityMembership[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
   const [events, setEvents] = useState<CommunityEvent[]>([]);
   const [commitments, setCommitments] = useState<Commitment[]>([]);
@@ -237,6 +242,20 @@ export default function TelegramMiniAppPage() {
   const [showNewPoll, setShowNewPoll] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptionsText, setPollOptionsText] = useState('');
+
+  const [showNewContrib, setShowNewContrib] = useState(false);
+  const [contribTitle, setContribTitle] = useState('');
+  const [contribDesc, setContribDesc] = useState('');
+  const [contribEvidenceUrl, setContribEvidenceUrl] = useState('');
+  const [contribCategoryId, setContribCategoryId] = useState('');
+
+  const [reviewingContribId, setReviewingContribId] = useState<string | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<'revision_requested' | 'rejected'>('revision_requested');
+  const [reviewReason, setReviewReason] = useState('');
+
+  const [resubmitContribId, setResubmitContribId] = useState<string | null>(null);
+  const [resubmitUrl, setResubmitUrl] = useState('');
+  const [resubmitNote, setResubmitNote] = useState('');
 
   const [groupLaunchInfo, setGroupLaunchInfo] = useState<{
     groupTitle?: string;
@@ -287,6 +306,8 @@ export default function TelegramMiniAppPage() {
       setRequests((d.requests || []).filter((r: NeedSignalRequest) => !effectiveCommId || r.communityId === effectiveCommId));
       setOffers((d.offers || []).filter((o: Offer) => !effectiveCommId || o.communityId === effectiveCommId));
       setTasks((d.tasks || []).filter((t: PlanTask) => !effectiveCommId || t.communityId === effectiveCommId));
+      setContributions((d.contributions || []).filter((c: Contribution) => !effectiveCommId || c.communityId === effectiveCommId));
+      setMemberships(Array.isArray(d.memberships) ? d.memberships : []);
       setPolls((d.polls || []).filter((p: Poll) => !effectiveCommId || p.communityId === effectiveCommId));
       setEvents((d.events || []).filter((e: CommunityEvent) => !effectiveCommId || e.communityId === effectiveCommId));
       setCommitments((d.commitments || []).filter((c: Commitment) => !effectiveCommId || c.communityId === effectiveCommId));
@@ -721,8 +742,112 @@ export default function TelegramMiniAppPage() {
     return tags.length > 0 ? `${c.name} (${tags.join(' | ')})` : c.name;
   };
 
+  const handleSubmitContribution = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommId || !contribTitle.trim() || !contribEvidenceUrl.trim()) return;
+    const categoryId =
+      contribCategoryId ||
+      activeCommunity?.contributionCategories?.[0]?.id ||
+      'cat_core';
+    const ok = await callAction(
+      'submit_contribution',
+      {
+        communityId: selectedCommId,
+        categoryId,
+        title: contribTitle.trim(),
+        description: contribDesc.trim() || contribTitle.trim(),
+        evidence: [
+          {
+            id: `evi_${Date.now()}`,
+            type: 'link',
+            url: contribEvidenceUrl.trim(),
+            description: isAr ? 'مُرسل عبر Telegram Mini App' : 'Submitted via Telegram Mini App',
+            submittedAt: new Date().toISOString()
+          }
+        ]
+      },
+      isAr ? 'تم إرسال المساهمة للمراجعة.' : 'Contribution submitted for review.'
+    );
+    if (ok) {
+      setContribTitle('');
+      setContribDesc('');
+      setContribEvidenceUrl('');
+      setShowNewContrib(false);
+    }
+  };
+
+  const handleReviewContribution = async (
+    contributionId: string,
+    decision: 'verified' | 'rejected' | 'revision_requested',
+    reason?: string
+  ) => {
+    const cleanReason =
+      (reason || '').trim() ||
+      (decision === 'verified'
+        ? isAr
+          ? `تم التوثيق بواسطة ${authUser?.name || 'Reviewer'} عبر Telegram Mini App`
+          : `Verified by ${authUser?.name || 'Reviewer'} via Telegram Mini App`
+        : '');
+    if (decision !== 'verified' && cleanReason.length < 4) {
+      setFeedback({
+        type: 'error',
+        text: isAr ? 'أدخل سبباً واضحاً (4 أحرف على الأقل).' : 'Please enter a short reason (at least 4 characters).'
+      });
+      return;
+    }
+    const ok = await callAction(
+      'review_contribution',
+      { contributionId, decision, reason: cleanReason },
+      decision === 'verified'
+        ? isAr
+          ? 'تم اعتماد المساهمة وتوثيقها!'
+          : 'Contribution verified!'
+        : decision === 'rejected'
+        ? isAr
+          ? 'تم رفض المساهمة وإشعار العضو.'
+          : 'Contribution rejected and member notified.'
+        : isAr
+        ? 'تم طلب تعديل/توضيح وإشعار العضو.'
+        : 'Revision requested and member notified.'
+    );
+    if (ok) {
+      setReviewingContribId(null);
+      setReviewReason('');
+    }
+  };
+
+  const handleResubmitContribution = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resubmitContribId || !resubmitUrl.trim()) return;
+    const ok = await callAction(
+      'resubmit_contribution',
+      {
+        contributionId: resubmitContribId,
+        evidenceUrl: resubmitUrl.trim(),
+        description: resubmitNote.trim() || undefined
+      },
+      isAr ? 'تم إعادة إرسال المساهمة للمراجعة.' : 'Contribution resubmitted for review.'
+    );
+    if (ok) {
+      setResubmitContribId(null);
+      setResubmitUrl('');
+      setResubmitNote('');
+    }
+  };
+
   const activeCommunity = communities.find((c) => c.id === selectedCommId) || null;
   const unreadNotifs = notifications.filter((n) => !n.read).length;
+  const pendingContribsCount = contributions.filter((c) => c.reviewStatus === 'pending').length;
+  const userMembershipInActive = memberships.find(
+    (m) => m.userId === authUser?.id && m.communityId === selectedCommId && (!m.status || m.status === 'verified')
+  );
+  const canReviewContributions = Boolean(
+    authUser &&
+      (authUser.platformRole === 'platform_admin' ||
+        activeCommunity?.ownerId === authUser.id ||
+        (userMembershipInActive &&
+          ['platform_admin', 'community_owner', 'admin', 'moderator', 'reviewer'].includes(userMembershipInActive.role)))
+  );
 
   const quickCommands = isAr
     ? [
@@ -1168,6 +1293,278 @@ export default function TelegramMiniAppPage() {
       );
     }
 
+    if (tabToRender === 'contributions') {
+      const statusColorMap: Record<Contribution['reviewStatus'], string> = {
+        pending: 'text-amber-300 border-amber-700/50 bg-amber-950/30',
+        verified: 'text-emerald-300 border-emerald-700/50 bg-emerald-950/30',
+        rejected: 'text-rose-300 border-rose-700/50 bg-rose-950/30',
+        revision_requested: 'text-sky-300 border-sky-700/50 bg-sky-950/30',
+        disputed: 'text-orange-300 border-orange-700/50 bg-orange-950/30'
+      };
+      const statusLabelMap: Record<Contribution['reviewStatus'], string> = isAr
+        ? {
+            pending: 'قيد المراجعة',
+            verified: 'موثّقة',
+            rejected: 'مرفوضة',
+            revision_requested: 'مطلوب تعديل',
+            disputed: 'متنازع عليها'
+          }
+        : {
+            pending: 'pending',
+            verified: 'verified',
+            rejected: 'rejected',
+            revision_requested: 'revision needed',
+            disputed: 'disputed'
+          };
+      const categories = activeCommunity?.contributionCategories || [];
+
+      return (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              {isAr
+                ? `المساهمات (${contributions.length}${pendingContribsCount ? ` · ${pendingContribsCount} بانتظار المراجعة` : ''})`
+                : `Contributions (${contributions.length}${pendingContribsCount ? ` · ${pendingContribsCount} pending` : ''})`}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowNewContrib((p) => !p)}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white min-h-[40px] shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isAr ? 'تسجيل مساهمة' : 'Log Work'}</span>
+            </button>
+          </div>
+
+          {showNewContrib && (
+            <form onSubmit={handleSubmitContribution} className="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2.5">
+              <input
+                type="text"
+                required
+                minLength={4}
+                value={contribTitle}
+                onChange={(e) => setContribTitle(e.target.value)}
+                placeholder={isAr ? 'عنوان المساهمة...' : 'Contribution title...'}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-xs text-white"
+              />
+              {categories.length > 0 && (
+                <select
+                  value={contribCategoryId || categories[0]?.id || ''}
+                  onChange={(e) => setContribCategoryId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white min-h-[40px]"
+                >
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {isAr && cat.nameAr ? cat.nameAr : cat.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <textarea
+                rows={2}
+                value={contribDesc}
+                onChange={(e) => setContribDesc(e.target.value)}
+                placeholder={isAr ? 'اشرح ما أنجزته والأثر الناتج...' : 'Describe what you delivered and its impact...'}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              />
+              <input
+                type="url"
+                required
+                value={contribEvidenceUrl}
+                onChange={(e) => setContribEvidenceUrl(e.target.value)}
+                placeholder="https://github.com/... or https://docs.google.com/..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-xs text-white font-mono"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewContrib(false)}
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 min-h-[40px]"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button type="submit" className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white min-h-[40px]">
+                  {isAr ? 'إرسال للمراجعة' : 'Submit Contribution'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {contributions.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+              {isAr ? 'لا توجد مساهمات مسجلة بعد.' : 'No contributions logged in this community yet.'}
+            </div>
+          ) : (
+            contributions.map((cnt) => {
+              const isOwn = cnt.memberId === authUser?.id;
+              const canResubmit = isOwn && (cnt.reviewStatus === 'revision_requested' || cnt.reviewStatus === 'rejected');
+              const canActReview = canReviewContributions && cnt.reviewStatus === 'pending' && !isOwn;
+              const safeEvidence = (cnt.evidence || []).filter((ev) => ev.url && isSafeExternalHref(ev.url));
+              return (
+                <div key={cnt.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-xs font-bold text-white">{cnt.title}</h3>
+                    <span
+                      className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase shrink-0 ${statusColorMap[cnt.reviewStatus]}`}
+                    >
+                      {statusLabelMap[cnt.reviewStatus]}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">{cnt.description}</p>
+
+                  {safeEvidence.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {safeEvidence.map((ev, idx) => (
+                        <a
+                          key={ev.id || idx}
+                          href={ev.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 hover:border-sky-500/60"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          <span>{isAr ? `دليل ${idx + 1}` : `Evidence ${idx + 1}`}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+
+                  {cnt.decisionReason && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-slate-300">
+                      <span className="font-semibold text-slate-200">{isAr ? 'ملاحظة المراجع: ' : 'Reviewer note: '}</span>
+                      {cnt.decisionReason}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>{new Date(cnt.submissionDate).toLocaleDateString()}</span>
+                    {isOwn && <span className="text-sky-400">{isAr ? 'مساهمتك' : 'Your submission'}</span>}
+                  </div>
+
+                  {canActReview && (
+                    <div className="space-y-2 pt-1 border-t border-slate-800">
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleReviewContribution(cnt.id, 'verified')}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white min-h-[38px]"
+                        >
+                          {isAr ? '✅ اعتماد' : '✅ Approve'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewingContribId(cnt.id);
+                            setReviewDecision('revision_requested');
+                            setReviewReason('');
+                          }}
+                          className="rounded-lg border border-sky-700/60 bg-sky-950/40 px-3 py-1.5 text-[11px] font-semibold text-sky-300 min-h-[38px]"
+                        >
+                          {isAr ? '📝 طلب تعديل' : '📝 Request Info'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewingContribId(cnt.id);
+                            setReviewDecision('rejected');
+                            setReviewReason('');
+                          }}
+                          className="rounded-lg border border-rose-700/60 bg-rose-950/40 px-3 py-1.5 text-[11px] font-semibold text-rose-300 min-h-[38px]"
+                        >
+                          {isAr ? '❌ رفض' : '❌ Reject'}
+                        </button>
+                      </div>
+
+                      {reviewingContribId === cnt.id && (
+                        <div className="space-y-2 rounded-lg border border-slate-700 bg-slate-950/70 p-2.5">
+                          <input
+                            type="text"
+                            value={reviewReason}
+                            onChange={(e) => setReviewReason(e.target.value)}
+                            placeholder={
+                              reviewDecision === 'rejected'
+                                ? isAr
+                                  ? 'سبب الرفض...'
+                                  : 'Rejection reason...'
+                                : isAr
+                                ? 'ما المطلوب تعديله أو توضيحه؟'
+                                : 'What updates are needed?'
+                            }
+                            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white"
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReviewingContribId(null);
+                                setReviewReason('');
+                              }}
+                              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-300 min-h-[34px]"
+                            >
+                              {isAr ? 'إلغاء' : 'Cancel'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewContribution(cnt.id, reviewDecision, reviewReason)}
+                              className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white min-h-[34px] ${
+                                reviewDecision === 'rejected' ? 'bg-rose-600' : 'bg-sky-600'
+                              }`}
+                            >
+                              {reviewDecision === 'rejected'
+                                ? isAr
+                                  ? 'تأكيد الرفض'
+                                  : 'Confirm Reject'
+                                : isAr
+                                ? 'إرسال الطلب'
+                                : 'Send Request'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {canResubmit && (
+                    <div className="space-y-2 pt-1 border-t border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setResubmitContribId(resubmitContribId === cnt.id ? null : cnt.id)}
+                        className="rounded-lg border border-sky-700/60 bg-sky-950/40 px-3 py-1.5 text-[11px] font-semibold text-sky-300 min-h-[38px]"
+                      >
+                        {isAr ? 'إعادة الإرسال بدليل محدّث' : 'Resubmit Updated Evidence'}
+                      </button>
+                      {resubmitContribId === cnt.id && (
+                        <form onSubmit={handleResubmitContribution} className="space-y-2">
+                          <input
+                            type="url"
+                            required
+                            value={resubmitUrl}
+                            onChange={(e) => setResubmitUrl(e.target.value)}
+                            placeholder="https://..."
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={resubmitNote}
+                            onChange={(e) => setResubmitNote(e.target.value)}
+                            placeholder={isAr ? 'ملاحظة التحديث...' : 'What did you update?'}
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                          />
+                          <button type="submit" className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white min-h-[36px]">
+                            {isAr ? 'إرسال التحديث' : 'Submit Update'}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    }
+
     if (tabToRender === 'polls') {
       return (
         <div className="space-y-3">
@@ -1414,6 +1811,13 @@ export default function TelegramMiniAppPage() {
     { id: 'agent' as const, icon: Bot, label: isAr ? 'البوت' : 'Agent' },
     { id: 'requests' as const, icon: HandHelping, label: isAr ? 'طلبات' : 'Requests' },
     { id: 'tasks' as const, icon: ClipboardCheck, label: isAr ? 'مهام' : 'Tasks' },
+    {
+      id: 'contributions' as const,
+      icon: FileCheck2,
+      label: isAr
+        ? `مساهمات${pendingContribsCount && canReviewContributions ? ` (${pendingContribsCount})` : ''}`
+        : `Work${pendingContribsCount && canReviewContributions ? ` (${pendingContribsCount})` : ''}`
+    },
     { id: 'polls' as const, icon: Vote, label: isAr ? 'تصويت' : 'Polls' },
     { id: 'events' as const, icon: Calendar, label: isAr ? 'فعاليات' : 'Events' },
     {
@@ -1561,7 +1965,7 @@ export default function TelegramMiniAppPage() {
 
               {/* Synced Live Community Workspace Tabs */}
               <div className={activeTab === 'agent' ? 'hidden lg:block' : 'block'}>
-                <div className="hidden lg:grid lg:grid-cols-5 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 text-[11px] font-semibold mb-3">
+                <div className="hidden lg:grid lg:grid-cols-6 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 text-[11px] font-semibold mb-3">
                   {navItems
                     .filter((item) => item.id !== 'agent')
                     .map((item) => {
@@ -1595,7 +1999,7 @@ export default function TelegramMiniAppPage() {
           aria-label={isAr ? 'التنقل السريع' : 'Mini App Navigation'}
           className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-1 py-1"
         >
-          <div className="grid grid-cols-6 gap-0.5 max-w-xl mx-auto">
+          <div className="grid grid-cols-7 gap-0.5 max-w-xl mx-auto">
             {navItems.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;

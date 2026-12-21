@@ -142,9 +142,9 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header dir={isRtl ? 'rtl' : 'ltr'} className="sticky top-0 z-50 border-b border-slate-800 bg-[#090d16]/95 backdrop-blur-md">
+    <header dir={isRtl ? 'rtl' : 'ltr'} className="sticky top-0 z-50 border-b border-slate-800/80 bg-[#0a0e17]/95 backdrop-blur-md">
       {/* Top Utility Bar: Scoped Community/Server Switcher & Real Identity Strip */}
-      <div className="border-b border-slate-800/80 bg-slate-950/90 px-4 py-1.5 text-xs text-slate-400">
+      <div className="border-b border-slate-800/70 bg-[#0a0e17] px-4 py-1.5 text-xs text-slate-400">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
           {/* Left: Unified Community & Multi-Server / Multi-Group Context Switcher */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar min-w-0">
@@ -294,12 +294,11 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenAccountSettings}
                   title={isRtl ? 'إعدادات الحساب والربط' : 'Account & Linked Profiles Settings'}
-                  className="flex h-7 items-center gap-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-md px-2 transition-colors cursor-pointer"
+                  className="flex h-7 items-center gap-1.5 bg-[#101724] hover:bg-slate-800/80 border border-slate-800 rounded-md px-2.5 transition-colors cursor-pointer"
                 >
-                  <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-                  <span className="font-medium text-slate-200 max-w-[80px] sm:max-w-[100px] truncate">{authUser.name}</span>
-                  <span className="hidden sm:inline text-[10px] font-mono uppercase bg-indigo-950/60 text-indigo-300 border border-indigo-700/50 px-1 rounded">
-                    {currentUserRole === 'community_owner' ? (isRtl ? 'مالك' : 'OWNER') : currentUserRole}
+                  <span className="font-medium text-slate-200 max-w-[85px] sm:max-w-[115px] truncate">{authUser.name}</span>
+                  <span className="hidden sm:inline text-[11px] text-slate-400">
+                    {currentUserRole === 'community_owner' ? (isRtl ? '· مالك' : '· Owner') : `· ${currentUserRole}`}
                   </span>
                   <Settings className="h-3 w-3 text-slate-400" />
                 </button>
@@ -360,48 +359,43 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Main Header Row: Brand | Single Clean Navigation | Action Cluster */}
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
         {/* Zone 1: Brand Wordmark */}
-        <Link href="/" className="flex items-center gap-2.5 shrink-0">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400 border border-indigo-500/30">
-            <ShieldCheck className="h-5 w-5" />
+        <Link href="/" className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/15 text-indigo-400 border border-indigo-500/25">
+            <ShieldCheck className="h-4.5 w-4.5" />
           </div>
-          <div>
-            <span className="text-base font-bold tracking-tight text-white whitespace-nowrap block">
-              {t.appName}
-            </span>
-            <span className="text-[10px] text-slate-400 font-mono hidden sm:block">
-              Outcome OS
-            </span>
-          </div>
+          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
+            {t.appName}
+          </span>
         </Link>
 
-        {/* Zone 2: Clean Single-Row Role-Aware Navigation (Zero Overlap with Mobile Bar) */}
-        <nav className="hidden lg:flex items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 p-1 text-xs font-medium text-slate-400">
+        {/* Zone 2: Clean Single-Row Role-Aware Navigation */}
+        <nav className="hidden lg:flex items-center gap-1 rounded-xl border border-slate-800/80 bg-[#101724] p-1 text-xs font-medium text-slate-400">
           {canOpenOwnerWorkspace && (
             <button
               type="button"
               onClick={() => handleOwnerWorkspaceClick('operations')}
-              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'owner'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shadow-sm'
-                  : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                  ? 'bg-indigo-600 text-white font-semibold'
+                  : 'hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              <Shield className="h-3.5 w-3.5 text-amber-400" />
-              <span>{isRtl ? 'مساحة المالك' : 'Owner Workspace'}</span>
+              <Shield className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'مساحة المالك' : 'Owner'}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => onSelectWorkspaceMode('member')}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
               workspaceMode === 'member'
-                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold shadow-sm'
-                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                ? 'bg-indigo-600 text-white font-semibold'
+                : 'hover:text-white hover:bg-slate-800/60'
             }`}
           >
-            <UserCheck className="h-3.5 w-3.5 text-indigo-400" />
-            <span>{isRtl ? 'مساحة العضو' : 'Member Space'}</span>
+            <UserCheck className="h-3.5 w-3.5" />
+            <span>{isRtl ? 'مساحة العضو' : 'Member'}</span>
           </button>
 
           <button
@@ -410,41 +404,41 @@ export const Header: React.FC<HeaderProps> = ({
               onSelectWorkspaceMode('modules');
               onSelectTab(activeTab || 'hub');
             }}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
               workspaceMode === 'modules'
-                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold shadow-sm'
-                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                ? 'bg-indigo-600 text-white font-semibold'
+                : 'hover:text-white hover:bg-slate-800/60'
             }`}
           >
             <LayoutGrid className="h-3.5 w-3.5" />
-            <span>{isRtl ? 'الأقسام والميزات' : 'Modules'}</span>
+            <span>{isRtl ? 'الأقسام' : 'Modules'}</span>
           </button>
 
           {canOpenOwnerWorkspace && (
             <button
               type="button"
               onClick={handleBillingClick}
-              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-all ${
+              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
                 workspaceMode === 'billing'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shadow-sm'
-                  : 'text-amber-300/85 hover:text-amber-200 hover:bg-amber-500/10 border border-transparent'
+                  ? 'bg-indigo-600 text-white font-semibold'
+                  : 'hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              <CreditCard className="h-3.5 w-3.5 text-amber-400" />
-              <span>{isRtl ? 'الخطط والدفع' : 'Plans & Billing'}</span>
+              <CreditCard className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'الفوترة' : 'Billing'}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => onSelectWorkspaceMode('privacy')}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 whitespace-nowrap shrink-0 transition-all ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
               workspaceMode === 'privacy'
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold shadow-sm'
-                : 'hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                ? 'bg-indigo-600 text-white font-semibold'
+                : 'hover:text-white hover:bg-slate-800/60'
             }`}
           >
-            <Lock className="h-3.5 w-3.5 text-emerald-400" />
+            <Lock className="h-3.5 w-3.5" />
             <span>{isRtl ? 'الخصوصية' : 'Privacy'}</span>
           </button>
         </nav>

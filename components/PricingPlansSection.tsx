@@ -33,6 +33,7 @@ import {
   Send
 } from 'lucide-react';
 import { WHOP_PRO_CHECKOUT_URL, PRO_PLAN_PRICE_USD } from '@/lib/plans';
+import { GrowthKitCard } from './GrowthKitCard';
 
 interface PricingPlansSectionProps {
   community: Community;
@@ -346,7 +347,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const proPriceLabel =
     livePricing.priceSource === 'whop_live'
       ? livePricing.formattedPrice
-      : `${livePricing.formattedPrice} (unverified fallback)`;
+      : `${livePricing.formattedPrice} (${isRtl ? 'تقديري' : 'est.'})`;
 
   const handleSelectScopeTarget = (target: BillingTargetSummary) => {
     setLocalSelection({ communityId: target.communityId, scopeKey: target.scopeKey });
@@ -355,17 +356,32 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   };
 
   const handleCopyInvite = async () => {
-    if (typeof window !== 'undefined') {
-      const inviteUrl = `${window.location.origin}/?ref=comm_${community.slug}&communityId=${selectedCommId}`;
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(inviteUrl);
-          setCopiedLink(true);
-          setTimeout(() => setCopiedLink(false), 2500);
-        }
-      } catch {
+    if (typeof window === 'undefined') return;
+    let inviteUrl = `${window.location.origin}/?communityId=${encodeURIComponent(selectedCommId)}`;
+    try {
+      const res = await fetch('/api/referrals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ communityId: selectedCommId, targetType: 'community' })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.success && (json.shareUrl || json.referral?.code)) {
+        inviteUrl = json.shareUrl || `${window.location.origin}/?ref=${encodeURIComponent(json.referral.code)}`;
+      }
+    } catch {
+      // Fallback to direct community link if referral creation is unavailable
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(inviteUrl);
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2500);
+      } else {
         setBillingStatusNote(`Share link: ${inviteUrl}`);
       }
+    } catch {
+      setBillingStatusNote(`Share link: ${inviteUrl}`);
     }
   };
 
@@ -1192,7 +1208,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-700 text-slate-400">
                     {livePricing.priceSource === 'whop_live'
                       ? isRtl ? 'سعر Whop المباشر' : 'Whop Live Price'
-                      : isRtl ? 'سعر احتياطي غير مؤكد' : 'Fallback Unverified'}
+                      : isRtl ? 'سعر تقديري' : 'Estimated Price'}
                   </span>
                 </div>
 
@@ -1216,6 +1232,10 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
                     <span>{isRtl ? 'شبكة الثقة والحماية ومفاتيح API وWebhooks وتصدير CSV' : 'TrustGraph, Community Shield, API keys, webhooks & CSV exports'}</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
+                    <span>{isRtl ? 'التحديات المخصصة، الشارات المخصصة، ومنافسات الفرق وتصدير تقارير التجربة' : 'Custom challenges, custom badges, team competitions & Experience CSV/JSON exports'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
@@ -1390,6 +1410,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               </div>
             </div>
           </div>
+
+          <GrowthKitCard community={community} lang={lang} />
         </div>
       )}
     </div>

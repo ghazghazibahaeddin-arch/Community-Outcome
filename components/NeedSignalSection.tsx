@@ -205,6 +205,7 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
       }
       setIsSubmittingOffer(false);
       setOfferHelp('');
+      setOfferSkills('');
       setFeedback({ type: 'success', text: isAr ? 'تم إرسال عرضك بنجاح.' : 'Offer submitted cleanly.' });
       onRefresh();
     } catch (err: any) {
@@ -533,7 +534,19 @@ export const NeedSignalSection: React.FC<NeedSignalSectionProps> = ({
                         className="w-full rounded-md border border-slate-700 bg-slate-900 p-2 text-xs text-white focus:outline-none focus:border-indigo-500"
                       />
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[11px] text-slate-300 block mb-1">
+                          {isAr ? 'المهارات (مفصولة بفاصلة)' : 'Skills (comma-separated)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={offerSkills}
+                          onChange={(e) => setOfferSkills(e.target.value)}
+                          placeholder={isAr ? 'مثال: تصميم، React' : 'e.g. React, UI Design'}
+                          className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </div>
                       <div>
                         <label className="text-[11px] text-slate-300 block mb-1">
                           {t.matchOffer.availability}

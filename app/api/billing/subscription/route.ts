@@ -29,6 +29,21 @@ function jsonNoStore(body: unknown, init?: { status?: number }): NextResponse {
   });
 }
 
+function appendCheckoutParams(baseUrl: string, params: Record<string, string | undefined>): string {
+  try {
+    const parsed = new URL(baseUrl);
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== '') parsed.searchParams.set(k, v);
+    }
+    return parsed.toString();
+  } catch {
+    const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== '') as Array<[string, string]>;
+    if (entries.length === 0) return baseUrl;
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${sep}${entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}`;
+  }
+}
+
 /**
  * GET /api/billing/subscription?communityId=comm_devforge
  * Returns live Whop pricing (via @whop/sdk when configured), workspace summary,
@@ -138,18 +153,8 @@ export async function GET(req: NextRequest, _context?: any) {
         targets,
         ownedCommunities: [],
         plans: dynamicPlans,
-        checkout: {
-          provider: 'whop',
-          planId: pricing.planId,
-          priceMonthlyUsd: pricing.priceMonthlyUsd,
-          currency: pricing.currency,
-          formattedPrice: pricing.formattedPrice,
-          priceSource: pricing.priceSource,
-          productName: 'Community OS Pro',
-          productUrl: WHOP_PRO_PRODUCT_URL,
-          checkoutUrl: `${baseCheckoutUrl}?custom_owner_id=${encodeURIComponent(authUser.id)}&email=${encodeURIComponent(authUser.email || '')}`,
-          providerConfigured
-        }
+        checkout: null,
+        setupRequiredNotice: 'Create your first community before upgrading to Community Pro.'
       });
     }
 
@@ -166,8 +171,9 @@ export async function GET(req: NextRequest, _context?: any) {
       );
     }
 
-    const isOwner = authUser.platformRole === 'platform_admin' || community.ownerId === authUser.id;
-    if (!isOwner) {
+    const isOwner = community.ownerId === authUser.id;
+    const isPlatformAdminViewer = authUser.platformRole === 'platform_admin';
+    if (!isOwner && !isPlatformAdminViewer) {
       return jsonNoStore({
         success: true,
         communityId: resolvedCommunityId,
@@ -232,17 +238,20 @@ export async function GET(req: NextRequest, _context?: any) {
     });
     const targets = getBillingTargetsForOwner(ownerId, pricing.priceMonthlyUsd, pricing.currency);
     const ownerCommunities = (db.communities || []).filter((c) => c.ownerId === ownerId);
-    const checkoutUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(
-      resolvedCommunityId
-    )}&custom_scope_key=${encodeURIComponent(parsedScope.canonicalKey)}&custom_owner_id=${encodeURIComponent(
-      ownerId
-    )}&email=${encodeURIComponent(authUser.email || '')}`;
+    const checkoutUrl = isOwner
+      ? appendCheckoutParams(baseCheckoutUrl, {
+          custom_community_id: resolvedCommunityId,
+          custom_scope_key: parsedScope.canonicalKey,
+          custom_owner_id: ownerId,
+          email: authUser.email || ''
+        })
+      : '';
 
     return jsonNoStore({
       success: true,
       communityId: resolvedCommunityId,
       scopeKey: parsedScope.canonicalKey,
-      isOwner: true,
+      isOwner,
       userRole,
       subscription,
       entitlements,
@@ -251,18 +260,20 @@ export async function GET(req: NextRequest, _context?: any) {
       targets,
       ownedCommunities: ownerCommunities,
       plans: dynamicPlans,
-      checkout: {
-        provider: 'whop',
-        planId: getWhopProPlanId(env),
-        priceMonthlyUsd: pricing.priceMonthlyUsd,
-        currency: pricing.currency,
-        formattedPrice: pricing.formattedPrice,
-        priceSource: pricing.priceSource,
-        productName: 'Community OS Pro',
-        productUrl: WHOP_PRO_PRODUCT_URL,
-        checkoutUrl,
-        providerConfigured
-      }
+      checkout: isOwner
+        ? {
+            provider: 'whop',
+            planId: getWhopProPlanId(env),
+            priceMonthlyUsd: pricing.priceMonthlyUsd,
+            currency: pricing.currency,
+            formattedPrice: pricing.formattedPrice,
+            priceSource: pricing.priceSource,
+            productName: 'Community OS Pro',
+            productUrl: WHOP_PRO_PRODUCT_URL,
+            checkoutUrl,
+            providerConfigured
+          }
+        : null
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -313,15 +324,15 @@ export async function POST(req: NextRequest, _context?: any) {
         return jsonNoStore({ success: false, error: 'Only community owners can manage workspace billing mode' }, { status: 403 });
       }
       const requestedMode = body.communityMode === 'separate' ? 'separate' : 'unified';
-      if (requestedMode === 'separate' && owned.length > 1) {
-        const entitlement = verifyCommunityEntitlement(owned[0].id, 'create_community');
+      if (requestedMode === 'separate') {
         const wsSummary = getBillingWorkspaceSummary(authUser.id);
-        if (wsSummary.effectiveTier !== 'pro' && !entitlement.allowed) {
+        const entitlement = owned[0] ? verifyCommunityEntitlement(owned[0].id, 'create_community') : undefined;
+        if (wsSummary.effectiveTier !== 'pro') {
           return jsonNoStore(
             {
               success: false,
               error: 'Multiple separate communities require Community Pro.',
-              upgradeUrl: entitlement.upgradeUrl
+              upgradeUrl: entitlement?.upgradeUrl
             },
             { status: 403 }
           );

@@ -55,7 +55,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
     } else {
       const hasAnyAdminAccess =
-        ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) ||
+        ['platform_admin', 'community_owner'].includes(authUser.platformRole) ||
         db.communities.some((c) => ['platform_admin', 'community_owner', 'admin'].includes(getUserRoleInCommunity(authUser.id, c.id)));
       if (!hasAnyAdminAccess) {
         return NextResponse.json({ success: false, error: 'Owner or admin role required' }, { status: 403 });
@@ -116,17 +116,36 @@ export async function POST(req: NextRequest, _context?: any) {
         let commandsRegistered = targetCommunity?.discordConfig?.slashCommandsRegistered || 0;
         let guildCheckDetail = '';
 
-        // Also check global commands count when token is valid
-        try {
-          const cmdsRes = await fetch(`${discordApiBase}/applications/${encodeURIComponent(appId)}/commands`, { headers });
-          if (cmdsRes.ok) {
-            const cmdsJson = (await cmdsRes.json()) as any[];
-            if (Array.isArray(cmdsJson) && cmdsJson.length > commandsRegistered) {
-              commandsRegistered = cmdsJson.length;
+        // Also check global commands count when token and appId are valid
+        if (appId) {
+          try {
+            const cmdsRes = await fetch(`${discordApiBase}/applications/${encodeURIComponent(appId)}/commands`, { headers });
+            if (cmdsRes.ok) {
+              const cmdsJson = (await cmdsRes.json()) as any[];
+              if (Array.isArray(cmdsJson) && cmdsJson.length > commandsRegistered) {
+                commandsRegistered = cmdsJson.length;
+              }
             }
+          } catch {
+            // ignore command inspection errors
           }
-        } catch {
-          // ignore command inspection errors
+        }
+
+        const isServerLinkedToTarget = Boolean(
+          targetCommunity &&
+            targetServerId &&
+            (targetCommunity.discordConfig?.serverId === targetServerId ||
+              (targetCommunity.connectedDiscordServers || []).some((s) => s.serverId === targetServerId) ||
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === targetCommunity.id && cc.platform === 'discord' && cc.externalChatId === targetServerId
+              ))
+        );
+
+        if (targetServerId && targetCommunity && !isServerLinkedToTarget && authUser.platformRole !== 'platform_admin') {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: selected Discord server is not linked to this community.' },
+            { status: 403 }
+          );
         }
 
         if (targetServerId) {
@@ -135,7 +154,7 @@ export async function POST(req: NextRequest, _context?: any) {
             botInGroup = false;
             missingPermissions = DISCORD_REQUIRED_PERMS.map((p) => p.label);
             guildCheckDetail = ` Bot is NOT installed or reachable in Discord Server ${targetServerId} (HTTP ${guildRes.status}).`;
-            if (targetCommunity) {
+            if (targetCommunity && isServerLinkedToTarget && !customToken) {
               dbOperations.updateBotMembershipState({
                 platform: 'discord',
                 chatOrServerId: targetServerId,
@@ -202,7 +221,7 @@ export async function POST(req: NextRequest, _context?: any) {
               ? ` Bot is active in "${guildName || targetServerId}" with all ${permissions.length} required permissions (${channels.length} text channels found).`
               : ` Bot is in "${guildName || targetServerId}" but missing permissions: ${missingPermissions.join(', ')}.`;
 
-            if (targetCommunity) {
+            if (targetCommunity && isServerLinkedToTarget && !customToken) {
               dbOperations.updateBotMembershipState({
                 platform: 'discord',
                 chatOrServerId: targetServerId,
@@ -385,6 +404,23 @@ export async function POST(req: NextRequest, _context?: any) {
         const missingPermissions: string[] = [];
         let groupDetail = '';
 
+        const isGroupLinkedToTarget = Boolean(
+          targetCommunity &&
+            targetGroupId &&
+            (targetCommunity.telegramConfig?.groupId === targetGroupId ||
+              (targetCommunity.connectedTelegramGroups || []).some((g) => g.groupId === targetGroupId) ||
+              (db.communityConnections || []).some(
+                (cc) => cc.communityId === targetCommunity.id && cc.platform === 'telegram' && cc.externalChatId === targetGroupId
+              ))
+        );
+
+        if (targetGroupId && targetCommunity && !isGroupLinkedToTarget && authUser.platformRole !== 'platform_admin') {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: selected Telegram group is not linked to this community.' },
+            { status: 403 }
+          );
+        }
+
         if (targetGroupId && /^-?\d+$/.test(targetGroupId)) {
           try {
             const [chatRes, memberRes] = await Promise.all([
@@ -427,7 +463,7 @@ export async function POST(req: NextRequest, _context?: any) {
               groupDetail = ` Bot is NOT a member of Telegram group ${targetGroupId} (${memberJson?.description || 'not found'}).`;
             }
 
-            if (targetCommunity) {
+            if (targetCommunity && isGroupLinkedToTarget && !customToken) {
               dbOperations.updateBotMembershipState({
                 platform: 'telegram',
                 chatOrServerId: targetGroupId,

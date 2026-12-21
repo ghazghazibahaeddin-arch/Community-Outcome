@@ -1199,6 +1199,17 @@ export async function decideBotOffer(input: {
     }
     if (request?.creatorId && request.creatorId !== input.actor.id && request.creatorId !== helper?.id) {
       const creator = db.users.find((u) => u.id === request.creatorId);
+      if (creator?.identities?.telegramId) {
+        await sendTelegramDirectMessage(
+          creator.identities.telegramId,
+          `🤝 <b>Offer Accepted for Your Request</b>\n\n` +
+            `<b>Request:</b> ${esc(request.title)}\n` +
+            `<b>Helper:</b> ${esc(helper?.name || offer.memberId)}\n` +
+            `<b>Reviewed by:</b> ${esc(input.actor.name)}`,
+          createdTask ? [[{ text: '📌 View Task', callback_data: `task_detail:${createdTask.id}` }]] : undefined,
+          input.explicitEnv
+        ).catch(() => {});
+      }
       if (creator?.identities?.discordId) {
         await sendDiscordDirectMessage(
           creator.identities.discordId,
@@ -1311,6 +1322,54 @@ export async function claimBotTask(input: {
   const result = dbOperations.claimTask(task.id, input.actor.id);
   if (!result) return { ok: false, error: 'Task not found.' };
   if ('error' in result) return { ok: false, error: result.error };
+
+  const ownerOrCreatorId = input.community.ownerId;
+  if (ownerOrCreatorId && ownerOrCreatorId !== input.actor.id) {
+    db.notifications.unshift({
+      id: `ntf_clm_${Date.now()}`,
+      userId: ownerOrCreatorId,
+      communityId: input.community.id,
+      title: `Task Claimed: ${result.title}`,
+      message: `${input.actor.name} claimed task "${result.title}" via ${input.platform || 'bot'}.`,
+      linkUrl: '/?tab=tasks',
+      type: 'task',
+      read: false,
+      channelAttempts: { inApp: true, discord: false, telegram: false },
+      createdAt: new Date().toISOString()
+    });
+    const esc = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const ownerUser = db.users.find((u) => u.id === ownerOrCreatorId);
+    if (ownerUser?.identities?.telegramId) {
+      await sendTelegramDirectMessage(
+        ownerUser.identities.telegramId,
+        `🎯 <b>Task Claimed</b>\n\n<b>${esc(result.title)}</b>\nClaimed by: ${esc(input.actor.name)}\nCommunity: ${esc(input.community.name)}`,
+        [[{ text: '📌 Open Task Details', callback_data: `task_detail:${result.id}` }]],
+        input.explicitEnv
+      ).catch(() => {});
+    }
+    if (ownerUser?.identities?.discordId) {
+      await sendDiscordDirectMessage(
+        ownerUser.identities.discordId,
+        {
+          embeds: [
+            {
+              title: '🎯 Task Claimed',
+              description: `**${result.title}**\nClaimed by: ${input.actor.name}\nCommunity: ${input.community.name}`,
+              color: 0x6366f1
+            }
+          ],
+          components: [
+            {
+              type: 1,
+              components: [{ type: 2, style: 2, label: '📊 Task Status', custom_id: `task_status:${result.id}` }]
+            }
+          ]
+        },
+        input.explicitEnv
+      ).catch(() => {});
+    }
+  }
+
   return { ok: true, task: result };
 }
 
@@ -1422,6 +1481,33 @@ export async function submitBotTaskEvidence(input: {
   if (!res) return { ok: false, error: 'Unable to submit evidence for this task.' };
   if ('error' in res) return { ok: false, error: res.error };
   evaluateAndAwardBadges(input.community.id, input.actor.id);
+
+  if (input.community.ownerId && input.community.ownerId !== input.actor.id) {
+    db.notifications.unshift({
+      id: `ntf_evid_${Date.now()}`,
+      userId: input.community.ownerId,
+      communityId: input.community.id,
+      title: `${res.updated ? 'Evidence Updated' : 'Evidence Submitted'}: ${res.task.title}`,
+      message: `${input.actor.name} submitted deliverable proof for "${res.task.title}".`,
+      linkUrl: '/?tab=trust',
+      type: 'review',
+      read: false,
+      channelAttempts: { inApp: true, discord: false, telegram: false },
+      createdAt: new Date().toISOString()
+    });
+  }
+
+  await broadcastCommunityAlert({
+    community: input.community,
+    category: 'contribution',
+    title: `${res.updated ? '🔄 Task Evidence Updated' : '📤 Task Evidence Submitted'}: ${res.task.title}`,
+    body: `Submitted by ${input.actor.name}\nEvidence: ${urlCheck.normalized}`,
+    callbackDataTelegram: `rev_open:${res.contribution.id}`,
+    discordCustomId: `review_contrib:verify:${res.contribution.id}`,
+    discordButtonLabel: 'Review Contribution',
+    explicitEnv: input.explicitEnv
+  }).catch(() => {});
+
   return { ok: true, task: res.task, contribution: res.contribution, updated: res.updated };
 }
 
@@ -1814,7 +1900,14 @@ export async function createBotTrustAttestation(input: {
     scopeKey: input.scopeKey
   });
   if (!proCheck.allowed) {
-    return { ok: false, error: proCheck.reason || 'Advanced TrustGraph attestations require Community Pro.' };
+    const actorIsOwner =
+      input.community.ownerId === input.actor.id || input.actor.platformRole === 'platform_admin';
+    return {
+      ok: false,
+      error: actorIsOwner
+        ? proCheck.reason || 'Advanced TrustGraph attestations require Community Pro.'
+        : proCheck.memberMessage || 'This feature is not currently enabled on this community plan.'
+    };
   }
 
   const objective = input.objective.trim();
@@ -1931,7 +2024,14 @@ export async function confirmBotTrustAttestation(input: {
     scopeKey: input.scopeKey
   });
   if (!proCheck.allowed) {
-    return { ok: false, error: proCheck.reason || 'Advanced TrustGraph attestations require Community Pro.' };
+    const actorIsOwner =
+      input.community.ownerId === input.actor.id || input.actor.platformRole === 'platform_admin';
+    return {
+      ok: false,
+      error: actorIsOwner
+        ? proCheck.reason || 'Advanced TrustGraph attestations require Community Pro.'
+        : proCheck.memberMessage || 'This feature is not currently enabled on this community plan.'
+    };
   }
   const updated = dbOperations.confirmMutualAttestation(
     att.id,
@@ -2052,7 +2152,14 @@ export async function resolveBotDispute(input: {
     scopeKey: input.scopeKey
   });
   if (!proCheck.allowed) {
-    return { ok: false, error: proCheck.reason || 'Advanced Community Shield dispute actions require Community Pro.' };
+    const actorIsOwner =
+      input.community.ownerId === input.actor.id || input.actor.platformRole === 'platform_admin';
+    return {
+      ok: false,
+      error: actorIsOwner
+        ? proCheck.reason || 'Advanced Community Shield dispute actions require Community Pro.'
+        : proCheck.memberMessage || 'This feature is not currently enabled on this community plan.'
+    };
   }
 
   const resText = input.resolution.trim() || (input.decision === 'resolved' ? 'Resolved by Community Shield reviewer' : 'Appeal submitted');

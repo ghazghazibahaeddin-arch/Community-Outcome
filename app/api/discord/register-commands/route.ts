@@ -361,11 +361,11 @@ export async function POST(req: NextRequest, _context?: any) {
     }
     const db = getDatabase();
     const isAdminForCommunity = (communityId: string) =>
-      ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) ||
+      ['platform_admin', 'community_owner'].includes(authUser.platformRole) ||
       ['platform_admin', 'community_owner', 'admin'].includes(getUserRoleInCommunity(authUser.id, communityId));
 
     const ownsAny = db.communities.some((c) => isAdminForCommunity(c.id));
-    if (!ownsAny && !['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole)) {
+    if (!ownsAny && !['platform_admin', 'community_owner'].includes(authUser.platformRole)) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized: requires community owner or platform admin role' },
         { status: 403 }
@@ -391,6 +391,7 @@ export async function POST(req: NextRequest, _context?: any) {
     };
 
     const cleanGuildId = String(body.guildId || '').trim();
+    const isPlatformAdmin = authUser.platformRole === 'platform_admin';
     if (body.communityId) {
       const targetComm = db.communities.find((c) => c.id === body.communityId);
       if (!targetComm) {
@@ -399,15 +400,34 @@ export async function POST(req: NextRequest, _context?: any) {
       if (!isAdminForCommunity(targetComm.id)) {
         return NextResponse.json({ success: false, error: 'Owner or admin role required for this community' }, { status: 403 });
       }
+      if (cleanGuildId && !isPlatformAdmin) {
+        const linkedToComm =
+          targetComm.discordConfig?.serverId === cleanGuildId ||
+          (targetComm.connectedDiscordServers || []).some((s) => s.serverId === cleanGuildId);
+        if (!linkedToComm) {
+          return NextResponse.json(
+            { success: false, error: 'Selected Discord guild is not connected to this community' },
+            { status: 403 }
+          );
+        }
+      }
     } else if (cleanGuildId) {
       const guildComms = db.communities.filter(
         (c) =>
           c.discordConfig?.serverId === cleanGuildId ||
           (c.connectedDiscordServers || []).some((s) => s.serverId === cleanGuildId)
       );
-      if (guildComms.length > 0 && !guildComms.some((c) => isAdminForCommunity(c.id))) {
-        return NextResponse.json({ success: false, error: 'Owner or admin role required for this Discord server' }, { status: 403 });
+      if (!isPlatformAdmin && (guildComms.length === 0 || !guildComms.some((c) => isAdminForCommunity(c.id)))) {
+        return NextResponse.json(
+          { success: false, error: 'Owner or admin role required for this connected Discord server' },
+          { status: 403 }
+        );
       }
+    } else if (!isPlatformAdmin) {
+      return NextResponse.json(
+        { success: false, error: 'Specify a connected communityId/guildId; global command overwrite requires platform admin' },
+        { status: 403 }
+      );
     }
 
     const commands = DISCORD_SLASH_COMMANDS;
@@ -423,7 +443,8 @@ export async function POST(req: NextRequest, _context?: any) {
         'Content-Type': 'application/json',
         'User-Agent': 'CommunityOS/1.0'
       },
-      body: JSON.stringify(commands)
+      body: JSON.stringify(commands),
+      signal: AbortSignal.timeout(10000)
     });
 
     const data = (await res.json()) as any;

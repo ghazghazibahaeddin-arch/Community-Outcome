@@ -38,6 +38,23 @@ export {
   MAX_COMMUNITIES_PRO
 };
 
+function appendUrlParams(baseUrl: string, params: Record<string, string | undefined>): string {
+  try {
+    const parsed = new URL(baseUrl);
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== '') {
+        parsed.searchParams.set(key, value);
+      }
+    }
+    return parsed.toString();
+  } catch {
+    const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== '') as Array<[string, string]>;
+    if (entries.length === 0) return baseUrl;
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${sep}${entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}`;
+  }
+}
+
 export const MEMBER_CAPACITY_MESSAGE =
   'This community has reached its current monthly capacity. Please contact a community admin.';
 
@@ -273,9 +290,19 @@ function refreshWorkspaceAggregateTier(ownerUserId: string): void {
     (db.communities || []).filter((c) => c.ownerId === ownerUserId).map((c) => c.id)
   );
   const activeProSubs = (db.subscriptions || []).filter(
-    (s) => ownedCommIds.has(s.communityId) && isSubscriptionProEffective(s)
+    (s) =>
+      ownedCommIds.has(s.communityId) &&
+      isSubscriptionProEffective(s) &&
+      s.status !== 'canceled'
   );
-  const primaryPro = activeProSubs[0];
+  const canceledGraceProSubs = (db.subscriptions || []).filter(
+    (s) =>
+      ownedCommIds.has(s.communityId) &&
+      isSubscriptionProEffective(s) &&
+      s.status === 'canceled' &&
+      Boolean(s.cancelAtPeriodEnd)
+  );
+  const primaryPro = activeProSubs[0] || canceledGraceProSubs[0];
   if (primaryPro) {
     ws.tier = 'pro';
     ws.status = primaryPro.status;
@@ -1063,6 +1090,21 @@ export function getBillingTargetsForOwner(
   const targets: BillingTargetSummary[] = [];
   const monthKey = getCurrentMonthKey();
 
+  const seenChargedSubIds = new Set<string>();
+  let workspaceUnkeyedProCharged = false;
+  const resolveTargetPriceUsd = (tier: PlanTier, sub: CommunitySubscription): number => {
+    if (tier !== 'pro') return 0;
+    const providerSubKey = (sub.providerSubscriptionId || '').trim();
+    if (providerSubKey) {
+      if (seenChargedSubIds.has(providerSubKey)) return 0;
+      seenChargedSubIds.add(providerSubKey);
+      return proPriceUsd;
+    }
+    if (workspaceUnkeyedProCharged) return 0;
+    workspaceUnkeyedProCharged = true;
+    return proPriceUsd;
+  };
+
   for (const c of inv.communities) {
     const sub = getCommunitySubscription(c.id);
     const isPro = isSubscriptionProEffective(sub);
@@ -1075,7 +1117,7 @@ export function getBillingTargetsForOwner(
       label: c.name,
       tier,
       status: sub.status,
-      priceMonthlyUsd: tier === 'pro' ? proPriceUsd : 0,
+      priceMonthlyUsd: resolveTargetPriceUsd(tier, sub),
       currency,
       mamUsed: getScopedMamCount({ communityId: c.id, monthKey }),
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
@@ -1099,7 +1141,7 @@ export function getBillingTargetsForOwner(
       label: s.serverName,
       tier,
       status: sub.status,
-      priceMonthlyUsd: tier === 'pro' ? proPriceUsd : 0,
+      priceMonthlyUsd: resolveTargetPriceUsd(tier, sub),
       currency,
       mamUsed: getScopedMamCount({ communityId: s.communityId, scopeKey, monthKey }),
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
@@ -1124,7 +1166,7 @@ export function getBillingTargetsForOwner(
       label: g.groupTitle,
       tier,
       status: sub.status,
-      priceMonthlyUsd: tier === 'pro' ? proPriceUsd : 0,
+      priceMonthlyUsd: resolveTargetPriceUsd(tier, sub),
       currency,
       mamUsed: getScopedMamCount({ communityId: g.communityId, scopeKey, monthKey }),
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
@@ -1220,9 +1262,11 @@ export function verifyCommunityEntitlement(
   const maxTgForWorkspace = ownerHasPro ? PLAN_DEFINITIONS.pro.maxTelegramGroups : PLAN_DEFINITIONS.free.maxTelegramGroups;
   const maxCommForWorkspace = ownerHasPro ? PLAN_DEFINITIONS.pro.maxCommunities : PLAN_DEFINITIONS.free.maxCommunities;
 
-  const upgradeUrl = `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(communityId)}${
-    ownerUserId ? `&custom_owner_id=${encodeURIComponent(ownerUserId)}` : ''
-  }${options?.scopeKey ? `&custom_scope_key=${encodeURIComponent(options.scopeKey)}` : ''}`;
+  const upgradeUrl = appendUrlParams(getWhopCheckoutUrl(getRuntimeEnv()), {
+    custom_community_id: communityId,
+    custom_owner_id: ownerUserId,
+    custom_scope_key: options?.scopeKey
+  });
 
   switch (feature) {
     case 'discord_server_connect': {
@@ -1348,7 +1392,8 @@ export function verifyCommunityEntitlement(
           allowed: false,
           currentTier: 'free',
           upgradeUrl,
-          reason: `${label} Upgrade in Owner Billing to unlock Pro capabilities.`
+          reason: `${label} Upgrade in Owner Billing to unlock Pro capabilities.`,
+          memberMessage: 'This feature is not currently enabled on this community plan. Please ask the community owner to enable it.'
         };
       }
       return { allowed: true, currentTier: 'pro' };
@@ -1380,11 +1425,12 @@ export async function createWhopCheckoutSession(params: {
   const baseCheckoutUrl = getWhopCheckoutUrl(env);
   const apiKey = getWhopApiKey(env);
 
-  let resolvedUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(
-    params.communityId
-  )}&custom_scope_key=${encodeURIComponent(parsedScope.canonicalKey)}&custom_owner_id=${encodeURIComponent(
-    params.ownerUserId
-  )}&email=${encodeURIComponent(params.email || '')}`;
+  let resolvedUrl = appendUrlParams(baseCheckoutUrl, {
+    custom_community_id: params.communityId,
+    custom_scope_key: parsedScope.canonicalKey,
+    custom_owner_id: params.ownerUserId,
+    email: params.email || ''
+  });
   let whopConfigId: string | undefined;
 
   const tempRecord = dbOperations.createPendingCheckout({
@@ -1399,13 +1445,14 @@ export async function createWhopCheckoutSession(params: {
     checkoutUrl: resolvedUrl
   });
 
-  resolvedUrl = `${baseCheckoutUrl}?custom_community_id=${encodeURIComponent(
-    params.communityId
-  )}&custom_scope_key=${encodeURIComponent(parsedScope.canonicalKey)}&custom_owner_id=${encodeURIComponent(
-    params.ownerUserId
-  )}&checkout_id=${encodeURIComponent(
-    tempRecord.id
-  )}&billing_workspace_id=${encodeURIComponent(ws.id)}&email=${encodeURIComponent(params.email || '')}`;
+  resolvedUrl = appendUrlParams(baseCheckoutUrl, {
+    custom_community_id: params.communityId,
+    custom_scope_key: parsedScope.canonicalKey,
+    custom_owner_id: params.ownerUserId,
+    checkout_id: tempRecord.id,
+    billing_workspace_id: ws.id,
+    email: params.email || ''
+  });
 
   if (apiKey) {
     try {
@@ -1602,15 +1649,34 @@ export function downgradeToFree(
     new Date(options!.currentPeriodEnd!) > new Date();
 
   const sub = getCommunitySubscription(communityId, parsed.scopeKey);
-  sub.tier = keepPaidThrough ? 'pro' : 'free';
-  sub.status = 'canceled';
-  sub.cancelAtPeriodEnd = keepPaidThrough;
-  sub.canceledAt = nowIso;
-  if (options?.currentPeriodEnd) sub.currentPeriodEnd = options.currentPeriodEnd;
-  if (!keepPaidThrough) sub.amountUsd = 0;
-  sub.updatedAt = nowIso;
+  const canceledProviderSubId = (sub.providerSubscriptionId || '').trim();
+  const applyDowngrade = (target: CommunitySubscription) => {
+    target.tier = keepPaidThrough ? 'pro' : 'free';
+    target.status = 'canceled';
+    target.cancelAtPeriodEnd = keepPaidThrough;
+    target.canceledAt = nowIso;
+    if (options?.currentPeriodEnd) target.currentPeriodEnd = options.currentPeriodEnd;
+    if (!keepPaidThrough) target.amountUsd = 0;
+    target.updatedAt = nowIso;
+  };
+  applyDowngrade(sub);
 
+  // Prevent free-Pro-forever exploit: downgrade sibling inherited Pro rows in the same owner workspace
+  // that share the canceled providerSubscriptionId (or have no distinct paid subscription ID).
   if (ownerId) {
+    const ownedCommIds = new Set(
+      (db.communities || []).filter((c) => c.ownerId === ownerId).map((c) => c.id)
+    );
+    for (const sibling of db.subscriptions || []) {
+      if (sibling === sub || !ownedCommIds.has(sibling.communityId)) continue;
+      if (sibling.tier !== 'pro') continue;
+      const sibProviderSubId = (sibling.providerSubscriptionId || '').trim();
+      const sharesCanceledSub = Boolean(canceledProviderSubId && sibProviderSubId === canceledProviderSubId);
+      const isInheritedWithoutOwnSub = !sibProviderSubId && (!canceledProviderSubId || sibling.provider === sub.provider);
+      if (sharesCanceledSub || isInheritedWithoutOwnSub) {
+        applyDowngrade(sibling);
+      }
+    }
     refreshWorkspaceAggregateTier(ownerId);
   }
 

@@ -1639,7 +1639,6 @@ function isCommunityProActive(db: DatabaseSchema, communityId: string, scopeKey?
 
 // In-memory cache + file sync + Supabase hydration state
 let cachedDb: DatabaseSchema | null = null;
-let lastHydratedAt = 0;
 let lastAuthHydratedAt = 0;
 let lastFullHydratedAt = 0;
 let authHydrationInFlight: Promise<DatabaseSchema> | null = null;
@@ -1827,7 +1826,11 @@ export async function ensureDatabaseHydrated(
       if (remote) {
         if (remote.users?.length) db.users = mergeById(db.users, remote.users, 'id');
         if (remote.authAccounts?.length) db.authAccounts = mergeById(db.authAccounts || [], remote.authAccounts, 'id');
-        if (remote.sessions?.length) db.sessions = mergeById(db.sessions || [], remote.sessions, 'id');
+        if (remote.sessionsLoaded && Array.isArray(remote.sessions)) {
+          db.sessions = remote.sessions;
+        } else if (remote.sessions?.length) {
+          db.sessions = mergeById(db.sessions || [], remote.sessions, 'id');
+        }
         if (remote.communities?.length) db.communities = mergeById(db.communities, remote.communities, 'id');
         if (remote.memberships?.length) db.memberships = mergeById(db.memberships, remote.memberships, 'id');
         if (remote.requests?.length) db.requests = mergeById(db.requests, remote.requests, 'id');
@@ -1959,7 +1962,6 @@ export async function ensureDatabaseHydrated(
           db.dataMode = remote.dataMode;
         }
         const hydratedNow = Date.now();
-        lastHydratedAt = hydratedNow;
         lastAuthHydratedAt = hydratedNow;
         if (scope === 'full') {
           lastFullHydratedAt = hydratedNow;
@@ -1986,7 +1988,14 @@ export async function ensureDatabaseHydrated(
   return runHydration;
 }
 
+function canUseLocalFileSystem(explicitEnv?: CloudflareEnv): boolean {
+  if (isCloudflareWorkerRuntime()) return false;
+  if (isProductionRuntime(explicitEnv)) return false;
+  return typeof process !== 'undefined' && typeof fs?.existsSync === 'function';
+}
+
 function ensureDataFile(): void {
+  if (!canUseLocalFileSystem()) return;
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -2142,31 +2151,33 @@ export function getDatabase(): DatabaseSchema {
   if (cachedDb) {
     return normalizeDb(cachedDb);
   }
-  ensureDataFile();
-  try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      cachedDb = normalizeDb(JSON.parse(raw));
-      if (!isProd) {
-        if (cachedDb.authAccounts!.length === 0) {
-          const seed = getInitialSeedData();
-          cachedDb.authAccounts = seed.authAccounts;
-          saveDatabase(cachedDb);
-        }
-        if (cachedDb.links && cachedDb.links.length < 18) {
-          const seed = getInitialSeedData();
-          for (const seedLink of seed.links) {
-            if (!cachedDb.links.some(l => l.slug === seedLink.slug)) {
-              cachedDb.links.push(seedLink);
-            }
+  if (canUseLocalFileSystem()) {
+    ensureDataFile();
+    try {
+      if (fs.existsSync(DB_FILE)) {
+        const raw = fs.readFileSync(DB_FILE, 'utf-8');
+        cachedDb = normalizeDb(JSON.parse(raw));
+        if (!isProd) {
+          if (cachedDb.authAccounts!.length === 0) {
+            const seed = getInitialSeedData();
+            cachedDb.authAccounts = seed.authAccounts;
+            saveDatabase(cachedDb);
           }
-          saveDatabase(cachedDb);
+          if (cachedDb.links && cachedDb.links.length < 18) {
+            const seed = getInitialSeedData();
+            for (const seedLink of seed.links) {
+              if (!cachedDb.links.some(l => l.slug === seedLink.slug)) {
+                cachedDb.links.push(seedLink);
+              }
+            }
+            saveDatabase(cachedDb);
+          }
         }
+        return cachedDb;
       }
-      return cachedDb;
+    } catch {
+      // Ephemeral Workers runtime: initialize clean state in memory
     }
-  } catch {
-    // Ephemeral Workers runtime: initialize clean state in memory
   }
   cachedDb = normalizeDb(isProd ? getEmptyProductionSchema() : getInitialSeedData());
   return cachedDb;
@@ -2205,7 +2216,6 @@ export async function persistDatabaseNow(
       const res = await syncDatabaseToSupabase(cachedDb, explicitEnv, options);
       if (res.success) {
         const now = Date.now();
-        lastHydratedAt = now;
         lastAuthHydratedAt = now;
         return { ok: true };
       }
@@ -2236,7 +2246,8 @@ export function saveDatabase(db: DatabaseSchema): void {
   // Do NOT trigger redundant cfCtx.waitUntil(syncDatabaseToSupabase(db)) inside intermediate helper
   // mutations, which would multiply Cloudflare Worker subrequests and breach the 50-subrequest limit.
 
-  // Local filesystem persistence (Node.js & local development only)
+  // Local filesystem persistence (Node.js & local development ONLY; skipped in Cloudflare Workers & production)
+  if (!canUseLocalFileSystem()) return;
   try {
     ensureDataFile();
     const tempFile = `${DB_FILE}.tmp.${Date.now()}`;

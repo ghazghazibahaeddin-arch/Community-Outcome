@@ -47,12 +47,11 @@ async function runCloudflareVerification() {
 
   // 3. Verify Telegram Webhook & Registration
   const tgWebhook = fs.readFileSync('app/api/telegram/webhook/route.ts', 'utf-8');
-  const tgProcessor = fs.readFileSync('lib/services/telegramBotProcessor.ts', 'utf-8');
   assert(
     tgWebhook.includes('x-telegram-bot-api-secret-token') &&
       tgWebhook.includes('dispatchTelegramReply') &&
-      tgProcessor.includes('recentUpdateIds'),
-    'Telegram Bot: Secure secret token verification, reply dispatch, and update_id deduplication active'
+      tgWebhook.includes('recordWebhookInteractionIdAsync'),
+    'Telegram Bot: Secure secret token verification, reply dispatch, and distributed update_id deduplication active'
   );
   assert(
     fs.existsSync('app/api/telegram/register-webhook/route.ts') && fs.existsSync('scripts/register_telegram_webhook.mjs'),
@@ -66,7 +65,22 @@ async function runCloudflareVerification() {
     'Discord Bot: Native Web Crypto Ed25519 signature verification active for Workers'
   );
 
-  // 5. Verify Workers Free Only & Secrets Safety
+  // 5. Verify Workers Runtime Safety (No unconditional fs writes & unoptimized images)
+  const nextConfig = fs.readFileSync('next.config.ts', 'utf-8');
+  assert(
+    nextConfig.includes('unoptimized: true'),
+    'Next.js Config: images.unoptimized enabled for Cloudflare Workers compatibility'
+  );
+  assert(
+    storeModule.includes('canUseLocalFileSystem') && storeModule.includes('isCloudflareWorkerRuntime()'),
+    'Database Store: Synchronous fs writes guarded out of Cloudflare Workers & production runtime'
+  );
+  assert(
+    fs.existsSync('scripts/repair_platform.mjs') && fs.existsSync('scripts/rotate_secrets.mjs'),
+    'Operations: Platform repair and secret rotation scripts present'
+  );
+
+  // 6. Verify Workers Free Only & Secrets Safety
   const envExample = fs.readFileSync('.env.example', 'utf-8');
   assert(
     envExample.includes('wrangler secret put SUPABASE_URL') &&
@@ -75,7 +89,7 @@ async function runCloudflareVerification() {
     'Security: Encrypted Cloudflare Secrets documented for all credentials without hardcoding'
   );
 
-  // 6. Verify Scripts in package.json
+  // 7. Verify Scripts in package.json
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf-8'));
   assert(
     pkg.scripts['cf:build'] && pkg.scripts['cf:preview'] && pkg.scripts['cf:deploy'] && pkg.scripts['cf:typegen'],

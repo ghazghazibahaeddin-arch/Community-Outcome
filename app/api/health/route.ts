@@ -26,6 +26,7 @@ export async function GET(_req: NextRequest, _context?: any) {
       environment: isProd ? 'production' : 'development',
       runtime: inCloudflareWorker ? 'cloudflare-workers' : 'nodejs',
       dataMode: dbOperations.getDataMode(),
+      persistenceMode: dbProbe.configured ? (dbProbe.connected ? 'supabase' : 'supabase_error') : 'local_memory',
       supabaseConfigured: dbProbe.configured,
       supabaseUrlConfigured: dbProbe.urlConfigured,
       supabaseSecretKeyConfigured: dbProbe.secretKeyConfigured,

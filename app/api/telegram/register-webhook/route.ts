@@ -48,12 +48,12 @@ export async function POST(req: NextRequest, _context?: any) {
     }
     const db = getDatabase();
     const isAdminForCommunity = (communityId: string) =>
-      ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) ||
+      ['platform_admin', 'community_owner'].includes(authUser.platformRole) ||
       ['platform_admin', 'community_owner', 'admin'].includes(getUserRoleInCommunity(authUser.id, communityId));
 
     const ownsCommunity = db.communities.some((c) => isAdminForCommunity(c.id));
     const isAuthorized =
-      ['platform_admin', 'community_owner', 'admin'].includes(authUser.platformRole) || ownsCommunity;
+      ['platform_admin', 'community_owner'].includes(authUser.platformRole) || ownsCommunity;
     if (!isAuthorized) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized: requires community owner or platform admin role' },
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }
     }
     const candidateUrl = body.appUrl ? body.appUrl.trim().replace(/\/$/, '') : '';
-    const rawAppUrl = candidateUrl && isAllowedOrigin(candidateUrl) ? candidateUrl : getVerifiedAppUrl(env);
+    const rawAppUrl = candidateUrl && isAllowedOrigin(candidateUrl, env) ? candidateUrl : getVerifiedAppUrl(env);
     const appUrl = rawAppUrl.trim().replace(/\/$/, '');
     const webhookUrl = `${appUrl}/api/telegram/webhook`;
 
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest, _context?: any) {
       }, { status: 400 });
     }
 
-    const commandsSync = await syncTelegramBotCommands(token, env);
+    const commandsSync = await syncTelegramBotCommands(token, env, appUrl);
     const infoRes = await fetch(`${tgBase}/bot${token}/getWebhookInfo`).catch(() => null);
     const infoData = infoRes ? ((await infoRes.json()) as any) : null;
     const isWebhookActive = Boolean(infoData?.result?.url);
@@ -153,10 +153,11 @@ export async function POST(req: NextRequest, _context?: any) {
 
     return NextResponse.json({
       success: true,
-      message: 'Telegram Webhook & scoped command menus registered successfully',
+      message: 'Telegram Webhook, scoped command menus & Mini App menu button registered successfully',
       webhookUrl,
       commandsSynced: commandsSync.ok,
       commandsCount: commandsSync.count || 0,
+      menuButtonConfigured: Boolean(commandsSync.menuButtonOk),
       webhookInfo: infoData?.result || null,
       telegramResponse: setResult
     });

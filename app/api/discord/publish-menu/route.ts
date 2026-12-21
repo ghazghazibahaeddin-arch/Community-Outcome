@@ -68,6 +68,48 @@ export async function POST(req: NextRequest, _context?: any) {
     const payload = buildDiscordHubMessage(community, null, appUrl);
     const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').trim().replace(/\/$/, '');
 
+    const allowedServerIds = new Set<string>();
+    if (community.discordConfig?.serverId) allowedServerIds.add(String(community.discordConfig.serverId));
+    for (const s of community.connectedDiscordServers || []) {
+      if (s.serverId) allowedServerIds.add(String(s.serverId));
+    }
+    for (const cc of db.communityConnections || []) {
+      if (cc.communityId === communityId && cc.platform === 'discord' && cc.externalChatId) {
+        allowedServerIds.add(String(cc.externalChatId));
+      }
+    }
+    if (allowedServerIds.size === 0) {
+      return NextResponse.json(
+        { success: false, error: 'No Discord server is connected to this community.' },
+        { status: 400 }
+      );
+    }
+
+    try {
+      const chRes = await fetch(`${dcBase}/channels/${targetChannelId}`, {
+        headers: { Authorization: `Bot ${token}`, 'User-Agent': 'CommunityOS/1.0' },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!chRes.ok) {
+        return NextResponse.json(
+          { success: false, error: 'Unable to verify target Discord channel membership.' },
+          { status: 400 }
+        );
+      }
+      const chJson = (await chRes.json()) as { guild_id?: string };
+      if (!chJson?.guild_id || !allowedServerIds.has(String(chJson.guild_id))) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: selected channel does not belong to a Discord server connected to this community.' },
+          { status: 403 }
+        );
+      }
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Failed to verify target Discord channel with Discord API.' },
+        { status: 502 }
+      );
+    }
+
     let messageId = '';
     try {
       const discordRes = await fetch(`${dcBase}/channels/${targetChannelId}/messages`, {
@@ -77,7 +119,8 @@ export async function POST(req: NextRequest, _context?: any) {
           'Content-Type': 'application/json',
           'User-Agent': 'CommunityOS/1.0'
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000)
       });
 
       if (!discordRes.ok) {

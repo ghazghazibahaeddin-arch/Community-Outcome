@@ -2451,6 +2451,7 @@ export async function hydrateDatabaseFromSupabase(
       users,
       authAccounts,
       sessions,
+      sessionsLoaded: !sessionsRes.error,
       communities,
       memberships,
       externalAuthAccounts: mappedExternalAuthAccounts,

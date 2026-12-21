@@ -25,22 +25,47 @@ const TELEGRAM_BOT_COMMANDS = [
   { command: 'start', description: 'Open Community OS hub menu' },
   { command: 'help', description: 'View available commands & usage' },
   { command: 'hub', description: 'Open linked community action hub' },
-  { command: 'miniapp', description: 'Launch synced Mini App agent inside group or DM' },
-  { command: 'agent', description: 'Open Mini App interactive bot assistant' },
-  { command: 'switch', description: 'Switch active linked group or server' },
+  { command: 'miniapp', description: 'Launch interactive group Mini App agent' },
+  { command: 'agent', description: 'Open Mini App bot agent for this group' },
+  { command: 'switch', description: 'Switch active server or Telegram group' },
   { command: 'requests', description: 'Browse & offer help on requests' },
   { command: 'help_request', description: 'Create a help request wizard' },
+  { command: 'offers', description: 'Review & respond to assistance offers' },
   { command: 'tasks', description: 'Browse & claim open tasks' },
   { command: 'mytasks', description: 'Private view of your assigned tasks' },
   { command: 'mycontributions', description: 'Private view of your contributions' },
+  { command: 'commitments', description: 'View & confirm your PromiseGraph commitments' },
   { command: 'passport', description: 'Private view of your Member Passport' },
+  { command: 'portfolio', description: 'View & manage Outcome Portfolio' },
   { command: 'contribution', description: 'Submit deliverable evidence wizard' },
-  { command: 'polls', description: 'Vote & manage Poll2Plan decisions' },
+  { command: 'trust', description: 'Mutual attestations & TrustGraph' },
+  { command: 'disputes', description: 'File, review & resolve disputes' },
+  { command: 'shield', description: 'Community Shield moderation controls' },
+  { command: 'knowledge', description: 'Search or publish knowledge guides' },
+  { command: 'experts', description: 'Browse experts & book 1:1 office hours' },
+  { command: 'polls', description: 'Vote & inspect community polls' },
+  { command: 'poll', description: 'Launch a community decision poll' },
   { command: 'events', description: 'View upcoming events & toggle RSVP' },
+  { command: 'event_create', description: 'Schedule a new community event' },
+  { command: 'discover', description: 'Discover & Play: check-in, quests, QOTD & kudos' },
+  { command: 'checkin', description: 'Record optional daily check-in & streak' },
+  { command: 'qotd', description: 'View or answer Question of the Day' },
+  { command: 'kudos', description: 'Send peer Kudos linked to real community work' },
+  { command: 'leaderboard', description: 'Weekly verified impact leaderboard' },
+  { command: 'notifications', description: 'Private view of unread notifications' },
   { command: 'info', description: 'Community rules, stats & overview' },
   { command: 'connect', description: 'Link account (/connect OS-XXXX) or group' },
   { command: 'status', description: 'Check bot, webhook & sync status' },
   { command: 'cancel', description: 'Cancel active wizard' }
+];
+
+const EXPECTED_ALLOWED_UPDATES = [
+  'message',
+  'edited_message',
+  'channel_post',
+  'callback_query',
+  'my_chat_member',
+  'chat_member'
 ];
 
 async function register() {
@@ -49,14 +74,7 @@ async function register() {
     const params = new URLSearchParams({
       url: webhookUrl,
       secret_token: sanitizedSecret,
-      allowed_updates: JSON.stringify([
-        'message',
-        'edited_message',
-        'channel_post',
-        'callback_query',
-        'my_chat_member',
-        'chat_member'
-      ]),
+      allowed_updates: JSON.stringify(EXPECTED_ALLOWED_UPDATES),
       drop_pending_updates: 'true'
     });
 
@@ -79,13 +97,44 @@ async function register() {
           body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS, scope })
         });
         const cmdJson = await cmdRes.json().catch(() => ({}));
-        console.log(`Commands sync (${scope.type}):`, cmdJson.ok ? '✅ OK' : `⚠️ ${cmdJson.description || 'failed'}`);
+        console.log(
+          `Commands sync (${scope.type}, ${TELEGRAM_BOT_COMMANDS.length}):`,
+          cmdJson.ok ? '✅ OK' : `⚠️ ${cmdJson.description || 'failed'}`
+        );
+      }
+
+      if (appUrl.startsWith('https://')) {
+        const menuRes = await fetch(`https://api.telegram.org/bot${token.trim()}/setChatMenuButton`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            menu_button: {
+              type: 'web_app',
+              text: 'Community OS',
+              web_app: { url: `${appUrl}/miniapp` }
+            }
+          })
+        });
+        const menuJson = await menuRes.json().catch(() => ({}));
+        console.log(
+          `Mini App Menu Button (${appUrl}/miniapp):`,
+          menuJson.ok ? '✅ OK' : `⚠️ ${menuJson.description || 'failed'}`
+        );
+      } else {
+        console.log('⚠️ Skipping setChatMenuButton: Telegram requires an HTTPS appUrl.');
       }
 
       // Verify webhook info
       const infoRes = await fetch(`https://api.telegram.org/bot${token.trim()}/getWebhookInfo`);
       const infoData = await infoRes.json();
       console.log('Active Webhook Info:', infoData.result);
+      const activeUpdates = Array.isArray(infoData.result?.allowed_updates) ? infoData.result.allowed_updates : [];
+      const missingUpdates = EXPECTED_ALLOWED_UPDATES.filter((u) => !activeUpdates.includes(u));
+      if (missingUpdates.length > 0) {
+        console.warn('⚠️ Missing allowed_updates:', missingUpdates);
+      } else {
+        console.log('✅ All required allowed_updates active (including my_chat_member & chat_member).');
+      }
     } else {
       console.error('❌ Failed to register webhook:', data.description);
       process.exit(1);

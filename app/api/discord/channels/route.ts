@@ -39,6 +39,35 @@ export async function GET(req: NextRequest, _context?: any) {
       );
     }
 
+    if (explicitServerId.trim()) {
+      const belongsToCommunity =
+        community.discordConfig?.serverId === serverId ||
+        (community.connectedDiscordServers || []).some((s) => s.serverId === serverId) ||
+        (db.communityConnections || []).some(
+          (cc) => cc.communityId === communityId && cc.platform === 'discord' && cc.externalChatId === serverId
+        );
+      if (!belongsToCommunity && authUser.platformRole !== 'platform_admin') {
+        const linkedElsewhere = db.communities.some(
+          (c) =>
+            c.id !== communityId &&
+            (c.discordConfig?.serverId === serverId ||
+              (c.connectedDiscordServers || []).some((s) => s.serverId === serverId))
+        );
+        const savedGuildState = (db.botConversationStates || []).find(
+          (s) => s.platform === 'discord' && s.externalUserId === authUser.id && s.chatId === '__manageable_guilds__'
+        );
+        const managesGuild =
+          Array.isArray(savedGuildState?.payload?.guilds) &&
+          (savedGuildState!.payload!.guilds as Array<{ id?: string }>).some((g) => String(g?.id) === serverId);
+        if (linkedElsewhere || !managesGuild) {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: you do not have access to inspect channels for this Discord server.' },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const token = (env.DISCORD_BOT_TOKEN || '').trim();
     if (!token) {
       return NextResponse.json(
@@ -52,7 +81,8 @@ export async function GET(req: NextRequest, _context?: any) {
       headers: {
         Authorization: `Bot ${token}`,
         'User-Agent': 'CommunityOS/1.0'
-      }
+      },
+      signal: AbortSignal.timeout(8000)
     });
 
     if (!res.ok) {

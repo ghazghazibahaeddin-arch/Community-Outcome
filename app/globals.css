@@ -1,21 +1,54 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme inline {
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  --cos-bg: #0a0e17;
+  --cos-surface: #101724;
+  --cos-surface-elevated: #161f30;
+  --cos-border: rgba(148, 163, 184, 0.14);
+  --cos-text: #f1f5f9;
+  --cos-text-muted: #94a3b8;
+  --cos-accent: #4f46e5;
+}
+
 @layer base {
   * {
-    border-color: var(--border, rgba(148, 163, 184, 0.15));
+    border-color: var(--cos-border);
   }
   body {
-    background-color: #090d16;
-    color: #f1f5f9;
+    background-color: var(--cos-bg);
+    color: var(--cos-text);
     font-feature-settings: "rlig" 1, "calt" 1;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    transition: background-color 0.2s ease, color 0.2s ease;
+    transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   }
   html.cos-light-root body {
+    --cos-bg: #f8fafc;
+    --cos-surface: #ffffff;
+    --cos-surface-elevated: #f1f5f9;
+    --cos-border: #e2e8f0;
+    --cos-text: #0f172a;
+    --cos-text-muted: #475569;
     background-color: #f8fafc;
     color: #0f172a;
+  }
+  :focus-visible {
+    outline: 2px solid rgba(99, 102, 241, 0.75);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
 
@@ -28,10 +61,10 @@
   background-color: rgba(255, 255, 255, 0.94);
   border-color: #e2e8f0;
 }
-.cos-light :where(.bg-\[\#090d16\]\/95, .bg-\[\#090d16\], .bg-\[\#0d1322\]) {
+.cos-light :where(.bg-\[\#090d16\]\/95, .bg-\[\#090d16\], .bg-\[\#0a0e17\], .bg-\[\#0a0e17\]\/95, .bg-\[\#0a0e17\]\/90, .bg-\[\#0d1322\], .bg-\[\#101724\]) {
   background-color: #ffffff;
 }
-.cos-light :where(.bg-slate-950, .bg-slate-950\/80, .bg-slate-950\/60, .bg-slate-950\/50) {
+.cos-light :where(.bg-slate-950, .bg-slate-950\/90, .bg-slate-950\/80, .bg-slate-950\/60, .bg-slate-950\/50) {
   background-color: #f1f5f9;
 }
 .cos-light :where(.bg-slate-900, .bg-slate-900\/90, .bg-slate-900\/80, .bg-slate-900\/60, .bg-slate-900\/50, .bg-slate-900\/40, .bg-slate-900\/30, .bg-slate-900\/20) {
@@ -40,7 +73,7 @@
 .cos-light :where(.bg-slate-800, .bg-slate-800\/80, .bg-slate-800\/60, .bg-slate-800\/40) {
   background-color: #e2e8f0;
 }
-.cos-light :where(.border-slate-800, .border-slate-800\/80, .border-slate-700, .border-slate-700\/80) {
+.cos-light :where(.border-slate-800, .border-slate-800\/80, .border-slate-800\/70, .border-slate-700, .border-slate-700\/80) {
   border-color: #cbd5e1;
 }
 .cos-light :where(.text-white, .text-slate-100, .text-slate-200) {
@@ -60,7 +93,7 @@
   color: #0f172a;
   border-color: #cbd5e1;
 }
-/* Preserve crisp white contrast inside solid colored CTA buttons & brand pills */
+/* Preserve crisp white contrast inside solid colored CTA buttons & brand surfaces */
 .cos-light :where(
   .bg-indigo-600,
   .bg-indigo-500,
@@ -84,7 +117,15 @@
   color: #ffffff;
 }
 
-/* Custom scrollbar for sleek SaaS view */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -93,9 +134,9 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.22);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(148, 163, 184, 0.4);
 }

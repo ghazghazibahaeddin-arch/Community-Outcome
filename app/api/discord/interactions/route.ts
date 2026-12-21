@@ -3687,7 +3687,12 @@ export async function POST(req: NextRequest, _context?: any) {
       if (customId === 'menu_open_trust_modal') {
         const proCheck = verifyCommunityEntitlement(community.id, 'advanced_trustgraph', undefined, { userId: linkedUser.id, platform: 'discord', externalUserId: discordUserId });
         if (!proCheck.allowed) {
-          return finalizeAndRespond({ type: 4, data: { content: `⛔ ${proCheck.reason || 'Advanced TrustGraph requires Community Pro.'}`, flags: 64 } });
+          const isOwnerActor =
+            community.ownerId === linkedUser.id || linkedUser.platformRole === 'platform_admin';
+          const msg = isOwnerActor
+            ? proCheck.reason || 'Advanced TrustGraph requires Community Pro.'
+            : proCheck.memberMessage || 'This feature is not currently enabled on this community plan.';
+          return finalizeAndRespond({ type: 4, data: { content: `⛔ ${msg}`, flags: 64 } });
         }
         return finalizeAndRespond({
           type: 9,

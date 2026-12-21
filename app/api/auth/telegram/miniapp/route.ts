@@ -6,7 +6,7 @@ import { completeVerifiedTelegramAuth } from '@/lib/services/telegramAuthSession
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { trackMonthlyActiveMemberForCommunity } from '@/lib/services/subscriptionService';
-import { dbOperations, getDatabase, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
 import { findCommunityForExternalChat } from '@/lib/services/botDomainService';
 
 function toHex(buf: ArrayBuffer): string {
@@ -232,6 +232,7 @@ export async function POST(req: NextRequest, _context?: any) {
     verification.user.username ||
     `tg_${verification.user.id}`;
 
+  await ensureDatabaseHydrated(env, { scope: 'auth' });
   const outcome = await completeVerifiedTelegramAuth(
     req,
     env,
@@ -256,15 +257,66 @@ export async function POST(req: NextRequest, _context?: any) {
   const signedChatId = verification.chat?.id || '';
   const requestedCidCandidate = String(parsed.data?.communityId || decodedStart.communityId || '').trim();
 
-  const targetCommunity =
+  let targetCommunity =
     (requestedCidCandidate ? db.communities.find((c) => c.id === requestedCidCandidate) : undefined) ||
     (signedChatId ? findCommunityForExternalChat(db, 'telegram', signedChatId) : undefined) ||
     (decodedStart.groupId ? findCommunityForExternalChat(db, 'telegram', decodedStart.groupId) : undefined) ||
     null;
+  let autoDiscoveredGroupId = '';
+
+  if (!targetCommunity && !requestedCidCandidate && !signedChatId && !decodedStart.groupId) {
+    const hasExistingMembership = db.memberships.some(
+      (m) => m.userId === outcome.user.id && isMembershipActive(m)
+    );
+    const botToken = (env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (!hasExistingMembership && botToken) {
+      const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+      const candidates: Array<{ comm: (typeof db.communities)[number]; groupId: string }> = [];
+      const seenGroups = new Set<string>();
+      for (const c of db.communities || []) {
+        const gid = c.telegramConfig?.connected ? String(c.telegramConfig.groupId || '').trim() : '';
+        if (gid && /^-?\d+$/.test(gid) && !seenGroups.has(gid)) {
+          seenGroups.add(gid);
+          candidates.push({ comm: c, groupId: gid });
+        }
+        for (const g of c.connectedTelegramGroups || []) {
+          const ggid = String(g.groupId || '').trim();
+          if (ggid && /^-?\d+$/.test(ggid) && !seenGroups.has(ggid)) {
+            seenGroups.add(ggid);
+            candidates.push({ comm: c, groupId: ggid });
+          }
+        }
+        if (candidates.length >= 5) break;
+      }
+      for (const cand of candidates.slice(0, 5)) {
+        try {
+          const probeRes = await fetch(
+            `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(cand.groupId)}&user_id=${encodeURIComponent(verification.user.id)}`,
+            { signal: AbortSignal.timeout(2500) }
+          );
+          const probeJson = (await probeRes.json().catch(() => null)) as any;
+          const memberStatus = String(probeJson?.result?.status || '');
+          const isMember =
+            probeRes.ok &&
+            probeJson?.ok &&
+            ['creator', 'administrator', 'member', 'restricted'].includes(memberStatus) &&
+            probeJson?.result?.is_member !== false;
+          if (isMember) {
+            targetCommunity = cand.comm;
+            autoDiscoveredGroupId = cand.groupId;
+            break;
+          }
+        } catch {
+          // Non-fatal: continue probing remaining groups
+        }
+      }
+    }
+  }
 
   const launchedGroupChatId =
     signedChatId ||
     decodedStart.groupId ||
+    autoDiscoveredGroupId ||
     (targetCommunity?.telegramConfig?.connected ? targetCommunity.telegramConfig.groupId : '') ||
     '';
   const launchedFromGroup = Boolean(
@@ -306,7 +358,8 @@ export async function POST(req: NextRequest, _context?: any) {
       const tgBase = (env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
       try {
         const probeRes = await fetch(
-          `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(linkedGroupId)}&user_id=${encodeURIComponent(verification.user.id)}`
+          `${tgBase}/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(linkedGroupId)}&user_id=${encodeURIComponent(verification.user.id)}`,
+          { signal: AbortSignal.timeout(3500) }
         );
         const probeJson = (await probeRes.json().catch(() => null)) as any;
         const memberStatus = String(probeJson?.result?.status || '');

@@ -1,7 +1,7 @@
 // Community OS — Telegram Bot Command Sync & Safe Dev Polling Guard
 // Prevents getUpdates polling conflicts when an active HTTPS webhook is registered.
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import {
@@ -141,6 +141,13 @@ export async function POST(req: NextRequest, _context?: any) {
     for (const upd of updates) {
       if (typeof upd.update_id === 'number' && upd.update_id > maxUpdateId) {
         maxUpdateId = upd.update_id;
+      }
+      if (upd.update_id !== undefined && upd.update_id !== null) {
+        const dedupeKey = `tg_upd_${upd.update_id}`;
+        const accepted = await dbOperations.recordWebhookInteractionIdAsync(dedupeKey, 'telegram', env);
+        if (!accepted) {
+          continue;
+        }
       }
       const reply = await processTelegramUpdate(upd, env);
       processedCount++;

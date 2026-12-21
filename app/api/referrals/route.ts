@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createOrGetReferral, trackReferralEvent } from '@/lib/services/subscriptionService';
-import { ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
+import { ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { getVerifiedAppUrl, verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
@@ -97,13 +97,7 @@ export async function POST(req: NextRequest, _context?: any) {
       authUser.platformRole === 'platform_admin' ||
       targetComm.ownerId === authUser.id ||
       db.memberships.some(
-        (m) =>
-          m.communityId === communityId &&
-          m.userId === authUser.id &&
-          m.moderationStatus !== 'suspended' &&
-          m.status !== 'removed' &&
-          m.status !== 'left' &&
-          m.status !== 'suspended'
+        (m) => m.communityId === communityId && m.userId === authUser.id && isMembershipActive(m)
       );
     if (!isAuthorizedMember) {
       return NextResponse.json(

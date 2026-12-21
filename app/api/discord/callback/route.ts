@@ -7,7 +7,8 @@ import {
   DISCORD_OAUTH_COOKIE_NAME,
   getDiscordRedirectUri,
   getVerifiedAppUrl,
-  signCookiePayload
+  signCookiePayload,
+  verifyCookiePayload
 } from '@/lib/services/securityConfig';
 import { sanitizeReturnTo } from '@/lib/services/validation';
 import {
@@ -65,14 +66,21 @@ export async function GET(req: NextRequest, _context?: any) {
     createdAt?: number;
   } | null = null;
   if (rawCookie) {
-    try {
-      storedStateObj = JSON.parse(rawCookie);
-    } catch {
+    storedStateObj = verifyCookiePayload<{
+      state?: string;
+      mode?: string;
+      intent?: string;
+      codeVerifier?: string;
+      communityId?: string;
+      returnTo?: string;
+      createdAt?: number;
+    }>(rawCookie, env);
+    if (!storedStateObj) {
       return NextResponse.redirect(
-        `${appUrl}/?discord_error=${encodeURIComponent('Corrupted Discord OAuth state cookie')}`
+        `${appUrl}/?discord_error=${encodeURIComponent('Corrupted or tampered Discord OAuth state cookie')}`
       );
     }
-    if (!storedStateObj || storedStateObj.state !== state) {
+    if (storedStateObj.state !== state) {
       return NextResponse.redirect(
         `${appUrl}/?discord_error=${encodeURIComponent('Discord OAuth CSRF state mismatch')}`
       );
@@ -129,15 +137,16 @@ export async function GET(req: NextRequest, _context?: any) {
         const tokenRes = await fetch(discordTokenEndpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: tokenParams.toString()
+          body: tokenParams.toString(),
+          signal: AbortSignal.timeout(8000)
         });
 
         if (tokenRes.ok) {
           const tokenData = (await tokenRes.json()) as any;
           const bearerHeaders = { Authorization: `Bearer ${tokenData.access_token}` };
           const [userRes, guildsRes] = await Promise.all([
-            fetch(`${discordApiBase}/users/@me`, { headers: bearerHeaders }),
-            fetch(`${discordApiBase}/users/@me/guilds`, { headers: bearerHeaders })
+            fetch(`${discordApiBase}/users/@me`, { headers: bearerHeaders, signal: AbortSignal.timeout(8000) }),
+            fetch(`${discordApiBase}/users/@me/guilds`, { headers: bearerHeaders, signal: AbortSignal.timeout(8000) })
           ]);
           if (userRes.ok) {
             discordUser = (await userRes.json()) as any;
@@ -506,22 +515,34 @@ export async function GET(req: NextRequest, _context?: any) {
     const token = (env.DISCORD_BOT_TOKEN || '').trim();
     const appId = (env.DISCORD_APPLICATION_ID || '').trim();
 
-    if (token && appId) {
-      const check = await inspectDiscordGuildPermissions(guildId, token, appId, discordApiBase);
-      if (check.serverName) serverName = check.serverName;
-      botPresence = check.botPresent;
-      if (check.firstChannel?.id) {
-        firstChannelId = check.firstChannel.id;
-        firstChannelName = check.firstChannel.name;
-      }
-      if (check.botPresent) {
-        grantedPermissions = check.grantedPermissions;
-        missingPermissions = check.missingPermissions;
-      } else {
-        grantedPermissions = [];
-        missingPermissions = check.missingPermissions;
-      }
+    if (!token || !appId) {
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=owner&communityId=${encodeURIComponent(matchedCommunity.id)}&discord_error=${encodeURIComponent(
+            'DISCORD_BOT_TOKEN or DISCORD_APPLICATION_ID is not configured on the server. Cannot verify bot installation.'
+          )}`
+        )
+      );
     }
+
+    const check = await inspectDiscordGuildPermissions(guildId, token, appId, discordApiBase);
+    if (check.serverName) serverName = check.serverName;
+    botPresence = check.botPresent;
+    if (!botPresence) {
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=owner&communityId=${encodeURIComponent(matchedCommunity.id)}&discord_error=${encodeURIComponent(
+            `Bot is not installed in Discord server "${serverName}". Please complete the bot authorization prompt and try again.`
+          )}`
+        )
+      );
+    }
+    if (check.firstChannel?.id) {
+      firstChannelId = check.firstChannel.id;
+      firstChannelName = check.firstChannel.name;
+    }
+    grantedPermissions = check.grantedPermissions;
+    missingPermissions = check.missingPermissions;
 
     const connectRes = dbOperations.connectDiscordGuild(
       matchedCommunity.id,

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { dbOperations, ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 
@@ -35,7 +35,7 @@ async function handleScheduledExecution(req: NextRequest, _context?: any) {
         authUser &&
           (db.communities.some((c) => c.ownerId === authUser.id) ||
             db.memberships.some(
-              (m) => m.userId === authUser.id && ['community_owner', 'admin'].includes(m.role)
+              (m) => m.userId === authUser.id && isMembershipActive(m) && ['community_owner', 'admin'].includes(m.role)
             ))
       );
       if (!authUser || (!['platform_admin', 'community_owner'].includes(authUser.platformRole) && !ownsOrAdminsAny)) {

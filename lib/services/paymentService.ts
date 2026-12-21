@@ -494,23 +494,26 @@ export function verifyWhopWebhook(
     .digest('hex')
     .slice(0, 24)}`;
 
-  const rawAmount =
+  const paymentAmountField =
     payload.data?.final_amount ??
     payload.data?.amount_paid ??
     payload.data?.subtotal ??
-    payload.data?.amount ??
-    payload.data?.plan?.renewal_price ??
-    payload.data?.plan?.initial_price ??
-    undefined;
+    payload.data?.amount;
+  const planPriceField =
+    payload.data?.plan?.renewal_price ?? payload.data?.plan?.initial_price;
+  const rawAmount = paymentAmountField ?? planPriceField ?? undefined;
+  const fromPlanPrice = paymentAmountField === undefined && planPriceField !== undefined;
   let parsedAmountUsd: number | undefined;
   if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount >= 0) {
-    // Whop amounts may arrive in cents on payment/invoice objects when > 200 and integer
-    const isLikelyCents =
-      (action.startsWith('payment.') || action.startsWith('invoice.')) &&
-      Number.isInteger(rawAmount) &&
-      rawAmount >= 100 &&
-      payload.data?.amount_in_cents !== false;
-    parsedAmountUsd = isLikelyCents ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
+    const explicitCentsFlag = payload.data?.amount_in_cents;
+    const isPaymentEvent = action.startsWith('payment.') || action.startsWith('invoice.');
+    const isCents =
+      explicitCentsFlag === true
+        ? true
+        : explicitCentsFlag === false || fromPlanPrice
+          ? false
+          : isPaymentEvent && Number.isInteger(rawAmount) && rawAmount >= 500;
+    parsedAmountUsd = isCents ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
   } else if (typeof rawAmount === 'string' && rawAmount.trim() !== '') {
     const n = Number(rawAmount);
     if (Number.isFinite(n) && n >= 0) parsedAmountUsd = Number(n.toFixed(2));

@@ -50,6 +50,23 @@ export async function POST(req: NextRequest, _context?: any) {
       }, { status: 400 });
     }
 
+    const allowedGroupIds = new Set<string>();
+    if (community.telegramConfig?.groupId) allowedGroupIds.add(String(community.telegramConfig.groupId));
+    for (const g of community.connectedTelegramGroups || []) {
+      if (g.groupId) allowedGroupIds.add(String(g.groupId));
+    }
+    for (const cc of db.communityConnections || []) {
+      if (cc.communityId === communityId && cc.platform === 'telegram' && cc.externalChatId) {
+        allowedGroupIds.add(String(cc.externalChatId));
+      }
+    }
+    if (!allowedGroupIds.has(targetGroupId)) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: selected Telegram group is not connected to this community.' },
+        { status: 403 }
+      );
+    }
+
     const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
     if (!token) {
       return NextResponse.json({

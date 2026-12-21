@@ -12,7 +12,9 @@
     "cf:preview": "opennextjs-cloudflare preview",
     "cf:deploy": "opennextjs-cloudflare deploy",
     "cf:typegen": "wrangler types worker-configuration.d.ts",
-    "telegram:register": "node scripts/register_telegram_webhook.mjs"
+    "telegram:register": "node scripts/register_telegram_webhook.mjs",
+    "repair:check": "node scripts/repair_platform.mjs",
+    "secrets:rotate": "node scripts/rotate_secrets.mjs"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.19.11",

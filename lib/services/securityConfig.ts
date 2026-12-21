@@ -95,22 +95,33 @@ export function isAllowedOrigin(urlStr: string, explicitEnv?: CloudflareEnv): bo
     }
     const env = getRuntimeEnv(explicitEnv);
     const envAppUrl = env.APP_URL ? env.APP_URL.trim().replace(/\/$/, '') : '';
-    if ((parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') && envAppUrl) {
+    if (envAppUrl) {
       try {
-        if (new URL(envAppUrl).origin.toLowerCase() === origin) {
+        const parsedEnvApp = new URL(envAppUrl);
+        const isSafeProtocol =
+          parsedEnvApp.protocol === 'https:' ||
+          (parsedEnvApp.protocol === 'http:' &&
+            (parsedEnvApp.hostname === 'localhost' || parsedEnvApp.hostname === '127.0.0.1'));
+        if (isSafeProtocol && parsedEnvApp.origin.toLowerCase() === origin) {
           return true;
         }
       } catch {
         // ignore invalid APP_URL
       }
     }
-    // Allow Cloudflare Workers/Pages and Cloud Run / preview domains
-    if (
-      parsed.hostname.endsWith('.workers.dev') ||
-      parsed.hostname.endsWith('.pages.dev') ||
-      parsed.hostname.endsWith('.run.app')
-    ) {
-      return true;
+    const extraAllowed = typeof env.ALLOWED_APP_ORIGINS === 'string' ? env.ALLOWED_APP_ORIGINS : '';
+    if (extraAllowed) {
+      for (const rawEntry of extraAllowed.split(',')) {
+        const entry = rawEntry.trim();
+        if (!entry) continue;
+        try {
+          if (new URL(entry).origin.toLowerCase() === origin) {
+            return true;
+          }
+        } catch {
+          // ignore malformed extra origin entry
+        }
+      }
     }
     return false;
   } catch {
@@ -150,7 +161,7 @@ export function getDiscordRedirectUri(explicitEnv?: CloudflareEnv): string {
 
   if (
     customUri &&
-    isAllowedOrigin(customUri) &&
+    isAllowedOrigin(customUri, env) &&
     (customUri !== defaultProdCallback || verifiedAppUrl === DEFAULT_PRODUCTION_APP_URL)
   ) {
     return customUri;

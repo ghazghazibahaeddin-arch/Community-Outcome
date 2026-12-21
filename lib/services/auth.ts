@@ -794,7 +794,7 @@ export function isUserAuthorized(
     case 'resolve_dispute':
       return ['platform_admin', 'community_owner', 'admin'].includes(role);
     case 'accept_offer':
-      return ['platform_admin', 'community_owner', 'admin', 'member'].includes(role);
+      return role !== 'guest';
     case 'create_request':
     case 'submit_offer':
     case 'view_community':

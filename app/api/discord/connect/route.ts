@@ -7,7 +7,9 @@ import {
   DISCORD_OAUTH_COOKIE_NAME,
   generatePkcePair,
   getDiscordRedirectUri,
-  getVerifiedAppUrl
+  getVerifiedAppUrl,
+  signCookiePayload,
+  verifyCsrfProtection
 } from '@/lib/services/securityConfig';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
@@ -108,15 +110,18 @@ export async function GET(req: NextRequest, _context?: any) {
 
     response.cookies.set({
       name: DISCORD_OAUTH_COOKIE_NAME,
-      value: JSON.stringify({
-        state,
-        mode,
-        intent,
-        codeVerifier: pkce?.codeVerifier,
-        communityId: communityId || undefined,
-        returnTo: returnTo || undefined,
-        createdAt: Date.now()
-      }),
+      value: signCookiePayload(
+        {
+          state,
+          mode,
+          intent,
+          codeVerifier: pkce?.codeVerifier,
+          communityId: communityId || undefined,
+          returnTo: returnTo || undefined,
+          createdAt: Date.now()
+        },
+        env
+      ),
       httpOnly: true,
       secure: isHttpsRequest(req),
       sameSite: 'lax',
@@ -134,6 +139,10 @@ export async function GET(req: NextRequest, _context?: any) {
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
   try {
+    const csrf = verifyCsrfProtection(req, env);
+    if (!csrf.valid) {
+      return NextResponse.json({ success: false, error: csrf.reason || 'CSRF validation failed' }, { status: 403 });
+    }
     const parsedBody = await safeParseJsonBody<{
       communityId?: string;
       serverId?: string;

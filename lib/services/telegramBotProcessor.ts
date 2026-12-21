@@ -164,11 +164,13 @@ function stripHtmlToPlainText(html: string): string {
 
 export async function syncTelegramBotCommands(
   token: string,
-  explicitEnv?: CloudflareEnv
-): Promise<{ ok: boolean; count?: number; description?: string }> {
+  explicitEnv?: CloudflareEnv,
+  appUrlOverride?: string
+): Promise<{ ok: boolean; count?: number; menuButtonOk?: boolean; description?: string }> {
   const cleanToken = token.trim();
   if (!cleanToken) return { ok: false, description: 'TELEGRAM_BOT_TOKEN missing' };
-  const tgBase = (getRuntimeEnv(explicitEnv).TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+  const runtimeEnv = getRuntimeEnv(explicitEnv);
+  const tgBase = (runtimeEnv.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
   const scopes = [
     { type: 'default' },
     { type: 'all_private_chats' },
@@ -197,7 +199,32 @@ export async function syncTelegramBotCommands(
     }
   }
 
-  return { ok: lastOk, count: TELEGRAM_BOT_COMMANDS.length, description: lastDesc };
+  let menuButtonOk = false;
+  const candidateAppUrl = (appUrlOverride || runtimeEnv.APP_URL || '').trim().replace(/\/$/, '');
+  if (candidateAppUrl.startsWith('https://')) {
+    try {
+      const menuRes = await fetch(`${tgBase}/bot${cleanToken}/setChatMenuButton`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          menu_button: {
+            type: 'web_app',
+            text: 'Community OS',
+            web_app: { url: `${candidateAppUrl}/miniapp` }
+          }
+        })
+      });
+      const menuJson = (await menuRes.json().catch(() => ({}))) as any;
+      menuButtonOk = Boolean(menuJson.ok);
+      if (!menuJson.ok && !lastDesc) {
+        lastDesc = menuJson.description || 'setChatMenuButton rejected by Telegram';
+      }
+    } catch (err: any) {
+      if (!lastDesc) lastDesc = err?.message || 'Network error calling setChatMenuButton';
+    }
+  }
+
+  return { ok: lastOk, count: TELEGRAM_BOT_COMMANDS.length, menuButtonOk, description: lastDesc };
 }
 
 export async function dispatchTelegramReply(
@@ -2898,9 +2925,14 @@ async function processTelegramUpdateCore(
     if (cbData === 'trust_new' && linkedUser) {
       const proCheck = verifyCommunityEntitlement(community.id, 'advanced_trustgraph', undefined, { userId: linkedUser.id, platform: 'telegram', externalUserId: telegramUserId });
       if (!proCheck.allowed) {
-        await answerCallback(token, cb.id, proCheck.reason || 'Requires Community Pro', true, env);
+        const isOwnerActor =
+          community.ownerId === linkedUser.id || linkedUser.platformRole === 'platform_admin';
+        const msg = isOwnerActor
+          ? proCheck.reason || 'Advanced TrustGraph requires Community Pro.'
+          : proCheck.memberMessage || 'This feature is not currently enabled on this community plan.';
+        await answerCallback(token, cb.id, msg, true, env);
         logCallback('rejected', 'TrustGraph requires Pro');
-        return { method: 'sendMessage', chat_id: cbChatId, text: `⚠️ ${escapeHtml(proCheck.reason || 'Advanced TrustGraph requires Community Pro.')}`, parse_mode: 'HTML' };
+        return { method: 'sendMessage', chat_id: cbChatId, text: `⚠️ ${escapeHtml(msg)}`, parse_mode: 'HTML' };
       }
       dbOperations.setBotConversationState({
         platform: 'telegram',
@@ -2992,8 +3024,13 @@ async function processTelegramUpdateCore(
           scopeKey: tgScopeKey
         });
         if (!proCheck.allowed) {
-          await answerCallback(token, cb.id, proCheck.reason || 'Requires Community Pro', true, env);
-          return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(proCheck.reason || 'Requires Community Pro')}`, parse_mode: 'HTML' };
+          const isOwnerActor =
+            community.ownerId === linkedUser.id || linkedUser.platformRole === 'platform_admin';
+          const msg = isOwnerActor
+            ? proCheck.reason || 'Requires Community Pro'
+            : proCheck.memberMessage || 'This feature is not currently enabled on this community plan.';
+          await answerCallback(token, cb.id, msg, true, env);
+          return { method: 'sendMessage', chat_id: cbChatId, text: `⛔ ${escapeHtml(msg)}`, parse_mode: 'HTML' };
         }
         if (!access.ok || (!access.isReviewer && access.role !== 'admin' && access.role !== 'community_owner' && access.role !== 'platform_admin')) {
           await answerCallback(token, cb.id, 'Reviewer or Owner permission required', true, env);

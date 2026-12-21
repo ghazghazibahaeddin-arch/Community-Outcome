@@ -33,6 +33,7 @@ import {
   CommunityExperienceState
 } from '@/lib/types';
 import { OwnerExperiencePanel } from './OwnerExperiencePanel';
+import { GrowthKitCard } from './GrowthKitCard';
 import {
   ShieldAlert,
   CheckCircle2,
@@ -1346,6 +1347,13 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               ))}
             </div>
           </div>
+
+          <GrowthKitCard
+            community={community}
+            lang={lang}
+            verifiedOutcomesCount={contributions.filter((c) => c.reviewStatus === 'verified').length}
+            compact
+          />
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-slate-400">
@@ -2786,27 +2794,39 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                 placeholder="Description..."
                 className="sm:col-span-2 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
               />
-              <button
-                type="button"
-                onClick={() => {
-                  if (!newCatName.trim()) return;
-                  setConfigCategories((prev) => [
-                    ...prev,
-                    {
-                      id: `cat_${Date.now()}`,
-                      name: newCatName.trim(),
-                      nameAr: newCatName.trim(),
-                      description: newCatDesc.trim() || 'Custom community contribution category',
-                      requiresReview: newCatReview
-                    }
-                  ]);
-                  setNewCatName('');
-                  setNewCatDesc('');
-                }}
-                className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white hover:bg-slate-700 whitespace-nowrap"
-              >
-                + Add Category
-              </button>
+              <div className="sm:col-span-4 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newCatReview}
+                    onChange={(e) => setNewCatReview(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-indigo-500"
+                  />
+                  <span>{lang === 'ar' ? 'يتطلب مراجعة واعتماد المراجع' : 'Requires reviewer approval'}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newCatName.trim()) return;
+                    setConfigCategories((prev) => [
+                      ...prev,
+                      {
+                        id: `cat_${Date.now()}`,
+                        name: newCatName.trim(),
+                        nameAr: newCatName.trim(),
+                        description: newCatDesc.trim() || 'Custom community contribution category',
+                        requiresReview: newCatReview
+                      }
+                    ]);
+                    setNewCatName('');
+                    setNewCatDesc('');
+                    setNewCatReview(true);
+                  }}
+                  className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white hover:bg-slate-700 whitespace-nowrap"
+                >
+                  + Add Category
+                </button>
+              </div>
             </div>
           </div>
 

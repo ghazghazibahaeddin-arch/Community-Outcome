@@ -355,8 +355,10 @@ export default function HomePage() {
       }
 
       const isDiscordGuildConnected = connectedPlatform === 'discord' && Boolean(guildId);
+      const authMethodParam = urlParams.get('auth_method');
       const isIdentityLinkedRedirect =
         subtab === 'identity' ||
+        authMethodParam === 'telegram_oidc' ||
         accountUpdated === 'discord_linked' ||
         connected === 'telegram' ||
         (Boolean(entryTicketParam) && authRequiredParam === 'telegram');
@@ -547,7 +549,7 @@ export default function HomePage() {
             setMemberSubTab('feed');
           }
 
-          if (entryTicketParam && authRequiredParam === 'telegram') {
+          if ((entryTicketParam && authRequiredParam === 'telegram') || authMethodParam === 'telegram_oidc') {
             setStatusBanner({
               type: 'info',
               text: 'Sign in or link your Telegram account via Telegram OpenID Connect below to verify your group membership and enter the community.'
