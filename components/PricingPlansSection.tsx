@@ -9,7 +9,8 @@ import {
   Community,
   PriceSource,
   WorkspaceSummary,
-  BillingTargetSummary
+  BillingTargetSummary,
+  PaymentHistoryItem
 } from '@/lib/types';
 import {
   ShieldCheck,
@@ -92,6 +93,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const [isStartingCheckout, setIsStartingCheckout] = useState(false);
   const [isSavingMode, setIsSavingMode] = useState(false);
   const [isSavingConnections, setIsSavingConnections] = useState(false);
+  const [isCancelingSub, setIsCancelingSub] = useState(false);
+  const [showOrderSummary, setShowOrderSummary] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
   const [billingStatusNote, setBillingStatusNote] = useState<string | null>(null);
   const [localSelection, setLocalSelection] = useState<{ communityId: string; scopeKey: string } | null>(null);
   const [scopedBillingData, setScopedBillingData] = useState<{
@@ -100,6 +104,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     subscription?: CommunitySubscription | null;
     entitlements?: PricingPlansSectionProps['entitlements'] | null;
     workspaceSummary?: WorkspaceSummary | null;
+    paymentHistory?: PaymentHistoryItem[];
+    connectionReady?: boolean;
+    connectionReadyReason?: string | null;
   } | null>(null);
 
   const availableTargets = React.useMemo<BillingTargetSummary[]>(() => {
@@ -218,13 +225,39 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const activeEntitlements = matchedScoped?.entitlements || (selectedCommId === community.id ? entitlements : undefined);
   const activeWorkspaceSummary = matchedScoped?.workspaceSummary || workspaceSummary;
 
+  const activePaymentHistory: PaymentHistoryItem[] = matchedScoped?.paymentHistory || [];
+  const connectionReady = matchedScoped?.connectionReady !== false;
+  const connectionReadyReason = matchedScoped?.connectionReadyReason || null;
   const effectiveWorkspace = activeWorkspaceSummary?.workspace || billingWorkspace;
   const effectiveTier =
     activeWorkspaceSummary?.effectiveTier ||
     (activeSubscription?.tier === 'pro' ? 'pro' : selectedTarget?.tier === 'pro' ? 'pro' : 'free');
   const isPro = effectiveTier === 'pro';
   const cancelAtPeriodEnd = Boolean(effectiveWorkspace?.cancelAtPeriodEnd ?? activeSubscription?.cancelAtPeriodEnd);
-  const subStatus = effectiveWorkspace?.status || activeSubscription?.status || selectedTarget?.status || 'active';
+  const subStatus = activeSubscription?.status || effectiveWorkspace?.status || selectedTarget?.status || 'active';
+
+  const formatLifecycleStatus = (status: string): { label: string; tone: string } => {
+    switch (status) {
+      case 'draft':
+        return { label: isRtl ? 'مسودة' : 'Draft', tone: 'text-slate-300 border-slate-700 bg-slate-800/70' };
+      case 'pending_payment':
+      case 'pending':
+        return { label: isRtl ? 'بانتظار الدفع' : 'Pending Payment', tone: 'text-amber-200 border-amber-500/40 bg-amber-500/15' };
+      case 'payment_verification':
+        return { label: isRtl ? 'جاري التحقق من الدفع' : 'Payment Verification', tone: 'text-indigo-200 border-indigo-500/40 bg-indigo-500/15' };
+      case 'past_due':
+        return { label: isRtl ? 'دفعة متأخرة' : 'Past Due', tone: 'text-rose-200 border-rose-500/40 bg-rose-500/15' };
+      case 'canceled':
+        return { label: isRtl ? 'ملغي' : 'Cancelled', tone: 'text-sky-200 border-sky-500/40 bg-sky-500/15' };
+      case 'expired':
+        return { label: isRtl ? 'منتهي' : 'Expired', tone: 'text-slate-300 border-slate-600 bg-slate-800/80' };
+      case 'suspended':
+        return { label: isRtl ? 'معلّق' : 'Suspended', tone: 'text-rose-300 border-rose-500/40 bg-rose-950/60' };
+      default:
+        return { label: isRtl ? 'نشط' : 'Active', tone: 'text-emerald-200 border-emerald-500/40 bg-emerald-500/15' };
+    }
+  };
+  const statusBadge = formatLifecycleStatus(checkoutNotice === 'pending' && !isPro ? 'payment_verification' : subStatus);
 
   const [livePricing, setLivePricing] = useState<{
     priceMonthlyUsd: number;
@@ -318,7 +351,10 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           targets: Array.isArray(data.targets) ? data.targets : undefined,
           subscription: data.subscription || null,
           entitlements: data.entitlements || null,
-          workspaceSummary: data.workspaceSummary || null
+          workspaceSummary: data.workspaceSummary || null,
+          paymentHistory: Array.isArray(data.paymentHistory) ? data.paymentHistory : [],
+          connectionReady: data.connectionReady !== false,
+          connectionReadyReason: data.connectionReadyReason || null
         });
         if (data.pricing) {
           setLivePricing({
@@ -401,7 +437,10 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           targets: Array.isArray(data.targets) ? data.targets : undefined,
           subscription: data.subscription || null,
           entitlements: data.entitlements || null,
-          workspaceSummary: data.workspaceSummary || null
+          workspaceSummary: data.workspaceSummary || null,
+          paymentHistory: Array.isArray(data.paymentHistory) ? data.paymentHistory : [],
+          connectionReady: data.connectionReady !== false,
+          connectionReadyReason: data.connectionReadyReason || null
         });
         if (data.pricing) {
           setLivePricing({
@@ -416,8 +455,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         const tierLabel = effectiveT === 'pro' ? `Community Pro (${data.pricing?.formattedPrice || livePricing.formattedPrice})` : 'Free Starter ($0)';
         setBillingStatusNote(
           isRtl
-            ? `تم التحقق من حالة الدفع لـ ${targetLabel}: الخطة الحالية ${tierLabel} (${data.subscription.status}).`
-            : `Verified live billing state for ${targetLabel}: ${tierLabel} (${data.subscription.status}).`
+            ? `تم التحقق من حالة الدفع لـ ${targetLabel}: الخطة الحالية ${tierLabel} (${formatLifecycleStatus(data.subscription.status).label}).`
+            : `Verified live billing state for ${targetLabel}: ${tierLabel} (${formatLifecycleStatus(data.subscription.status).label}).`
         );
         onRefresh?.();
       } else {
@@ -428,6 +467,20 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     } finally {
       setIsVerifyingBilling(false);
     }
+  };
+
+  const handleOpenOrderSummary = () => {
+    if (!connectionReady) {
+      setBillingStatusNote(
+        connectionReadyReason ||
+          (isRtl
+            ? 'يجب إتمام ربط والتحقق من المجموعة/الخادم قبل بدء الدفع.'
+            : 'Complete and verify the group/server connection before starting checkout.')
+      );
+      return;
+    }
+    setBillingStatusNote(null);
+    setShowOrderSummary(true);
   };
 
   const handleStartProCheckout = async () => {
@@ -446,6 +499,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
       });
       const data = await res.json();
       if (res.ok && data?.success && data.checkoutUrl) {
+        setShowOrderSummary(false);
         window.location.assign(data.checkoutUrl);
         return;
       }
@@ -454,6 +508,50 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
       setBillingStatusNote(err?.message || 'Network error starting checkout.');
     } finally {
       setIsStartingCheckout(false);
+    }
+  };
+
+  const handleCancelSubscription = async () => {
+    setIsCancelingSub(true);
+    setBillingStatusNote(null);
+    try {
+      const res = await fetch('/api/billing/subscription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'cancel_subscription',
+          communityId: selectedCommId,
+          scopeKey: selectedScopeKey
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        setShowCancelModal(false);
+        setScopedBillingData((prev) => ({
+          matchKey: `${selectedCommId}::${selectedScopeKey}`,
+          targets: prev?.targets,
+          subscription: data.subscription || prev?.subscription || null,
+          entitlements: prev?.entitlements || null,
+          workspaceSummary: data.workspaceSummary || prev?.workspaceSummary || null,
+          paymentHistory: Array.isArray(data.paymentHistory) ? data.paymentHistory : prev?.paymentHistory || [],
+          connectionReady: prev?.connectionReady,
+          connectionReadyReason: prev?.connectionReadyReason
+        }));
+        setBillingStatusNote(
+          data.message ||
+            (isRtl
+              ? 'تم إلغاء اشتراك مساحة العمل هذه فقط دون المساس بأي مساحة أخرى.'
+              : 'Canceled this workspace subscription only without affecting any other workspace.')
+        );
+        onRefresh?.();
+      } else {
+        setBillingStatusNote(data?.error || (isRtl ? 'تعذّر إلغاء الاشتراك.' : 'Could not cancel subscription.'));
+      }
+    } catch (err: any) {
+      setBillingStatusNote(err?.message || 'Network error canceling subscription.');
+    } finally {
+      setIsCancelingSub(false);
     }
   };
 
@@ -663,8 +761,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           {!isPro && (
             <button
               type="button"
-              disabled={isStartingCheckout}
-              onClick={handleStartProCheckout}
+              disabled={isStartingCheckout || !connectionReady}
+              onClick={handleOpenOrderSummary}
               className="shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3.5 py-2 text-xs font-bold text-white transition-colors disabled:opacity-60"
             >
               {isRtl ? 'ترقية إلى Pro' : 'Upgrade to Pro'}
@@ -724,12 +822,12 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {isRtl
-                  ? 'خطة Community Pro تغطي مساحة عمل المالك بالكامل (حتى 1,000 عضو نشط، 5 مجموعات تيلغرام، 5 خوادم ديسكورد، و10 مجتمعات). اختر هدفاً أدناه لعرض تفاصيله أو بدء الترقية.'
-                  : 'Community Pro covers your entire owner workspace (up to 1,000 MAM, 5 Telegram groups, 5 Discord servers, and 10 communities). Select a target below to inspect usage or start checkout.'}
+                  ? 'كل مجموعة Telegram وكل خادم Discord هو مساحة عمل مستقلة باشتراكها وحصتها وسجل دفعاتها وتجديدها الخاص. اختيار مساحة هنا يعرض بياناتها فقط ولا يطلق عملية دفع.'
+                  : 'Every Telegram group and Discord server is an independent Workspace with its own subscription, MAM quota, payment history, and renewal. Switching here never starts checkout or shares entitlements.'}
               </p>
             </div>
             <span className="text-[11px] font-mono text-indigo-300 shrink-0">
-              {availableTargets.length} {isRtl ? 'نطاق مملوك' : 'Owned Targets'}
+              {availableTargets.length} {isRtl ? 'مساحة عمل مستقلة' : 'Independent Workspaces'}
             </span>
           </div>
 
@@ -803,10 +901,10 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span>{isRtl ? 'اشتراك موحّد لمساحة عمل المالك' : 'Owner Workspace Subscription'}</span>
+              <span>{isRtl ? 'اشتراك مستقل لمساحة العمل' : 'Independent Workspace Subscription'}</span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-400 font-medium">
-                {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك فقط يدفع عند التوسع' : 'Members Always Free ($0) · Owner Plan'}
+                {isRtl ? 'الأعضاء مجاناً دائماً ($0) · المالك يرقّي كل مساحة على حدة' : 'Members Always Free ($0) · Per-Workspace Billing'}
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -816,8 +914,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               {isRtl
-                ? `الهدف المعروض: ${selectedTarget?.label || community.name}. ترقية Community Pro واحدة تفتح السعة الكاملة عبر مساحة عمل المالك (1,000 عضو شهرياً، 5 تيلغرام، 5 ديسكورد، 10 مجتمعات).`
-                : `Viewing target: ${selectedTarget?.label || community.name}. A single Community Pro subscription unlocks full workspace capacity (1,000 MAM, 5 Telegram groups, 5 Discord servers, 10 communities).`}
+                ? `المساحة المحددة: ${selectedTarget?.label || community.name}. ترقية هذه المساحة تفعّل Pro عليها وحدها فقط ولا تنتقل إلى أي مجموعة تيليغرام أو خادم ديسكورد آخر.`
+                : `Active workspace: ${selectedTarget?.label || community.name}. Upgrading activates Pro strictly for this workspace only and never affects other Telegram groups or Discord servers.`}
             </p>
           </div>
 
@@ -839,6 +937,11 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 </>
               )}
             </div>
+            <div className="flex items-center justify-center">
+              <span className={`inline-flex items-center rounded border px-2 py-0.5 text-[10px] font-mono font-semibold ${statusBadge.tone}`}>
+                {statusBadge.label}
+              </span>
+            </div>
             <div className="text-[11px] font-mono text-slate-400 tabular-nums">
               {isPro
                 ? `${cancelAtPeriodEnd ? (isRtl ? 'ينتهي' : 'Ends') : (isRtl ? 'يتجدد' : 'Renews')} ${
@@ -846,7 +949,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       ? new Date(activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd || '').toLocaleDateString()
                       : isRtl ? 'شهرياً' : 'Monthly'
                   }`
-                : isRtl ? '100 عضو · 1 تيلغرام · 1 ديسكورد · 1 مجتمع' : '100 MAM · 1 TG · 1 DC · 1 Comm'}
+                : isRtl ? '100 عضو نشط شهرياً لهذه المساحة' : '100 MAM for this workspace'}
             </div>
             {(() => {
               const paymentStatus =
@@ -1053,8 +1156,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-400">
                     {isRtl
-                      ? 'حدّد ما إذا كانت مجموعات تيلغرام وخوادم ديسكورد تشارك مجتمعاً واحداً موحداً أو مجتمعات منفصلة (حتى 10 في Pro).'
-                      : 'Choose whether connected Telegram groups and Discord servers share one unified community hub or separate communities (up to 10 on Pro).'}
+                      ? 'كل مجموعة تيليغرام وخادم ديسكورد يمتلك اشتراكاً وحدوداً مستقلة تماماً. اختر هنا فقط كيفية تنظيم عرض المجتمعات داخل لوحتك.'
+                      : 'Every Telegram group and Discord server always has its own independent subscription and limits. This setting only controls how communities are organized in your view.'}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -1195,15 +1298,15 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <ul className="space-y-2.5 text-xs text-slate-300">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'مجتمع واحد (1 Community) لمساحة المالك' : '1 Community across owner workspace'}</span>
+                    <span>{isRtl ? 'كل مجموعة Telegram أو خادم Discord يُضاف كمساحة مستقلة مجانية ($0)' : 'Each Telegram group or Discord server connects as its own Free workspace ($0)'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'مجموعة تيلغرام واحدة (1) وخادم ديسكورد واحد (1)' : '1 Telegram group & 1 Discord server'}</span>
+                    <span>{isRtl ? 'الأعضاء مجاناً دائماً ($0) مع عزل كامل بين المساحات' : 'Members always free ($0) with strict cross-workspace isolation'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'حتى 100 عضو نشط شهرياً (المالك معفى من العد)' : 'Up to 100 Monthly Active Members (owner exempt)'}</span>
+                    <span>{isRtl ? 'حتى 100 عضو نشط شهرياً لهذه المساحة (المالك معفى من العد)' : 'Up to 100 Monthly Active Members for this workspace (owner exempt)'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -1270,15 +1373,15 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <ul className="space-y-2.5 text-xs text-slate-200">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'حتى 1,000 عضو نشط شهرياً (10 أضعاف)' : 'Up to 1,000 Monthly Active Members (10x workspace capacity)'}</span>
+                    <span>{isRtl ? 'حتى 1,000 عضو نشط شهرياً لهذه المساحة (10 أضعاف)' : 'Up to 1,000 Monthly Active Members for this workspace'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'حتى 5 مجموعات تيلغرام و5 خوادم ديسكورد' : 'Up to 5 Telegram groups & 5 Discord servers'}</span>
+                    <span>{isRtl ? 'فوترة وسجل دفعات وتجديد مستقل تماماً لكل مجموعة أو خادم' : 'Fully independent billing, renewal & payment history per group/server'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'إنشاء وإدارة حتى 10 مجتمعات (موحدة أو منفصلة)' : 'Create & govern up to 10 communities (unified or separate mode)'}</span>
+                    <span>{isRtl ? 'عزل كامل للبيانات والصلاحيات عن بقية المساحات المملوكة' : 'Zero cross-workspace permission or subscription leakage'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-indigo-400 shrink-0 mt-0.5" />
@@ -1333,36 +1436,214 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       rel="noopener noreferrer"
                       className="w-full min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 text-xs font-semibold text-slate-200 hover:text-white transition-colors"
                     >
-                      <span>{isRtl ? 'إدارة الاشتراك في Whop' : 'Manage Subscription in Whop'}</span>
+                      <span>{isRtl ? 'إدارة وسيلة الدفع في Whop' : 'Manage Payment in Whop'}</span>
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
+                    {!cancelAtPeriodEnd && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCancelModal(true)}
+                        className="w-full min-h-[38px] rounded-lg border border-rose-500/40 bg-rose-950/30 text-xs font-semibold text-rose-200 hover:bg-rose-900/40 transition-colors"
+                      >
+                        {isRtl ? 'إلغاء اشتراك هذه المساحة فقط' : 'Cancel This Workspace Subscription'}
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
+                    {!connectionReady && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
+                        {connectionReadyReason ||
+                          (isRtl
+                            ? 'يجب ربط والتحقق من هذا الخادم أو المجموعة قبل بدء الدفع.'
+                            : 'Verify bot connection for this workspace before starting checkout.')}
+                      </div>
+                    )}
                     <button
                       type="button"
-                      disabled={isStartingCheckout}
-                      onClick={handleStartProCheckout}
-                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center disabled:opacity-60 px-3"
+                      disabled={isStartingCheckout || !connectionReady}
+                      onClick={handleOpenOrderSummary}
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center disabled:opacity-50 px-3"
                     >
                       <Sparkles className="h-4 w-4 shrink-0" />
                       <span className="truncate">
                         {isStartingCheckout
                           ? isRtl ? 'جاري تجهيز صفحة الدفع عبر Whop...' : 'Preparing Whop Checkout...'
                           : isRtl
-                            ? `ترقية "${selectedTarget?.label || community.name}" عبر Whop — ${livePricing.formattedPrice}`
-                            : `Upgrade "${selectedTarget?.label || community.name}" — ${livePricing.formattedPrice}`}
+                            ? `مراجعة الطلب وترقية "${selectedTarget?.label || community.name}" — ${livePricing.formattedPrice}`
+                            : `Review & Upgrade "${selectedTarget?.label || community.name}" — ${livePricing.formattedPrice}`}
                       </span>
                       <ArrowRight className="h-4 w-4 shrink-0 rtl:rotate-180" />
                     </button>
                     <p className="text-[11px] text-center text-slate-400">
                       {isRtl
-                        ? 'دفع آمن عبر Whop · يشمل مساحة عمل المالك بالكامل · تفعيل فوري عبر Webhook'
-                        : 'Server-verified Whop Checkout · Covers full owner workspace · Automatic webhook sync'}
+                        ? 'دفع آمن عبر Whop · يفعّل هذه المساحة فقط · لا يؤثر على أي مجموعة أو خادم آخر'
+                        : 'Server-verified Whop Checkout · Activates this workspace only · Never affects sibling groups/servers'}
                     </p>
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* STAGE 7: SCOPED PAYMENT HISTORY (STRICTLY THIS WORKSPACE) */}
+          {isOwner && (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 sm:p-6 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    {isRtl ? 'سجل المدفوعات الخاص بهذه المساحة' : 'Workspace Payment History'}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                    {selectedScopeKey} · {isRtl ? 'يعرض أحداث هذه المساحة فقط' : 'Strictly isolated to this workspace'}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {activePaymentHistory.length} {isRtl ? 'عملية' : 'events'}
+                </span>
+              </div>
+              {activePaymentHistory.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-4 text-xs text-slate-400 text-center">
+                  {isRtl
+                    ? 'لا توجد عمليات دفع مسجلة لهذه المساحة بعد.'
+                    : 'No payment events recorded for this workspace yet.'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-start">
+                    <thead className="text-[11px] text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="py-2 pe-3 font-medium text-start">{isRtl ? 'التاريخ' : 'Date'}</th>
+                        <th className="py-2 pe-3 font-medium text-start">{isRtl ? 'الحدث' : 'Event'}</th>
+                        <th className="py-2 pe-3 font-medium text-start">{isRtl ? 'الحالة' : 'Status'}</th>
+                        <th className="py-2 font-medium text-end">{isRtl ? 'المبلغ' : 'Amount'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {activePaymentHistory.map((item) => (
+                        <tr key={item.id}>
+                          <td className="py-2.5 pe-3 font-mono text-slate-300 whitespace-nowrap">
+                            {new Date(item.occurredAt).toLocaleString()}
+                          </td>
+                          <td className="py-2.5 pe-3 text-slate-200 font-mono">{item.eventType}</td>
+                          <td className="py-2.5 pe-3 font-mono uppercase">{item.status}</td>
+                          <td className="py-2.5 font-mono text-end tabular-nums text-white">
+                            ${Number(item.amountUsd || 0).toFixed(2)} {item.currency}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* STAGE 3: PRE-CHECKOUT ORDER SUMMARY MODAL */}
+      {showOrderSummary && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-2xl border border-indigo-500/40 bg-slate-950 p-6 space-y-4 shadow-2xl">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-white">
+                {isRtl ? 'ملخص الطلب قبل التحويل إلى Whop' : 'Pre-Checkout Order Summary'}
+              </h3>
+              <p className="text-xs text-slate-400">
+                {isRtl
+                  ? 'يرجى التأكد من أنك ترقّي مساحة العمل الصحيحة قبل المتابعة للدفع.'
+                  : 'Confirm you are upgrading the exact intended workspace before proceeding to Whop.'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{isRtl ? 'المنصة' : 'Platform'}</span>
+                <span className="font-mono font-bold text-white uppercase">{selectedTarget?.platform || 'community'}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{isRtl ? 'اسم المساحة' : 'Workspace Name'}</span>
+                <span className="font-semibold text-white truncate max-w-[200px]">{selectedTarget?.label || community.name}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{isRtl ? 'المعرّف المستقل' : 'Workspace Scope'}</span>
+                <span className="font-mono text-[11px] text-indigo-300 truncate max-w-[200px]">{selectedScopeKey}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
+                <span className="text-slate-400">{isRtl ? 'الخطة' : 'Plan'}</span>
+                <span className="font-bold text-amber-300">Community Pro</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{isRtl ? 'السعر' : 'Price'}</span>
+                <span className="font-mono font-bold text-white">
+                  {livePricing.formattedPrice}{' '}
+                  <span className="text-[10px] text-slate-400">
+                    ({livePricing.priceSource === 'whop_live' ? (isRtl ? 'Whop مباشر' : 'live') : (isRtl ? 'تقديري غير موثق' : 'fallback')})
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{isRtl ? 'دورة الفوترة' : 'Billing Period'}</span>
+                <span className="text-slate-200">{isRtl ? 'شهري (تجديد تلقائي قابل للإلغاء)' : 'Monthly (auto-renew, cancel anytime)'}</span>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {isRtl
+                ? 'سيتم تفعيل الاشتراك فقط بعد وصول Webhook موقّع ومُتحقق منه من Whop، ولهذه المساحة وحدها فقط دون حذف أي بيانات عند الإلغاء أو الانتهاء.'
+                : 'Activation occurs strictly after a verified Whop webhook is received, for this workspace only. Cancelling or expiring never deletes workspace data.'}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowOrderSummary(false)}
+                className="min-h-[38px] rounded-lg border border-slate-700 bg-slate-900 px-3.5 text-xs font-semibold text-slate-300 hover:text-white"
+              >
+                {isRtl ? 'رجوع' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={isStartingCheckout}
+                onClick={handleStartProCheckout}
+                className="min-h-[38px] rounded-lg bg-indigo-600 px-4 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-60"
+              >
+                {isStartingCheckout
+                  ? isRtl ? 'جاري التحويل...' : 'Redirecting...'
+                  : isRtl ? 'المتابعة للدفع عبر Whop' : 'Proceed to Whop Checkout'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STAGE 7: CANCEL SUBSCRIPTION CONFIRMATION MODAL */}
+      {showCancelModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-slate-950 p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-white">
+              {isRtl ? 'تأكيد إلغاء اشتراك هذه المساحة' : 'Confirm Workspace Subscription Cancellation'}
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {isRtl
+                ? `سيتم إلغاء اشتراك «${selectedTarget?.label || community.name}» (${selectedScopeKey}) فقط. لن تتأثر أي مجموعة تيليغرام أو خادم ديسكورد آخر، ولن يتم حذف أي بيانات.`
+                : `Only "${selectedTarget?.label || community.name}" (${selectedScopeKey}) will be canceled. Sibling Telegram groups and Discord servers are untouched, and zero data will be deleted.`}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCancelModal(false)}
+                className="min-h-[38px] rounded-lg border border-slate-700 bg-slate-900 px-3.5 text-xs font-semibold text-slate-300 hover:text-white"
+              >
+                {isRtl ? 'تراجع' : 'Keep Pro'}
+              </button>
+              <button
+                type="button"
+                disabled={isCancelingSub}
+                onClick={handleCancelSubscription}
+                className="min-h-[38px] rounded-lg bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-60"
+              >
+                {isCancelingSub
+                  ? isRtl ? 'جاري الإلغاء...' : 'Cancelling...'
+                  : isRtl ? 'تأكيد الإلغاء' : 'Confirm Cancel'}
+              </button>
             </div>
           </div>
         </div>

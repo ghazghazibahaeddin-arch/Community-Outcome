@@ -14,7 +14,7 @@ import {
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { safeParseJsonBody, sanitizeReturnTo } from '@/lib/services/validation';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
-import { inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
+import { DISCORD_BOT_PERMISSIONS_INT, inspectDiscordGuildPermissions } from '@/lib/services/botDomainService';
 import { DISCORD_DISCOVERY_COOKIE_NAME, verifyCookiePayload } from '@/lib/services/securityConfig';
 import { createOwnedCommunityForExternalLink } from '@/lib/services/telegramChatPicker';
 
@@ -66,12 +66,7 @@ export async function GET(req: NextRequest, _context?: any) {
         { status: 503 }
       );
     }
-    const permissions = (
-      BigInt('277025774752') |
-      BigInt(0x10000000) | // MANAGE_ROLES
-      BigInt(0x800000000) | // CREATE_PUBLIC_THREADS
-      BigInt(0x4000000000) // SEND_MESSAGES_IN_THREADS
-    ).toString();
+    const permissions = DISCORD_BOT_PERMISSIONS_INT;
     const nonce = crypto.randomBytes(16).toString('hex');
     const userSessionSuffix = authUser ? authUser.id : 'anon';
     const targetCommState = communityId || 'userauth';

@@ -64,6 +64,7 @@ const EXPECTED_ALLOWED_UPDATES = [
   'edited_message',
   'channel_post',
   'callback_query',
+  'inline_query',
   'my_chat_member',
   'chat_member'
 ];

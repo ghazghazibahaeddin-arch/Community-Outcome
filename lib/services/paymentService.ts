@@ -284,7 +284,8 @@ export function verifyWhopWebhook(
     status = 'canceled';
     cancelAtPeriodEnd = false;
   } else if (PAST_DUE_ACTIONS.has(action)) {
-    tier = 'pro';
+    // Failed payment must NEVER activate Pro on an unpaid workspace!
+    tier = 'free';
     status = 'past_due';
   } else {
     return { valid: false, provider: 'whop', statusCode: 400, error: `Unsupported Whop event action: ${action}` };
@@ -382,7 +383,7 @@ export function verifyWhopWebhook(
     }
   }
 
-  // Correlate by providerSubscriptionId on renewal/cancel webhooks when metadata is omitted
+  // Correlate strictly by exact providerSubscriptionId on renewal/cancel webhooks when metadata is omitted
   if ((!resolvedCommunityId || !resolvedOwnerId || !resolvedScopeKey) && providerSubscriptionId) {
     const subRow = (db.subscriptions || []).find((s) => s.providerSubscriptionId === providerSubscriptionId);
     if (subRow) {
@@ -390,28 +391,16 @@ export function verifyWhopWebhook(
       resolvedScopeKey = resolvedScopeKey || subRow.scopeKey;
       const comm = (db.communities || []).find((c) => c.id === subRow.communityId);
       if (comm?.ownerId) resolvedOwnerId = resolvedOwnerId || comm.ownerId;
-    } else {
-      const wsBySub = (db.billingWorkspaces || []).find((w) => w.providerSubscriptionId === providerSubscriptionId);
-      if (wsBySub) {
-        resolvedWorkspaceId = resolvedWorkspaceId || wsBySub.id;
-        resolvedOwnerId = resolvedOwnerId || wsBySub.ownerUserId;
-        const owned = (db.communities || []).find((c) => c.ownerId === wsBySub.ownerUserId);
-        if (owned && !resolvedCommunityId) resolvedCommunityId = owned.id;
-      }
     }
   }
 
-  if (!resolvedCommunityId && resolvedOwnerId) {
-    const firstOwned = (db.communities || []).find((c) => c.ownerId === resolvedOwnerId);
-    if (firstOwned) resolvedCommunityId = firstOwned.id;
-  }
-
-  if (!resolvedCommunityId && !resolvedOwnerId) {
+  // Strict per-workspace isolation: NEVER fall back to owner's first community!
+  if (!resolvedCommunityId) {
     return {
       valid: false,
       provider: 'whop',
       statusCode: 400,
-      error: 'Unable to resolve target workspace/community from Whop metadata or pending checkout'
+      error: 'Unable to uniquely resolve target workspace/community from Whop metadata, pending checkout, or subscription ID'
     };
   }
 
@@ -595,13 +584,12 @@ export function processVerifiedPaymentEvent(
   }
 
   const db = getDatabase();
-  const targetCommId =
-    verification.communityId ||
-    (verification.ownerUserId ? db.communities.find((c) => c.ownerId === verification.ownerUserId)?.id : undefined);
+  const targetCommId = verification.communityId;
 
   if (!targetCommId || !db.communities.some((c) => c.id === targetCommId)) {
-    return { success: false, message: `Target community "${verification.communityId}" does not exist` };
+    return { success: false, message: `Target community "${verification.communityId || 'missing'}" does not exist` };
   }
+  const canonicalEventScopeKey = verification.scopeKey || `community:${targetCommId}`;
 
   if (!db.webhookEvents) db.webhookEvents = [];
 
@@ -638,9 +626,14 @@ export function processVerifiedPaymentEvent(
       eventId: verification.eventId || `evt_${Date.now()}`,
       eventType: verification.eventType || 'unknown',
       communityId: targetCommId,
-      payload: verification.rawPayload,
+      scopeKey: canonicalEventScopeKey,
+      amountUsd: verification.amountUsd,
+      currency: verification.currency,
+      paymentStatus: verification.paymentStatus,
+      payload: { ...(verification.rawPayload || {}), scope_key: canonicalEventScopeKey },
       processed: true,
       processedAt: now.toISOString(),
+      error: 'ignored_out_of_order',
       receivedAt: now.toISOString()
     });
     saveDatabase(db);
@@ -651,7 +644,32 @@ export function processVerifiedPaymentEvent(
     };
   }
 
-  if (verification.tier === 'free' || verification.status === 'canceled') {
+  if (verification.status === 'past_due') {
+    // On failed payment: keep existing Pro if already active (grace period), NEVER upgrade Free to Pro!
+    const keptTier: PlanTier =
+      existingSub.tier === 'pro' && existingSub.status !== 'pending_payment' && existingSub.status !== 'draft'
+        ? 'pro'
+        : 'free';
+    applySubscriptionUpdate({
+      communityId: targetCommId,
+      scopeKey: verification.scopeKey,
+      ownerUserId: verification.ownerUserId,
+      provider: verification.provider,
+      tier: keptTier,
+      status: 'past_due',
+      providerSubscriptionId: verification.providerSubscriptionId,
+      providerCustomerId: verification.providerCustomerId,
+      providerPlanId: verification.planId,
+      eventId: verification.eventId,
+      currentPeriodStart: verification.periodStart || existingSub.currentPeriodStart || now.toISOString(),
+      currentPeriodEnd: verification.periodEnd || existingSub.currentPeriodEnd || nextMonth.toISOString(),
+      cancelAtPeriodEnd: false,
+      amountUsd: verification.amountUsd,
+      currency: verification.currency,
+      eventTimestamp: incomingEventIso,
+      paymentStatus: 'failed'
+    });
+  } else if (verification.tier === 'free' || verification.status === 'canceled') {
     downgradeToFree(targetCommId, `Webhook event: ${verification.eventType}`, {
       cancelAtPeriodEnd: verification.cancelAtPeriodEnd,
       currentPeriodEnd: verification.periodEnd,
@@ -695,7 +713,11 @@ export function processVerifiedPaymentEvent(
     eventId: verification.eventId || `evt_${Date.now()}`,
     eventType: verification.eventType || 'unknown',
     communityId: targetCommId,
-    payload: verification.rawPayload,
+    scopeKey: canonicalEventScopeKey,
+    amountUsd: verification.amountUsd,
+    currency: verification.currency,
+    paymentStatus: verification.paymentStatus,
+    payload: { ...(verification.rawPayload || {}), scope_key: canonicalEventScopeKey },
     processed: true,
     processedAt: now.toISOString(),
     receivedAt: now.toISOString()

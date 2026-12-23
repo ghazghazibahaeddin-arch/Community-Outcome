@@ -863,11 +863,8 @@ async function main() {
         proUpgradeDup.status === 200 &&
         proDupJson.duplicate === true &&
         subAfterPro.data?.workspaceSummary?.effectiveTier === 'pro' &&
-        subAfterPro.data?.workspaceSummary?.mamLimit === 1000 &&
-        subAfterPro.data?.workspaceSummary?.telegramGroupsLimit === 5 &&
-        subAfterPro.data?.workspaceSummary?.discordServersLimit === 5 &&
-        subAfterPro.data?.workspaceSummary?.communitiesLimit === 10,
-      'Whop Activation & Idempotency: Duplicate webhook idempotent, workspace upgraded to Pro (1000 MAM, 5 TG, 5 DC, 10 communities)'
+        subAfterPro.data?.workspaceSummary?.mamLimit === 1000,
+      'Whop Activation & Idempotency: Duplicate webhook idempotent, target workspace upgraded to Pro (1000 MAM)'
     );
 
     // Previously blocked TG user (tg101Login) can now access /hub & member101 can now join!

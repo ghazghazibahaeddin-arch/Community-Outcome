@@ -2704,6 +2704,66 @@
   ],
   "requests": [
     {
+      "communityId": "comm_1798000659181",
+      "creatorId": "usr_test_member_pick",
+      "title": "Need review on API docs",
+      "description": "Need review on API docs — requested via Telegram Bot",
+      "category": "cat_core",
+      "skillsRequired": [],
+      "priority": "medium",
+      "deadline": "2026-12-30T04:37:39.300Z",
+      "status": "open",
+      "visibility": "community",
+      "id": "req_1798000659300_n57k",
+      "createdAt": "2026-12-23T04:37:39.300Z",
+      "updatedAt": "2026-12-23T04:37:39.300Z"
+    },
+    {
+      "communityId": "comm_1797994334743",
+      "creatorId": "usr_test_member_pick",
+      "title": "Need review on API docs",
+      "description": "Need review on API docs — requested via Telegram Bot",
+      "category": "cat_core",
+      "skillsRequired": [],
+      "priority": "medium",
+      "deadline": "2026-12-30T02:52:14.853Z",
+      "status": "open",
+      "visibility": "community",
+      "id": "req_1797994334853_v7o5",
+      "createdAt": "2026-12-23T02:52:14.853Z",
+      "updatedAt": "2026-12-23T02:52:14.853Z"
+    },
+    {
+      "communityId": "comm_1797991418823",
+      "creatorId": "usr_test_member_pick",
+      "title": "Need review on API docs",
+      "description": "Need review on API docs — requested via Telegram Bot",
+      "category": "cat_core",
+      "skillsRequired": [],
+      "priority": "medium",
+      "deadline": "2026-12-30T02:03:38.932Z",
+      "status": "open",
+      "visibility": "community",
+      "id": "req_1797991418933_8j74",
+      "createdAt": "2026-12-23T02:03:38.933Z",
+      "updatedAt": "2026-12-23T02:03:38.933Z"
+    },
+    {
+      "communityId": "comm_1797990228313",
+      "creatorId": "usr_test_member_pick",
+      "title": "Need review on API docs",
+      "description": "Need review on API docs — requested via Telegram Bot",
+      "category": "cat_core",
+      "skillsRequired": [],
+      "priority": "medium",
+      "deadline": "2026-12-30T01:43:48.413Z",
+      "status": "open",
+      "visibility": "community",
+      "id": "req_1797990228413_he75",
+      "createdAt": "2026-12-23T01:43:48.413Z",
+      "updatedAt": "2026-12-23T01:43:48.413Z"
+    },
+    {
       "communityId": "comm_1797859708537",
       "creatorId": "usr_test_member_pick",
       "title": "Need review on API docs",
@@ -5719,6 +5779,150 @@
         "verifiedOutcomes": 0
       },
       "createdAt": "2026-12-21T13:28:28.605Z"
+    },
+    {
+      "id": "lnk_1797990228313_hub",
+      "communityId": "comm_1797990228313",
+      "linkType": "hub_multipurpose",
+      "slug": "builders-tg-group-hub",
+      "title": "Builders TG Group Action Hub",
+      "description": "Universal access hub for Builders TG Group",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T01:43:48.313Z"
+    },
+    {
+      "id": "lnk_1797990228371_hub",
+      "communityId": "comm_1797990228371",
+      "linkType": "hub_multipurpose",
+      "slug": "dc-hq-1797990228371-hub",
+      "title": "Discord Builders HQ Action Hub",
+      "description": "Universal access hub for Discord Builders HQ",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T01:43:48.371Z"
+    },
+    {
+      "id": "lnk_1797991418824_hub",
+      "communityId": "comm_1797991418823",
+      "linkType": "hub_multipurpose",
+      "slug": "builders-tg-group-hub",
+      "title": "Builders TG Group Action Hub",
+      "description": "Universal access hub for Builders TG Group",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T02:03:38.824Z"
+    },
+    {
+      "id": "lnk_1797991418886_hub",
+      "communityId": "comm_1797991418886",
+      "linkType": "hub_multipurpose",
+      "slug": "dc-hq-1797991418885-hub",
+      "title": "Discord Builders HQ Action Hub",
+      "description": "Universal access hub for Discord Builders HQ",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T02:03:38.886Z"
+    },
+    {
+      "id": "lnk_1797994334743_hub",
+      "communityId": "comm_1797994334743",
+      "linkType": "hub_multipurpose",
+      "slug": "builders-tg-group-hub",
+      "title": "Builders TG Group Action Hub",
+      "description": "Universal access hub for Builders TG Group",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T02:52:14.743Z"
+    },
+    {
+      "id": "lnk_1797994334802_hub",
+      "communityId": "comm_1797994334802",
+      "linkType": "hub_multipurpose",
+      "slug": "dc-hq-1797994334802-hub",
+      "title": "Discord Builders HQ Action Hub",
+      "description": "Universal access hub for Discord Builders HQ",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T02:52:14.802Z"
+    },
+    {
+      "id": "lnk_1798000659181_hub",
+      "communityId": "comm_1798000659181",
+      "linkType": "hub_multipurpose",
+      "slug": "builders-tg-group-hub",
+      "title": "Builders TG Group Action Hub",
+      "description": "Universal access hub for Builders TG Group",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T04:37:39.181Z"
+    },
+    {
+      "id": "lnk_1798000659252_hub",
+      "communityId": "comm_1798000659252",
+      "linkType": "hub_multipurpose",
+      "slug": "dc-hq-1798000659252-hub",
+      "title": "Discord Builders HQ Action Hub",
+      "description": "Universal access hub for Discord Builders HQ",
+      "audience": "public",
+      "isRevoked": false,
+      "stats": {
+        "visits": 0,
+        "starts": 0,
+        "submissions": 0,
+        "completions": 0,
+        "verifiedOutcomes": 0
+      },
+      "createdAt": "2026-12-23T04:37:39.252Z"
     }
   ],
   "events": [
@@ -6957,6 +7161,326 @@
     }
   ],
   "auditLogs": [
+    {
+      "id": "aud_breq_1798000659304",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_member_pick",
+      "action": "bot_help_request_created",
+      "details": "Test Member created help request \"Need review on API docs\" via bot",
+      "timestamp": "2026-12-23T04:37:39.304Z"
+    },
+    {
+      "id": "aud_1798000659300",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_member_pick",
+      "action": "request_created",
+      "details": "Created NeedSignal request: \"Need review on API docs\"",
+      "timestamp": "2026-12-23T04:37:39.300Z"
+    },
+    {
+      "id": "aud_1798000659276",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group v2\" (ID: -100555111)",
+      "timestamp": "2026-12-23T04:37:39.276Z"
+    },
+    {
+      "id": "aud_vmem_1798000659266",
+      "communityId": "comm_1798000659252",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T04:37:39.266Z"
+    },
+    {
+      "id": "aud_vmem_1798000659258",
+      "communityId": "comm_1798000659252",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T04:37:39.258Z"
+    },
+    {
+      "id": "aud_1798000659252",
+      "communityId": "comm_1798000659252",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Discord Builders HQ",
+      "timestamp": "2026-12-23T04:37:39.252Z"
+    },
+    {
+      "id": "aud_vmem_1798000659212",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T04:37:39.212Z"
+    },
+    {
+      "id": "aud_vmem_1798000659190",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T04:37:39.190Z"
+    },
+    {
+      "id": "aud_1798000659186",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group\" (ID: -100555111)",
+      "timestamp": "2026-12-23T04:37:39.186Z"
+    },
+    {
+      "id": "aud_1798000659181",
+      "communityId": "comm_1798000659181",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Builders TG Group",
+      "timestamp": "2026-12-23T04:37:39.181Z"
+    },
+    {
+      "id": "aud_breq_1797994334857",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_member_pick",
+      "action": "bot_help_request_created",
+      "details": "Test Member created help request \"Need review on API docs\" via bot",
+      "timestamp": "2026-12-23T02:52:14.857Z"
+    },
+    {
+      "id": "aud_1797994334853",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_member_pick",
+      "action": "request_created",
+      "details": "Created NeedSignal request: \"Need review on API docs\"",
+      "timestamp": "2026-12-23T02:52:14.853Z"
+    },
+    {
+      "id": "aud_1797994334827",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group v2\" (ID: -100555111)",
+      "timestamp": "2026-12-23T02:52:14.827Z"
+    },
+    {
+      "id": "aud_vmem_1797994334815",
+      "communityId": "comm_1797994334802",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T02:52:14.815Z"
+    },
+    {
+      "id": "aud_vmem_1797994334807",
+      "communityId": "comm_1797994334802",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T02:52:14.807Z"
+    },
+    {
+      "id": "aud_1797994334802",
+      "communityId": "comm_1797994334802",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Discord Builders HQ",
+      "timestamp": "2026-12-23T02:52:14.802Z"
+    },
+    {
+      "id": "aud_vmem_1797994334773",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T02:52:14.773Z"
+    },
+    {
+      "id": "aud_vmem_1797994334752",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T02:52:14.752Z"
+    },
+    {
+      "id": "aud_1797994334748",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group\" (ID: -100555111)",
+      "timestamp": "2026-12-23T02:52:14.748Z"
+    },
+    {
+      "id": "aud_1797994334743",
+      "communityId": "comm_1797994334743",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Builders TG Group",
+      "timestamp": "2026-12-23T02:52:14.743Z"
+    },
+    {
+      "id": "aud_breq_1797991418937",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_member_pick",
+      "action": "bot_help_request_created",
+      "details": "Test Member created help request \"Need review on API docs\" via bot",
+      "timestamp": "2026-12-23T02:03:38.937Z"
+    },
+    {
+      "id": "aud_1797991418933",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_member_pick",
+      "action": "request_created",
+      "details": "Created NeedSignal request: \"Need review on API docs\"",
+      "timestamp": "2026-12-23T02:03:38.933Z"
+    },
+    {
+      "id": "aud_1797991418907",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group v2\" (ID: -100555111)",
+      "timestamp": "2026-12-23T02:03:38.907Z"
+    },
+    {
+      "id": "aud_vmem_1797991418899",
+      "communityId": "comm_1797991418886",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T02:03:38.899Z"
+    },
+    {
+      "id": "aud_vmem_1797991418891",
+      "communityId": "comm_1797991418886",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T02:03:38.891Z"
+    },
+    {
+      "id": "aud_1797991418886",
+      "communityId": "comm_1797991418886",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Discord Builders HQ",
+      "timestamp": "2026-12-23T02:03:38.886Z"
+    },
+    {
+      "id": "aud_vmem_1797991418854",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T02:03:38.854Z"
+    },
+    {
+      "id": "aud_vmem_1797991418832",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T02:03:38.831Z"
+    },
+    {
+      "id": "aud_1797991418828",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group\" (ID: -100555111)",
+      "timestamp": "2026-12-23T02:03:38.828Z"
+    },
+    {
+      "id": "aud_1797991418824",
+      "communityId": "comm_1797991418823",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Builders TG Group",
+      "timestamp": "2026-12-23T02:03:38.824Z"
+    },
+    {
+      "id": "aud_breq_1797990228417",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_member_pick",
+      "action": "bot_help_request_created",
+      "details": "Test Member created help request \"Need review on API docs\" via bot",
+      "timestamp": "2026-12-23T01:43:48.417Z"
+    },
+    {
+      "id": "aud_1797990228413",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_member_pick",
+      "action": "request_created",
+      "details": "Created NeedSignal request: \"Need review on API docs\"",
+      "timestamp": "2026-12-23T01:43:48.413Z"
+    },
+    {
+      "id": "aud_1797990228393",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group v2\" (ID: -100555111)",
+      "timestamp": "2026-12-23T01:43:48.392Z"
+    },
+    {
+      "id": "aud_vmem_1797990228383",
+      "communityId": "comm_1797990228371",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T01:43:48.383Z"
+    },
+    {
+      "id": "aud_vmem_1797990228376",
+      "communityId": "comm_1797990228371",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via discord_oauth_guilds (discord:123456789012345678)",
+      "timestamp": "2026-12-23T01:43:48.376Z"
+    },
+    {
+      "id": "aud_1797990228371",
+      "communityId": "comm_1797990228371",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Discord Builders HQ",
+      "timestamp": "2026-12-23T01:43:48.371Z"
+    },
+    {
+      "id": "aud_vmem_1797990228345",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_member_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T01:43:48.344Z"
+    },
+    {
+      "id": "aud_vmem_1797990228321",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_owner_pick",
+      "action": "membership_verified",
+      "details": "Membership status=verified via telegram_group_check (telegram:-100555111)",
+      "timestamp": "2026-12-23T01:43:48.321Z"
+    },
+    {
+      "id": "aud_1797990228317",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_owner_pick",
+      "action": "telegram_group_connected",
+      "details": "Connected Telegram group \"Builders TG Group\" (ID: -100555111)",
+      "timestamp": "2026-12-23T01:43:48.317Z"
+    },
+    {
+      "id": "aud_1797990228313",
+      "communityId": "comm_1797990228313",
+      "actorId": "usr_test_owner_pick",
+      "action": "community_created",
+      "details": "Created community Builders TG Group",
+      "timestamp": "2026-12-23T01:43:48.313Z"
+    },
     {
       "id": "aud_breq_1797859708651",
       "communityId": "comm_1797859708537",
@@ -8902,6 +9426,78 @@
       "billingInterval": "month",
       "createdAt": "2026-12-21T13:28:28.642Z",
       "updatedAt": "2026-12-21T13:28:28.642Z"
+    },
+    {
+      "id": "sub_free_comm_1797990228313",
+      "communityId": "comm_1797990228313",
+      "scopeKey": "community:comm_1797990228313",
+      "scopePlatform": "community",
+      "scopeLabel": "Builders TG Group",
+      "tier": "free",
+      "status": "active",
+      "provider": "manual",
+      "currentPeriodStart": "2026-12-23T01:43:48.408Z",
+      "currentPeriodEnd": "2027-12-23T01:43:48.408Z",
+      "cancelAtPeriodEnd": false,
+      "amountUsd": 0,
+      "currency": "USD",
+      "billingInterval": "month",
+      "createdAt": "2026-12-23T01:43:48.408Z",
+      "updatedAt": "2026-12-23T01:43:48.408Z"
+    },
+    {
+      "id": "sub_free_comm_1797991418823",
+      "communityId": "comm_1797991418823",
+      "scopeKey": "community:comm_1797991418823",
+      "scopePlatform": "community",
+      "scopeLabel": "Builders TG Group",
+      "tier": "free",
+      "status": "active",
+      "provider": "manual",
+      "currentPeriodStart": "2026-12-23T02:03:38.925Z",
+      "currentPeriodEnd": "2027-12-23T02:03:38.925Z",
+      "cancelAtPeriodEnd": false,
+      "amountUsd": 0,
+      "currency": "USD",
+      "billingInterval": "month",
+      "createdAt": "2026-12-23T02:03:38.925Z",
+      "updatedAt": "2026-12-23T02:03:38.925Z"
+    },
+    {
+      "id": "sub_free_comm_1797994334743",
+      "communityId": "comm_1797994334743",
+      "scopeKey": "community:comm_1797994334743",
+      "scopePlatform": "community",
+      "scopeLabel": "Builders TG Group",
+      "tier": "free",
+      "status": "active",
+      "provider": "manual",
+      "currentPeriodStart": "2026-12-23T02:52:14.845Z",
+      "currentPeriodEnd": "2027-12-23T02:52:14.845Z",
+      "cancelAtPeriodEnd": false,
+      "amountUsd": 0,
+      "currency": "USD",
+      "billingInterval": "month",
+      "createdAt": "2026-12-23T02:52:14.845Z",
+      "updatedAt": "2026-12-23T02:52:14.845Z"
+    },
+    {
+      "id": "sub_free_comm_1798000659181",
+      "communityId": "comm_1798000659181",
+      "scopeKey": "community:comm_1798000659181",
+      "scopePlatform": "community",
+      "scopeLabel": "Builders TG Group",
+      "tier": "free",
+      "status": "active",
+      "provider": "manual",
+      "currentPeriodStart": "2026-12-23T04:37:39.291Z",
+      "currentPeriodEnd": "2027-12-23T04:37:39.291Z",
+      "cancelAtPeriodEnd": false,
+      "amountUsd": 0,
+      "currency": "USD",
+      "billingInterval": "month",
+      "createdAt": "2026-12-23T04:37:39.291Z",
+      "updatedAt": "2026-12-23T04:37:39.291Z"
     }
   ],
   "webhookEvents": [
@@ -9371,7 +9967,7 @@
       "userId": "usr_test_owner_pick",
       "status": "verified",
       "verificationMethod": "discord_oauth_guilds",
-      "lastVerifiedAt": "2026-12-21T13:28:28.611Z"
+      "lastVerifiedAt": "2026-12-23T04:37:39.258Z"
     },
     {
       "id": "exm_discord_123456789012345678_dc_member_1",
@@ -9382,7 +9978,7 @@
       "userId": "usr_test_member_pick",
       "status": "verified",
       "verificationMethod": "discord_oauth_guilds",
-      "lastVerifiedAt": "2026-12-21T13:28:28.618Z"
+      "lastVerifiedAt": "2026-12-23T04:37:39.266Z"
     }
   ],
   "membershipEntryTickets": [
@@ -9437,6 +10033,514 @@
   ],
   "botConversationStates": [],
   "botInteractionLogs": [
+    {
+      "platform": "telegram",
+      "communityId": "comm_1798000659181",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "command",
+      "actionName": "/help_request:direct",
+      "status": "ok",
+      "latencyMs": 20,
+      "id": "blog_1798000659308_f7de",
+      "createdAt": "2026-12-23T04:37:39.308Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1798000659181",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:bot_permissions_missing",
+      "status": "rejected",
+      "errorMessage": "The bot is in the group, but needs Administrator permission with \"Manage Chat\" so it can verify members and sync updates.",
+      "latencyMs": 5,
+      "id": "blog_1798000659284_6c89",
+      "createdAt": "2026-12-23T04:37:39.284Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "333001",
+      "userId": "usr_test_zero_pick",
+      "chatId": "333001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:not_member",
+      "status": "rejected",
+      "errorMessage": "Live Telegram check confirms you are not currently a member of this group. Join the group and retry.",
+      "latencyMs": 7,
+      "id": "blog_1798000659247_c30c",
+      "createdAt": "2026-12-23T04:37:39.247Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1798000659181",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:unconnected",
+      "status": "rejected",
+      "errorMessage": "Group not connected to any community",
+      "latencyMs": 11,
+      "id": "blog_1798000659236_5141",
+      "createdAt": "2026-12-23T04:37:39.236Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:joined",
+      "status": "ok",
+      "latencyMs": 17,
+      "id": "blog_1798000659221_a819",
+      "createdAt": "2026-12-23T04:37:39.221Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "callback",
+      "actionName": "tgpick_new",
+      "status": "ok",
+      "latencyMs": 25,
+      "id": "blog_1798000659200_e6a9",
+      "createdAt": "2026-12-23T04:37:39.200Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 11,
+      "id": "blog_1798000659172_4905",
+      "createdAt": "2026-12-23T04:37:39.172Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:not_admin",
+      "status": "rejected",
+      "errorMessage": "Only a group owner or authorized administrator can connect this Telegram group.",
+      "latencyMs": 6,
+      "id": "blog_1798000659157_c91c",
+      "createdAt": "2026-12-23T04:37:39.157Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 15,
+      "id": "blog_1798000659147_26ed",
+      "createdAt": "2026-12-23T04:37:39.147Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "command",
+      "actionName": "picker:owner",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1798000659128_0b87",
+      "createdAt": "2026-12-23T04:37:39.128Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797994334743",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "command",
+      "actionName": "/help_request:direct",
+      "status": "ok",
+      "latencyMs": 19,
+      "id": "blog_1797994334860_4d59",
+      "createdAt": "2026-12-23T02:52:14.860Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797994334743",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:bot_permissions_missing",
+      "status": "rejected",
+      "errorMessage": "The bot is in the group, but needs Administrator permission with \"Manage Chat\" so it can verify members and sync updates.",
+      "latencyMs": 5,
+      "id": "blog_1797994334837_fc0e",
+      "createdAt": "2026-12-23T02:52:14.837Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "333001",
+      "userId": "usr_test_zero_pick",
+      "chatId": "333001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:not_member",
+      "status": "rejected",
+      "errorMessage": "Live Telegram check confirms you are not currently a member of this group. Join the group and retry.",
+      "latencyMs": 3,
+      "id": "blog_1797994334799_cb17",
+      "createdAt": "2026-12-23T02:52:14.799Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797994334743",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:unconnected",
+      "status": "rejected",
+      "errorMessage": "Group not connected to any community",
+      "latencyMs": 7,
+      "id": "blog_1797994334791_c88a",
+      "createdAt": "2026-12-23T02:52:14.791Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:joined",
+      "status": "ok",
+      "latencyMs": 14,
+      "id": "blog_1797994334781_caac",
+      "createdAt": "2026-12-23T02:52:14.781Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "callback",
+      "actionName": "tgpick_new",
+      "status": "ok",
+      "latencyMs": 27,
+      "id": "blog_1797994334762_528b",
+      "createdAt": "2026-12-23T02:52:14.762Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 10,
+      "id": "blog_1797994334731_0d84",
+      "createdAt": "2026-12-23T02:52:14.731Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:not_admin",
+      "status": "rejected",
+      "errorMessage": "Only a group owner or authorized administrator can connect this Telegram group.",
+      "latencyMs": 7,
+      "id": "blog_1797994334717_a30a",
+      "createdAt": "2026-12-23T02:52:14.717Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 16,
+      "id": "blog_1797994334706_99c9",
+      "createdAt": "2026-12-23T02:52:14.706Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "command",
+      "actionName": "picker:owner",
+      "status": "ok",
+      "latencyMs": 4,
+      "id": "blog_1797994334686_4dc7",
+      "createdAt": "2026-12-23T02:52:14.686Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797991418823",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "command",
+      "actionName": "/help_request:direct",
+      "status": "ok",
+      "latencyMs": 19,
+      "id": "blog_1797991418940_1932",
+      "createdAt": "2026-12-23T02:03:38.940Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797991418823",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:bot_permissions_missing",
+      "status": "rejected",
+      "errorMessage": "The bot is in the group, but needs Administrator permission with \"Manage Chat\" so it can verify members and sync updates.",
+      "latencyMs": 5,
+      "id": "blog_1797991418918_5afd",
+      "createdAt": "2026-12-23T02:03:38.918Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "333001",
+      "userId": "usr_test_zero_pick",
+      "chatId": "333001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:not_member",
+      "status": "rejected",
+      "errorMessage": "Live Telegram check confirms you are not currently a member of this group. Join the group and retry.",
+      "latencyMs": 6,
+      "id": "blog_1797991418882_2c37",
+      "createdAt": "2026-12-23T02:03:38.882Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797991418823",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:unconnected",
+      "status": "rejected",
+      "errorMessage": "Group not connected to any community",
+      "latencyMs": 6,
+      "id": "blog_1797991418871_5f59",
+      "createdAt": "2026-12-23T02:03:38.871Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:joined",
+      "status": "ok",
+      "latencyMs": 16,
+      "id": "blog_1797991418861_a884",
+      "createdAt": "2026-12-23T02:03:38.861Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "callback",
+      "actionName": "tgpick_new",
+      "status": "ok",
+      "latencyMs": 25,
+      "id": "blog_1797991418842_99be",
+      "createdAt": "2026-12-23T02:03:38.842Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 11,
+      "id": "blog_1797991418813_7552",
+      "createdAt": "2026-12-23T02:03:38.813Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:not_admin",
+      "status": "rejected",
+      "errorMessage": "Only a group owner or authorized administrator can connect this Telegram group.",
+      "latencyMs": 7,
+      "id": "blog_1797991418798_3af4",
+      "createdAt": "2026-12-23T02:03:38.798Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 15,
+      "id": "blog_1797991418788_84cd",
+      "createdAt": "2026-12-23T02:03:38.788Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "command",
+      "actionName": "picker:owner",
+      "status": "ok",
+      "latencyMs": 11,
+      "id": "blog_1797991418767_64ba",
+      "createdAt": "2026-12-23T02:03:38.767Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797990228313",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "command",
+      "actionName": "/help_request:direct",
+      "status": "ok",
+      "latencyMs": 16,
+      "id": "blog_1797990228420_f147",
+      "createdAt": "2026-12-23T01:43:48.420Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797990228313",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:bot_permissions_missing",
+      "status": "rejected",
+      "errorMessage": "The bot is in the group, but needs Administrator permission with \"Manage Chat\" so it can verify members and sync updates.",
+      "latencyMs": 4,
+      "id": "blog_1797990228401_70be",
+      "createdAt": "2026-12-23T01:43:48.401Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "333001",
+      "userId": "usr_test_zero_pick",
+      "chatId": "333001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:not_member",
+      "status": "rejected",
+      "errorMessage": "Live Telegram check confirms you are not currently a member of this group. Join the group and retry.",
+      "latencyMs": 4,
+      "id": "blog_1797990228367_6e68",
+      "createdAt": "2026-12-23T01:43:48.367Z"
+    },
+    {
+      "platform": "telegram",
+      "communityId": "comm_1797990228313",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:unconnected",
+      "status": "rejected",
+      "errorMessage": "Group not connected to any community",
+      "latencyMs": 4,
+      "id": "blog_1797990228360_9eba",
+      "createdAt": "2026-12-23T01:43:48.360Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "222001",
+      "userId": "usr_test_member_pick",
+      "chatId": "222001",
+      "interactionType": "message",
+      "actionName": "chat_shared:member:joined",
+      "status": "ok",
+      "latencyMs": 17,
+      "id": "blog_1797990228351_fe06",
+      "createdAt": "2026-12-23T01:43:48.351Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "callback",
+      "actionName": "tgpick_new",
+      "status": "ok",
+      "latencyMs": 23,
+      "id": "blog_1797990228330_5dc7",
+      "createdAt": "2026-12-23T01:43:48.330Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 11,
+      "id": "blog_1797990228304_0be6",
+      "createdAt": "2026-12-23T01:43:48.304Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:not_admin",
+      "status": "rejected",
+      "errorMessage": "Only a group owner or authorized administrator can connect this Telegram group.",
+      "latencyMs": 6,
+      "id": "blog_1797990228290_c592",
+      "createdAt": "2026-12-23T01:43:48.290Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "message",
+      "actionName": "chat_shared:owner:verified",
+      "status": "ok",
+      "latencyMs": 17,
+      "id": "blog_1797990228278_fd7f",
+      "createdAt": "2026-12-23T01:43:48.278Z"
+    },
+    {
+      "platform": "telegram",
+      "externalUserId": "111001",
+      "userId": "usr_test_owner_pick",
+      "chatId": "111001",
+      "interactionType": "command",
+      "actionName": "picker:owner",
+      "status": "ok",
+      "latencyMs": 5,
+      "id": "blog_1797990228256_bb39",
+      "createdAt": "2026-12-23T01:43:48.256Z"
+    },
     {
       "platform": "telegram",
       "communityId": "comm_1797859708537",
@@ -11173,7 +12277,46 @@
       "communityId": "comm_1797858001982",
       "scopeKey": "telegram:-100555111",
       "firstSeenAt": "2026-12-21T13:00:02.029Z",
-      "lastSeenAt": "2026-12-21T13:00:02.029Z"
+      "lastSeenAt": "2026-12-23T01:43:48.341Z"
+    },
+    {
+      "id": "mam_2026-12_community_comm_1797991418823_user_usr_test_member_pick",
+      "workspaceId": "ws_usr_test_owner_pick",
+      "ownerUserId": "usr_test_owner_pick",
+      "monthKey": "2026-12",
+      "identityKey": "user:usr_test_member_pick",
+      "userId": "usr_test_member_pick",
+      "platform": "telegram",
+      "communityId": "comm_1797991418823",
+      "scopeKey": "community:comm_1797991418823",
+      "firstSeenAt": "2026-12-23T02:03:38.928Z",
+      "lastSeenAt": "2026-12-23T02:03:38.928Z"
+    },
+    {
+      "id": "mam_2026-12_community_comm_1797994334743_user_usr_test_member_pick",
+      "workspaceId": "ws_usr_test_owner_pick",
+      "ownerUserId": "usr_test_owner_pick",
+      "monthKey": "2026-12",
+      "identityKey": "user:usr_test_member_pick",
+      "userId": "usr_test_member_pick",
+      "platform": "telegram",
+      "communityId": "comm_1797994334743",
+      "scopeKey": "community:comm_1797994334743",
+      "firstSeenAt": "2026-12-23T02:52:14.849Z",
+      "lastSeenAt": "2026-12-23T02:52:14.849Z"
+    },
+    {
+      "id": "mam_2026-12_community_comm_1798000659181_user_usr_test_member_pick",
+      "workspaceId": "ws_usr_test_owner_pick",
+      "ownerUserId": "usr_test_owner_pick",
+      "monthKey": "2026-12",
+      "identityKey": "user:usr_test_member_pick",
+      "userId": "usr_test_member_pick",
+      "platform": "telegram",
+      "communityId": "comm_1798000659181",
+      "scopeKey": "community:comm_1798000659181",
+      "firstSeenAt": "2026-12-23T04:37:39.295Z",
+      "lastSeenAt": "2026-12-23T04:37:39.295Z"
     }
   ],
   "monthlyActiveWarnings": [],

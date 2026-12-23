@@ -21,7 +21,12 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Share2,
   ShieldCheck,
+  Sparkles,
+  Target,
+  Trophy,
+  User as UserIcon,
   Vote,
   X
 } from 'lucide-react';
@@ -29,12 +34,14 @@ import {
   Commitment,
   Community,
   CommunityEvent,
+  CommunityExperienceState,
   CommunityMembership,
   Contribution,
   Language,
   NeedSignalRequest,
   NotificationItem,
   Offer,
+  PersonalGoal,
   PlanTask,
   Poll,
   User
@@ -82,7 +89,7 @@ interface AgentMessage {
   timestamp: string;
 }
 
-type MiniTab = 'agent' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'inbox';
+type MiniTab = 'agent' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'play' | 'me' | 'inbox';
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -216,6 +223,11 @@ export default function TelegramMiniAppPage() {
   const [events, setEvents] = useState<CommunityEvent[]>([]);
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [personalGoals, setPersonalGoals] = useState<PersonalGoal[]>([]);
+  const [experienceState, setExperienceState] = useState<CommunityExperienceState | null>(null);
+  const [quickGoalTitle, setQuickGoalTitle] = useState('');
+  const [qotdDraft, setQotdDraft] = useState('');
+  const [miniRefUrl, setMiniRefUrl] = useState('');
 
   const [isBooting, setIsBooting] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -322,6 +334,8 @@ export default function TelegramMiniAppPage() {
       setEvents((d.events || []).filter((e: CommunityEvent) => !effectiveCommId || e.communityId === effectiveCommId));
       setCommitments((d.commitments || []).filter((c: Commitment) => !effectiveCommId || c.communityId === effectiveCommId));
       setNotifications(Array.isArray(d.notifications) ? d.notifications : []);
+      setPersonalGoals(Array.isArray(d.personalGoals) ? d.personalGoals : []);
+      setExperienceState(d.experienceState || null);
       setAuthError(null);
     } catch (err: any) {
       setAuthError(err?.message || 'Network error loading workspace');
@@ -1786,6 +1800,262 @@ export default function TelegramMiniAppPage() {
       );
     }
 
+    if (tabToRender === 'play') {
+      const checkedIn = Boolean(experienceState?.myCheckInToday);
+      const streak = experienceState?.myStreakCount || 0;
+      const qotd = experienceState?.qotd || null;
+      const challenges = experienceState?.challenges || [];
+      return (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <Sparkles className="h-4 w-4 text-amber-400" />
+                <span>{isAr ? 'تسجيل الحضور اليومي' : 'Daily Check-In'}</span>
+              </div>
+              <span className="text-[11px] font-mono text-amber-300">
+                🔥 {streak} {isAr ? 'يوم' : 'streak'}
+              </span>
+            </div>
+            {!activeCommunity ? (
+              <p className="text-xs text-slate-400">
+                {isAr ? 'انضم إلى مجتمع لتفعيل التحديات والحضور اليومي.' : 'Join a community to use Check-In, QOTD & Challenges.'}
+              </p>
+            ) : (
+              <button
+                type="button"
+                disabled={checkedIn}
+                onClick={() =>
+                  callAction(
+                    'experience_check_in',
+                    { communityId: activeCommunity.id },
+                    isAr ? 'تم تسجيل حضورك اليومي!' : 'Checked in for today!'
+                  )
+                }
+                className={`w-full rounded-lg px-3.5 py-2.5 text-xs font-semibold min-h-[42px] ${
+                  checkedIn ? 'bg-emerald-950/50 border border-emerald-700/50 text-emerald-300' : 'bg-indigo-600 text-white'
+                }`}
+              >
+                {checkedIn
+                  ? isAr ? '✅ تم تسجيل الحضور اليوم' : '✅ Checked in Today'
+                  : isAr ? 'سجّل حضورك اليوم' : 'Check In Now'}
+              </button>
+            )}
+          </div>
+
+          {activeCommunity && qotd && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+              <div className="text-xs font-bold text-white">{isAr ? 'سؤال اليوم (QOTD)' : 'Question of the Day'}</div>
+              <p className="text-xs text-slate-300">
+                {isAr && qotd.prompt.promptAr ? qotd.prompt.promptAr : qotd.prompt.prompt}
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={qotdDraft}
+                  onChange={(e) => setQotdDraft(e.target.value)}
+                  placeholder={isAr ? 'اكتب إجابتك...' : 'Write your answer...'}
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!qotdDraft.trim()) return;
+                    const ok = await callAction(
+                      'experience_submit_qotd',
+                      { communityId: activeCommunity.id, answer: qotdDraft.trim() },
+                      isAr ? 'تم حفظ إجابتك!' : 'QOTD answer saved!'
+                    );
+                    if (ok) setQotdDraft('');
+                  }}
+                  className="rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
+                >
+                  {isAr ? 'إرسال' : 'Post'}
+                </button>
+              </div>
+              {qotd.myResponse && (
+                <div className="text-[11px] text-emerald-300">
+                  {isAr ? `إجابتك: "${qotd.myResponse.answer}"` : `Your answer: "${qotd.myResponse.answer}"`}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeCommunity && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <Trophy className="h-4 w-4 text-amber-400" />
+                <span>{isAr ? `التحديات النشطة (${challenges.length})` : `Active Challenges (${challenges.length})`}</span>
+              </div>
+              {challenges.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  {isAr ? 'لا توجد تحديات نشطة حالياً.' : 'No active challenges right now.'}
+                </p>
+              ) : (
+                challenges.map((item) => {
+                  const ch = item.challenge;
+                  const pct = Math.min(100, item.progressPct || 0);
+                  return (
+                    <div key={ch.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-white">{isAr && ch.titleAr ? ch.titleAr : ch.title}</span>
+                        <span className="font-mono text-amber-300">{pct}%</span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                        <div className="h-full bg-amber-400" style={{ width: `${pct}%` }} />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-mono text-slate-400">
+                          {item.currentProgress || 0}/{ch.targetCount}
+                        </span>
+                        <Link href={`/challenge/${encodeURIComponent(ch.id)}`} className="text-sky-400 hover:underline">
+                          {isAr ? 'مشاركة التحدي' : 'Share Challenge'}
+                        </Link>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (tabToRender === 'me') {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const passportLink = authUser ? `${origin}/p/${encodeURIComponent(authUser.id)}` : '';
+      return (
+        <div className="space-y-4">
+          {authUser && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Award className="h-4 w-4 text-emerald-400" />
+                  <span>{authUser.passport?.displayName || authUser.name}</span>
+                </div>
+                <Link href={`/p/${authUser.id}`} className="text-[11px] text-sky-400 hover:underline">
+                  {isAr ? 'فتح الجواز' : 'Open Passport'}
+                </Link>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard?.writeText(passportLink);
+                      setFeedback({ type: 'success', text: isAr ? 'تم نسخ رابط جواز السفر!' : 'Passport link copied!' });
+                    } catch {
+                      setFeedback({ type: 'error', text: isAr ? 'تعذّر النسخ.' : 'Copy failed.' });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-[11px] font-semibold text-white min-h-[38px]"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{isAr ? 'نسخ رابط جوازي' : 'Copy Passport Link'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch('/api/referrals', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ targetType: 'platform', targetId: 'platform' })
+                      });
+                      const json = (await res.json()) as any;
+                      if (json.success && json.data?.shareUrl) {
+                        setMiniRefUrl(json.data.shareUrl);
+                        await navigator.clipboard?.writeText(json.data.shareUrl).catch(() => {});
+                        setFeedback({ type: 'success', text: isAr ? 'تم إنشاء رابط الإحالة ونسخه!' : 'Referral link copied!' });
+                      }
+                    } catch {
+                      setFeedback({ type: 'error', text: isAr ? 'تعذّر إنشاء الرابط.' : 'Could not create link.' });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-[11px] font-semibold text-white min-h-[38px]"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>{isAr ? 'رابط دعوة مجاني' : 'Free Referral Link'}</span>
+                </button>
+              </div>
+              {miniRefUrl && (
+                <div className="text-[10px] font-mono text-slate-400 break-all rounded bg-slate-950 border border-slate-800 p-2">
+                  {miniRefUrl}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Target className="h-4 w-4 text-indigo-400" />
+              <span>{isAr ? `أهدافي الشخصية (${personalGoals.length})` : `Personal Goals (${personalGoals.length})`}</span>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={quickGoalTitle}
+                onChange={(e) => setQuickGoalTitle(e.target.value)}
+                placeholder={isAr ? 'أضف هدفاً سريعاً...' : 'Add a personal goal...'}
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!quickGoalTitle.trim()) return;
+                  const ok = await callAction(
+                    'create_personal_goal',
+                    { title: quickGoalTitle.trim() },
+                    isAr ? 'تمت إضافة الهدف!' : 'Goal added!'
+                  );
+                  if (ok) setQuickGoalTitle('');
+                }}
+                className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
+              >
+                {isAr ? 'إضافة' : 'Add'}
+              </button>
+            </div>
+            {personalGoals.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                {isAr ? 'لا توجد أهداف شخصية بعد.' : 'No personal goals yet.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {personalGoals.slice(0, 6).map((g) => (
+                  <div key={g.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-white">{g.title}</span>
+                      <span className="font-mono text-indigo-300">{g.progressPct}%</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div className="h-full bg-indigo-500" style={{ width: `${g.progressPct}%` }} />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        callAction(
+                          'update_personal_goal',
+                          { goalId: g.id, status: g.status === 'completed' ? 'active' : 'completed' },
+                          g.status === 'completed'
+                            ? isAr ? 'تمت إعادة فتح الهدف.' : 'Goal reopened.'
+                            : isAr ? 'أحسنت! تم الإنجاز.' : 'Goal completed!'
+                        )
+                      }
+                      className="text-[11px] font-semibold text-emerald-300"
+                    >
+                      {g.status === 'completed'
+                        ? isAr ? 'إعادة فتح' : 'Reopen'
+                        : isAr ? 'تحديد كمكتمل' : 'Mark Completed'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     // Inbox, Commitments & Passport
     return (
       <div className="space-y-4">
@@ -1889,6 +2159,8 @@ export default function TelegramMiniAppPage() {
     },
     { id: 'polls' as const, icon: Vote, label: isAr ? 'تصويت' : 'Polls' },
     { id: 'events' as const, icon: Calendar, label: isAr ? 'فعاليات' : 'Events' },
+    { id: 'play' as const, icon: Trophy, label: isAr ? 'تحديات' : 'Play' },
+    { id: 'me' as const, icon: UserIcon, label: isAr ? 'أهدافي' : 'Me' },
     {
       id: 'inbox' as const,
       icon: Bell,
@@ -2130,7 +2402,7 @@ export default function TelegramMiniAppPage() {
 
               {/* Synced Live Community Workspace Tabs */}
               <div className={activeTab === 'agent' ? 'hidden lg:block' : 'block'}>
-                <div className="hidden lg:grid lg:grid-cols-6 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 text-[11px] font-semibold mb-3">
+                <div className="hidden lg:grid lg:grid-cols-4 xl:grid-cols-8 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 text-[11px] font-semibold mb-3">
                   {navItems
                     .filter((item) => item.id !== 'agent')
                     .map((item) => {
@@ -2164,7 +2436,7 @@ export default function TelegramMiniAppPage() {
           aria-label={isAr ? 'التنقل السريع' : 'Mini App Navigation'}
           className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-1 py-1"
         >
-          <div className="grid grid-cols-7 gap-0.5 max-w-xl mx-auto">
+          <div className="flex overflow-x-auto gap-0.5 max-w-xl mx-auto no-scrollbar">
             {navItems.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -2173,12 +2445,12 @@ export default function TelegramMiniAppPage() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium min-h-[48px] transition-colors ${
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 px-2.5 text-[10px] font-medium min-h-[48px] shrink-0 transition-colors ${
                     active ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate max-w-full px-0.5">{tab.label}</span>
+                  <span className="whitespace-nowrap">{tab.label}</span>
                 </button>
               );
             })}

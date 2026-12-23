@@ -89,7 +89,7 @@ export async function POST(req: NextRequest, _context?: any) {
     const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
     if (
       token &&
-      (reply.method === 'sendMessage' || reply.method === 'editMessageText') &&
+      (reply.method === 'sendMessage' || reply.method === 'editMessageText' || reply.method === 'answerInlineQuery') &&
       !reply.duplicate
     ) {
       const dispatched = await dispatchTelegramReply(token, reply, env);

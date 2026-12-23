@@ -37,17 +37,17 @@ export const MAX_COMMUNITIES_FREE = 1;
 export const MAX_COMMUNITIES_PRO = 10;
 
 /**
- * Static workspace plan definitions matching the exact specification:
+ * Static workspace plan definitions (STRICT PER-WORKSPACE INDEPENDENT BILLING):
+ * Every Telegram group, Discord server, and community operates as an independent workspace
+ * with its own subscription, entitlements, MAM count, payment history, and renewal.
  * 1. FREE ($0):
- *    - 100 Monthly Active Members (MAM) across owner workspace
- *    - 1 Telegram group, 1 Discord server, 1 community
+ *    - 100 Monthly Active Members (MAM) per workspace
  *    - Core platform & bot features, "Powered by Community OS" badge
  * 2. COMMUNITY PRO (live pricing fetched from Whop SDK @ plan_EnLTk9EEABS5m; fallback marked fallback_unverified):
- *    - 1,000 Monthly Active Members (MAM) across owner workspace
- *    - 5 Telegram groups, 5 Discord servers, up to 10 communities (unified or separate mode)
+ *    - 1,000 Monthly Active Members (MAM) per workspace
  *    - Scheduled publishing, automations, analytics/TrustGraph/Shield, custom branding (badge removed)
  *    - API keys, outbound webhooks, CSV exports, audit logs, advanced workflows/permissions
- * All members remain free. Only community owners pay.
+ * All members remain free ($0). Only workspace owners pay when upgrading a specific workspace.
  */
 export const PLAN_DEFINITIONS: Record<PlanTier, PlanEntitlements> = {
   free: {

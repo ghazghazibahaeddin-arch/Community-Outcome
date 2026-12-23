@@ -276,6 +276,35 @@ export async function sendTelegramDirectMessage(
   return { ok: Boolean(res.ok), error: res.description, needsBotStart };
 }
 
+/**
+ * Minimal Discord Bot Permissions Bitfield (311653690432):
+ * - ADD_REACTIONS (1 << 6)
+ * - VIEW_CHANNEL (1 << 10)
+ * - SEND_MESSAGES (1 << 11)
+ * - MANAGE_MESSAGES (1 << 13)
+ * - EMBED_LINKS (1 << 14)
+ * - ATTACH_FILES (1 << 15)
+ * - READ_MESSAGE_HISTORY (1 << 16)
+ * - MANAGE_ROLES (1 << 28) — optional auto role sync
+ * - USE_APPLICATION_COMMANDS (1 << 31)
+ * - CREATE_PUBLIC_THREADS (1 << 35)
+ * - SEND_MESSAGES_IN_THREADS (1 << 38)
+ * Intentionally excludes ADMINISTRATOR, MANAGE_GUILD, VIEW_AUDIT_LOG, SEND_TTS_MESSAGES, KICK_MEMBERS, BAN_MEMBERS.
+ */
+export const DISCORD_BOT_PERMISSIONS_INT = (
+  (BigInt(1) << BigInt(6)) |
+  (BigInt(1) << BigInt(10)) |
+  (BigInt(1) << BigInt(11)) |
+  (BigInt(1) << BigInt(13)) |
+  (BigInt(1) << BigInt(14)) |
+  (BigInt(1) << BigInt(15)) |
+  (BigInt(1) << BigInt(16)) |
+  (BigInt(1) << BigInt(28)) |
+  (BigInt(1) << BigInt(31)) |
+  (BigInt(1) << BigInt(35)) |
+  (BigInt(1) << BigInt(38))
+).toString();
+
 const DISCORD_REQUIRED_PERM_BITS: Array<{ flag: bigint; label: string }> = [
   { flag: BigInt(1024), label: 'View Channels' },
   { flag: BigInt(2048), label: 'Send Messages' },

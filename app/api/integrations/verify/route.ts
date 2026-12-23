@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { BotReadinessChecklist, IntegrationCheckResult } from '@/lib/types';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { getAuthenticatedUserFromRequest, getUserRoleInCommunity } from '@/lib/services/auth';
-import { computeBotReadinessChecklist } from '@/lib/services/botDomainService';
+import { computeBotReadinessChecklist, DISCORD_BOT_PERMISSIONS_INT } from '@/lib/services/botDomainService';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { safeParseJsonBody } from '@/lib/services/validation';
@@ -105,7 +105,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
 
         const botUser = (await apiRes.json()) as any;
-        const inviteUrl = `${(env.DISCORD_OAUTH_BASE_URL || 'https://discord.com').trim().replace(/\/$/, '')}/api/oauth2/authorize?client_id=${appId}&permissions=277025774752&scope=bot%20applications.commands`;
+        const inviteUrl = `${(env.DISCORD_OAUTH_BASE_URL || 'https://discord.com').trim().replace(/\/$/, '')}/api/oauth2/authorize?client_id=${appId}&permissions=${DISCORD_BOT_PERMISSIONS_INT}&scope=bot%20applications.commands`;
         const targetServerId = (serverId || targetCommunity?.discordConfig?.serverId || '').trim();
 
         let botInGroup = false;

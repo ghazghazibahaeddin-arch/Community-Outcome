@@ -14,7 +14,12 @@ async function authenticateApiKey(req: NextRequest, env: CloudflareEnv) {
   if (!apiKey) {
     return { error: NextResponse.json({ success: false, error: 'Invalid or revoked API key' }, { status: 401 }) };
   }
-  const ent = verifyCommunityEntitlement(apiKey.communityId, 'api_webhooks');
+  const ent = verifyCommunityEntitlement(
+    apiKey.communityId,
+    'api_webhooks',
+    undefined,
+    apiKey.scopeKey ? { scopeKey: apiKey.scopeKey } : undefined
+  );
   if (!ent.allowed) {
     return {
       error: NextResponse.json(

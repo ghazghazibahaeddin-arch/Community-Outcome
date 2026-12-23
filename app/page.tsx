@@ -100,6 +100,7 @@ import {
   MutualAttestation,
   Dispute,
   OutcomePortfolioItem,
+  PersonalGoal,
   OutcomeRecord,
   KnowledgeArticle,
   TrustedSourceCard,
@@ -157,7 +158,7 @@ export default function HomePage() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('owner');
   const [ownerSection, setOwnerSection] = useState<'operations' | 'connect'>('operations');
   const [memberSubTab, setMemberSubTab] = useState<
-    'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
+    'personal' | 'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
   >('inbox');
   const explicitTabRef = React.useRef<boolean>(false);
   const explicitWorkspaceIntentRef = React.useRef<'owner' | 'member' | null>(null);
@@ -205,6 +206,7 @@ export default function HomePage() {
   const [attestations, setAttestations] = useState<MutualAttestation[]>([]);
   const [disputes, setDisputes] = useState<Dispute[]>([]);
   const [portfolioItems, setPortfolioItems] = useState<OutcomePortfolioItem[]>([]);
+  const [personalGoals, setPersonalGoals] = useState<PersonalGoal[]>([]);
   const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([]);
   const [links, setLinks] = useState<CommunityLink[]>([]);
   const [knowledge, setKnowledge] = useState<KnowledgeArticle[]>([]);
@@ -711,6 +713,7 @@ export default function HomePage() {
         setAttestations(d.attestations || []);
         setDisputes(d.disputes || []);
         setPortfolioItems(d.portfolioItems || []);
+        setPersonalGoals(d.personalGoals || []);
         setOutcomes(d.outcomes || []);
         setLinks(d.links || []);
         setKnowledge(d.knowledge || []);
@@ -1364,6 +1367,7 @@ export default function HomePage() {
                 commitments={commitments}
                 contributions={contributions}
                 portfolioItems={portfolioItems}
+                personalGoals={personalGoals}
                 notifications={notifications}
                 identityChallenges={identityChallenges}
                 lang={lang}
@@ -1777,6 +1781,7 @@ export default function HomePage() {
                       currentUser={currentUser}
                       currentUserRole={currentUserRole}
                       entitlements={entitlements}
+                      activeScopeKey={activeScopeKey}
                       lang={lang}
                       onRefresh={() => fetchData(currentCommunityId)}
                     />
@@ -1830,7 +1835,7 @@ export default function HomePage() {
                         id: 'comm_preview',
                         name: lang === 'ar' ? 'معاينة خطط المنصة' : 'Platform Billing Overview',
                         slug: 'preview',
-                        description: 'Free for members forever; owners upgrade per server or group.',
+                        description: 'Free for members forever; each Telegram group and Discord server is an independent workspace with its own optional Pro subscription.',
                         category: 'Development',
                         avatar: '',
                         coverImage: '',

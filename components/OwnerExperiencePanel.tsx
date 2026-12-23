@@ -18,6 +18,7 @@ interface OwnerExperiencePanelProps {
   experienceState: CommunityExperienceState | null;
   activeMembers: User[];
   isPro: boolean;
+  activeScopeKey?: string;
   lang: Language;
   onRefresh: () => void;
   onOpenBilling?: () => void;
@@ -28,6 +29,7 @@ export const OwnerExperiencePanel: React.FC<OwnerExperiencePanelProps> = ({
   experienceState,
   activeMembers,
   isPro,
+  activeScopeKey = '',
   lang,
   onRefresh,
   onOpenBilling
@@ -105,7 +107,14 @@ export const OwnerExperiencePanel: React.FC<OwnerExperiencePanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ action, payload: { communityId: community.id, ...payload } })
+        body: JSON.stringify({
+          action,
+          payload: {
+            communityId: community.id,
+            ...(activeScopeKey ? { scopeKey: activeScopeKey } : {}),
+            ...payload
+          }
+        })
       });
       const json = (await res.json()) as any;
       if (!res.ok || !json.success) {

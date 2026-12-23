@@ -37,7 +37,7 @@ import {
   verifyCsrfProtection
 } from '@/lib/services/securityConfig';
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
-import { safeParseJsonBody, sanitizeUrlList, validateEvidenceUrl } from '@/lib/services/validation';
+import { isValidHttpUrl, safeParseJsonBody, sanitizeUrlList, validateEvidenceUrl } from '@/lib/services/validation';
 import {
   broadcastCommunityAlert,
   computeBotReadinessChecklist,
@@ -546,8 +546,9 @@ export async function GET(req: NextRequest, _context?: any) {
         attestations: db.attestations.filter((a) => inTenantScope(a.communityId)),
         outcomes: db.outcomes.filter((o) => inTenantScope(o.communityId)),
         portfolioItems: (db.portfolioItems || []).filter(
-          (p) => scopedUserIds.has(p.userId) && (p.userId === authUser.id || p.isPublic)
+          (p) => p.userId === authUser.id || (scopedUserIds.has(p.userId) && p.isPublic)
         ),
+        personalGoals: dbOperations.getPersonalGoalsForUser(authUser.id),
         events: db.events.filter((e) => inTenantScope(e.communityId)),
         announcements: communityId ? dbOperations.getAnnouncements(communityId).filter((a) => inTenantScope(a.communityId)) : [],
         inviteCodes,
@@ -2748,7 +2749,12 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        const proAutoCheck = verifyCommunityEntitlement(kit.communityId, 'advanced_automations');
+        const proAutoCheck = verifyCommunityEntitlement(
+          kit.communityId,
+          'advanced_automations',
+          undefined,
+          (payload?.scopeKey || kit.scopeKey) ? { scopeKey: String(payload?.scopeKey || kit.scopeKey) } : undefined
+        );
         if (!proAutoCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proAutoCheck.reason, upgradeUrl: proAutoCheck.upgradeUrl },
@@ -3135,7 +3141,12 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         const incomingUpdates = (payload.updates || payload.config || {}) as Record<string, any>;
         if (incomingUpdates.branding !== undefined) {
-          const proBrandCheck = verifyCommunityEntitlement(commId, 'custom_branding');
+          const proBrandCheck = verifyCommunityEntitlement(
+            commId,
+            'custom_branding',
+            undefined,
+            payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+          );
           if (!proBrandCheck.allowed) {
             return NextResponse.json(
               { success: false, error: proBrandCheck.reason, upgradeUrl: proBrandCheck.upgradeUrl },
@@ -4092,6 +4103,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         result = dbOperations.createScheduledPost({
           communityId: commId,
+          scopeKey: payload?.scopeKey ? String(payload.scopeKey) : undefined,
           authorId: authUser!.id,
           title: payload.title,
           message: payload.message,
@@ -4123,7 +4135,12 @@ export async function POST(req: NextRequest, _context?: any) {
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
           return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 });
         }
-        const proSchedCheck = verifyCommunityEntitlement(commId, 'scheduled_publishing');
+        const proSchedCheck = verifyCommunityEntitlement(
+          commId,
+          'scheduled_publishing',
+          undefined,
+          payload?.scopeKey ? { scopeKey: String(payload.scopeKey) } : undefined
+        );
         if (!proSchedCheck.allowed) {
           return NextResponse.json(
             { success: false, error: proSchedCheck.reason, upgradeUrl: proSchedCheck.upgradeUrl },
@@ -4160,6 +4177,7 @@ export async function POST(req: NextRequest, _context?: any) {
         }
         result = dbOperations.createCommunityApiKey({
           communityId: commId,
+          scopeKey: payload?.scopeKey ? String(payload.scopeKey) : undefined,
           name: payload.name,
           createdBy: authUser!.id,
           scopes: payload.scopes
@@ -4207,6 +4225,7 @@ export async function POST(req: NextRequest, _context?: any) {
         const hookRes = dbOperations.createOutboundWebhook(
           {
             communityId: commId,
+            scopeKey: payload?.scopeKey ? String(payload.scopeKey) : undefined,
             name: payload.name,
             url: payload.url,
             events: payload.events,
@@ -4809,6 +4828,7 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'experience_owner_create_challenge': {
         const res = createOwnerChallenge({
           communityId: String(payload.communityId || ''),
+          scopeKey: payload?.scopeKey ? String(payload.scopeKey) : undefined,
           actorId: authUser!.id,
           title: String(payload.title || ''),
           titleAr: payload.titleAr ? String(payload.titleAr) : undefined,
@@ -4834,6 +4854,7 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'experience_owner_create_team': {
         const res = createOwnerCommunityTeam({
           communityId: String(payload.communityId || ''),
+          scopeKey: payload?.scopeKey ? String(payload.scopeKey) : undefined,
           actorId: authUser!.id,
           name: String(payload.name || ''),
           nameAr: payload.nameAr ? String(payload.nameAr) : undefined,
@@ -4853,12 +4874,13 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'experience_owner_create_badge': {
         const res = createOwnerCustomBadge({
           communityId: String(payload.communityId || ''),
+          scopeKey: payload?.scopeKey ? String(payload.scopeKey) : undefined,
           actorId: authUser!.id,
           title: String(payload.title || ''),
           titleAr: payload.titleAr ? String(payload.titleAr) : undefined,
           description: String(payload.description || ''),
           icon: payload.icon ? String(payload.icon) : undefined,
-          criteriaType: payload.criteriaType || 'custom_award',
+          criteriaType: payload.criteriaType || 'manual_award',
           threshold: payload.threshold ? Number(payload.threshold) : undefined
         });
         if (!res.ok) {
@@ -4889,7 +4911,11 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'experience_export_report': {
-        const res = exportCommunityExperienceCsv(String(payload.communityId || ''), authUser!.id);
+        const res = exportCommunityExperienceCsv(
+          String(payload.communityId || ''),
+          authUser!.id,
+          payload?.scopeKey ? String(payload.scopeKey) : undefined
+        );
         if (!res.ok) {
           return NextResponse.json(
             { success: false, error: res.error, upgradeUrl: res.upgradeUrl },
@@ -4897,6 +4923,129 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
         result = res;
+        break;
+      }
+
+      // --- FREE PERSONAL WORKSPACE: GOALS & PORTFOLIO (NO COMMUNITY REQUIRED) ---
+      case 'create_personal_goal': {
+        const title = String(payload.title || '').trim();
+        if (title.length < 2) {
+          return NextResponse.json({ success: false, error: 'Goal title is required (min 2 chars).' }, { status: 400 });
+        }
+        const safeEvidence =
+          payload.evidenceUrl && isValidHttpUrl(String(payload.evidenceUrl))
+            ? String(payload.evidenceUrl).trim()
+            : undefined;
+        result = dbOperations.createPersonalGoal({
+          userId: authUser!.id,
+          title,
+          description: payload.description ? String(payload.description) : undefined,
+          targetDate: payload.targetDate ? String(payload.targetDate) : undefined,
+          steps: Array.isArray(payload.steps) ? payload.steps.map(String) : undefined,
+          notes: payload.notes ? String(payload.notes) : undefined,
+          evidenceUrl: safeEvidence
+        });
+        break;
+      }
+
+      case 'toggle_personal_goal_step': {
+        const goal = dbOperations.togglePersonalGoalStep(
+          authUser!.id,
+          String(payload.goalId || ''),
+          String(payload.stepId || '')
+        );
+        if (!goal) {
+          return NextResponse.json({ success: false, error: 'Goal or step not found' }, { status: 404 });
+        }
+        result = goal;
+        break;
+      }
+
+      case 'update_personal_goal': {
+        const safeEvidence =
+          payload.evidenceUrl === ''
+            ? ''
+            : payload.evidenceUrl && isValidHttpUrl(String(payload.evidenceUrl))
+              ? String(payload.evidenceUrl).trim()
+              : undefined;
+        const goal = dbOperations.updatePersonalGoal(authUser!.id, String(payload.goalId || ''), {
+          title: typeof payload.title === 'string' ? payload.title : undefined,
+          description: typeof payload.description === 'string' ? payload.description : undefined,
+          targetDate: typeof payload.targetDate === 'string' ? payload.targetDate : undefined,
+          status: ['active', 'completed', 'archived'].includes(payload.status) ? payload.status : undefined,
+          progressPct: typeof payload.progressPct === 'number' ? payload.progressPct : undefined,
+          notes: typeof payload.notes === 'string' ? payload.notes : undefined,
+          evidenceUrl: safeEvidence,
+          addStepTitle: typeof payload.addStepTitle === 'string' ? payload.addStepTitle : undefined
+        });
+        if (!goal) {
+          return NextResponse.json({ success: false, error: 'Personal goal not found' }, { status: 404 });
+        }
+        result = goal;
+        break;
+      }
+
+      case 'delete_personal_goal': {
+        const ok = dbOperations.deletePersonalGoal(authUser!.id, String(payload.goalId || ''));
+        if (!ok) {
+          return NextResponse.json({ success: false, error: 'Personal goal not found' }, { status: 404 });
+        }
+        result = { deleted: true, goalId: String(payload.goalId || '') };
+        break;
+      }
+
+      case 'create_portfolio_item': {
+        const title = String(payload.title || '').trim();
+        if (title.length < 2) {
+          return NextResponse.json({ success: false, error: 'Portfolio entry title is required (min 2 chars).' }, { status: 400 });
+        }
+        const safeEvidence =
+          payload.evidenceUrl && isValidHttpUrl(String(payload.evidenceUrl))
+            ? String(payload.evidenceUrl).trim()
+            : undefined;
+        const allowedCats = ['project', 'helped_someone', 'event', 'community_contribution', 'skill_applied', 'other'];
+        result = dbOperations.createPersonalPortfolioItem({
+          userId: authUser!.id,
+          title,
+          description: payload.description ? String(payload.description) : undefined,
+          roleDescription: payload.roleDescription ? String(payload.roleDescription) : undefined,
+          communityName: payload.communityName ? String(payload.communityName) : undefined,
+          category: allowedCats.includes(payload.category) ? payload.category : 'project',
+          evidenceUrl: safeEvidence,
+          entryDate: payload.entryDate ? String(payload.entryDate) : undefined,
+          isPublic: payload.isPublic !== false
+        });
+        break;
+      }
+
+      case 'update_portfolio_item': {
+        const safeEvidence =
+          payload.evidenceUrl === ''
+            ? ''
+            : payload.evidenceUrl && isValidHttpUrl(String(payload.evidenceUrl))
+              ? String(payload.evidenceUrl).trim()
+              : undefined;
+        const updated = dbOperations.updatePersonalPortfolioItem(authUser!.id, String(payload.itemId || ''), {
+          title: typeof payload.title === 'string' ? payload.title : undefined,
+          description: typeof payload.description === 'string' ? payload.description : undefined,
+          roleDescription: typeof payload.roleDescription === 'string' ? payload.roleDescription : undefined,
+          evidenceUrl: safeEvidence,
+          isPublic: typeof payload.isPublic === 'boolean' ? payload.isPublic : undefined,
+          featured: typeof payload.featured === 'boolean' ? payload.featured : undefined
+        });
+        if (!updated) {
+          return NextResponse.json({ success: false, error: 'Portfolio item not found' }, { status: 404 });
+        }
+        result = updated;
+        break;
+      }
+
+      case 'delete_portfolio_item': {
+        const ok = dbOperations.deletePersonalPortfolioItem(authUser!.id, String(payload.itemId || ''));
+        if (!ok) {
+          return NextResponse.json({ success: false, error: 'Portfolio item not found' }, { status: 404 });
+        }
+        result = { deleted: true, itemId: String(payload.itemId || '') };
         break;
       }
 

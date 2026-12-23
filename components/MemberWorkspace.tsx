@@ -19,6 +19,7 @@ import {
   Commitment,
   Contribution,
   OutcomePortfolioItem,
+  PersonalGoal,
   NotificationItem,
   IdentityChallenge,
   Language,
@@ -26,6 +27,7 @@ import {
   PlanEntitlements
 } from '@/lib/types';
 import { DiscoverPlaySection } from './DiscoverPlaySection';
+import { PersonalWorkspacePanel } from './PersonalWorkspacePanel';
 import {
   formatPlatformIdentityStatus,
   formatRoleLabel,
@@ -144,13 +146,14 @@ interface MemberWorkspaceProps {
   commitments: Commitment[];
   contributions: Contribution[];
   portfolioItems: OutcomePortfolioItem[];
+  personalGoals?: PersonalGoal[];
   notifications: NotificationItem[];
   identityChallenges: IdentityChallenge[];
   lang: Language;
   onRefresh: () => void;
   onSelectUser: (user: User) => void;
   onSelectTab: (tab: string) => void;
-  initialSubTab?: 'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity';
+  initialSubTab?: 'personal' | 'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity';
   initialInviteCode?: string;
   onClearInitialInvite?: () => void;
   onOpenAccountSettings?: () => void;
@@ -182,6 +185,8 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   tasks,
   commitments,
   contributions,
+  portfolioItems,
+  personalGoals = [],
   notifications,
   lang,
   onRefresh,
@@ -202,7 +207,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const isRtl = lang === 'ar';
 
   const [activeSubTab, setActiveSubTab] = useState<
-    'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
+    'personal' | 'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
   >(initialSubTab || 'inbox');
 
   useEffect(() => {
@@ -964,6 +969,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       <div className="flex overflow-x-auto gap-1.5 border-b border-slate-800/80 pb-2.5 text-xs font-medium text-slate-400 no-scrollbar">
         {[
           { id: 'inbox', label: isRtl ? `الوارد والإشعارات (${unreadCount > 0 ? `${unreadCount} جديد` : myNotifications.length})` : `Inbox & Notices (${unreadCount > 0 ? `${unreadCount} new` : myNotifications.length})` },
+          { id: 'personal', label: isRtl ? `🎯 أهدافي ومحفظتي (${personalGoals.length})` : `🎯 Goals & Portfolio (${personalGoals.length})` },
           { id: 'discover', label: isRtl ? '✨ اكتشف والعب' : '✨ Discover & Play' },
           { id: 'feed', label: isRtl ? `الفرص والمكافآت (${opportunityFeed.length + openBounties.length})` : `Opportunities & Bounties (${opportunityFeed.length + openBounties.length})` },
           { id: 'communities', label: isRtl ? `المجتمعات والدعوات (${joinedCommunityIds.size})` : `Communities & Invites (${joinedCommunityIds.size})` },
@@ -1046,6 +1052,17 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           <ExternalLink className="h-3.5 w-3.5 text-sky-400 shrink-0" />
         </button>
       </div>
+
+      {/* PERSONAL GOALS, PORTFOLIO & GROWTH HUB (FREE, WORKS WITH 0 COMMUNITIES) */}
+      {activeSubTab === 'personal' && (
+        <PersonalWorkspacePanel
+          currentUser={currentUser}
+          personalGoals={personalGoals}
+          portfolioItems={portfolioItems}
+          lang={lang}
+          onRefresh={onRefresh}
+        />
+      )}
 
       {/* UNIFIED DISCOVER & PLAY SUBTAB */}
       {activeSubTab === 'discover' && (() => {

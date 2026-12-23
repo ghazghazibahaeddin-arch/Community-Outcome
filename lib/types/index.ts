@@ -547,6 +547,8 @@ export interface OutcomeRecord {
   shareable: boolean;
 }
 
+export type PortfolioVerificationStatus = 'personal_entry' | 'submitted' | 'verified' | 'rejected';
+
 export interface OutcomePortfolioItem {
   id: string;
   userId: string;
@@ -556,6 +558,35 @@ export interface OutcomePortfolioItem {
   communityName: string;
   featured: boolean;
   isPublic: boolean;
+  description?: string;
+  evidenceUrl?: string;
+  entryDate?: string;
+  category?: 'project' | 'helped_someone' | 'event' | 'community_contribution' | 'skill_applied' | 'other';
+  verificationStatus?: PortfolioVerificationStatus;
+  createdAt?: string;
+}
+
+export interface PersonalGoalStep {
+  id: string;
+  title: string;
+  done: boolean;
+  completedAt?: string;
+}
+
+export interface PersonalGoal {
+  id: string;
+  userId: string;
+  title: string;
+  description?: string;
+  targetDate?: string;
+  status: 'active' | 'completed' | 'archived';
+  steps: PersonalGoalStep[];
+  progressPct: number;
+  notes?: string;
+  evidenceUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
 }
 
 export interface KnowledgeArticle {
@@ -654,6 +685,7 @@ export interface CommunityEvent {
 export interface AgentKitWorkflow {
   id: string;
   communityId: string;
+  scopeKey?: string;
   name: string;
   nameAr?: string;
   trigger: 'new_member' | 'new_request' | 'evidence_submitted' | 'task_overdue' | 'inactivity_detected';
@@ -786,11 +818,15 @@ export interface IntegrationCheckResult {
 export type PlanTier = 'free' | 'pro';
 
 export type SubscriptionStatus =
+  | 'draft'
+  | 'pending_payment'
+  | 'payment_verification'
   | 'active'
   | 'pending'
   | 'past_due'
   | 'canceled'
-  | 'expired';
+  | 'expired'
+  | 'suspended';
 
 export type PaymentProvider = 'whop' | 'gumroad' | 'manual';
 export type PaymentStatus = 'paid' | 'failed' | 'refunded' | 'disputed' | 'pending' | 'free';
@@ -952,11 +988,29 @@ export interface PaymentWebhookEvent {
   eventId: string;
   eventType: string;
   communityId?: string;
+  scopeKey?: string;
+  amountUsd?: number;
+  currency?: string;
+  paymentStatus?: PaymentStatus;
   payload: any;
   processed: boolean;
   processedAt?: string;
   error?: string;
   receivedAt: string;
+}
+
+export interface PaymentHistoryItem {
+  id: string;
+  eventId: string;
+  eventType: string;
+  provider: PaymentProvider;
+  communityId: string;
+  scopeKey: string;
+  status: PaymentStatus;
+  amountUsd: number;
+  currency: string;
+  occurredAt: string;
+  note?: string;
 }
 
 export interface ReferralRecord {
@@ -965,7 +1019,8 @@ export interface ReferralRecord {
   communityId: string;
   referrerUserId: string;
   referredUserId?: string;
-  targetType: 'community' | 'request' | 'task' | 'passport';
+  convertedUserIds?: string[];
+  targetType: 'platform' | 'community' | 'challenge' | 'request' | 'task' | 'passport';
   targetId?: string;
   clicksCount: number;
   conversionsCount: number;
@@ -1044,6 +1099,7 @@ export interface PendingCheckout {
 export interface ScheduledPost {
   id: string;
   communityId: string;
+  scopeKey?: string;
   authorId: string;
   title: string;
   message: string;
@@ -1062,6 +1118,7 @@ export interface ScheduledPost {
 export interface CommunityApiKey {
   id: string;
   communityId: string;
+  scopeKey?: string;
   name: string;
   keyPrefix: string;
   keyHash: string;
@@ -1075,6 +1132,7 @@ export interface CommunityApiKey {
 export interface OutboundWebhook {
   id: string;
   communityId: string;
+  scopeKey?: string;
   name: string;
   url: string;
   secretHash: string;

@@ -44,5 +44,34 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.6
     }));
 
-  return [...staticRoutes, ...publicLinkRoutes, ...publicPassportRoutes];
+  const publicCommunityRoutes: MetadataRoute.Sitemap = (db.communities || [])
+    .filter((c) => !c.settings?.requireInviteCode && Boolean(c.slug))
+    .slice(0, 50)
+    .map((c) => ({
+      url: `${baseUrl}/community/${encodeURIComponent(c.slug)}`,
+      lastModified: now,
+      changeFrequency: 'daily',
+      priority: 0.9
+    }));
+
+  const publicCommIds = new Set(
+    (db.communities || []).filter((c) => !c.settings?.requireInviteCode).map((c) => c.id)
+  );
+  const publicChallengeRoutes: MetadataRoute.Sitemap = (db.communityChallenges || [])
+    .filter((ch) => ch.status === 'active' && publicCommIds.has(ch.communityId))
+    .slice(0, 50)
+    .map((ch) => ({
+      url: `${baseUrl}/challenge/${encodeURIComponent(ch.id)}`,
+      lastModified: now,
+      changeFrequency: 'daily',
+      priority: 0.8
+    }));
+
+  return [
+    ...staticRoutes,
+    ...publicCommunityRoutes,
+    ...publicChallengeRoutes,
+    ...publicLinkRoutes,
+    ...publicPassportRoutes
+  ];
 }

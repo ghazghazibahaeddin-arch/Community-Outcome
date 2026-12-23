@@ -94,8 +94,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {
               id: 'nav_billing',
               group: isRtl ? 'تنقل سريع' : 'Quick Jump',
-              title: isRtl ? 'الدفع والخطط وحدود الاستهلاك' : 'Plans, Pricing & Quota per Server/Group',
-              subtitle: isRtl ? 'تسعير مستقل لكل خادم ديسكورد وجروب تيليغرام عبر Whop' : 'Independent Free/Pro billing per server & group via Whop',
+              title: isRtl ? 'الدفع والخطط وحدود الاستهلاك' : 'Plans, Pricing & Workspace Quota',
+              subtitle: isRtl ? 'اشتراك مستقل لكل مجموعة تيليغرام أو خادم ديسكورد عبر Whop' : 'Independent subscription per Telegram group or Discord server via Whop',
               icon: CreditCard,
               onSelect: () => onNavigate('billing')
             }

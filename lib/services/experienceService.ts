@@ -1461,6 +1461,7 @@ export function updateOwnerExperienceSettings(params: {
 
 export function createOwnerChallenge(params: {
   communityId: string;
+  scopeKey?: string;
   actorId: string;
   title: string;
   titleAr?: string;
@@ -1487,7 +1488,9 @@ export function createOwnerChallenge(params: {
   if (requiresPro) {
     const entCheck = verifyCommunityEntitlement(
       params.communityId,
-      params.mode === 'team' ? 'experience_team_competitions' : 'experience_custom_challenges'
+      params.mode === 'team' ? 'experience_team_competitions' : 'experience_custom_challenges',
+      undefined,
+      params.scopeKey ? { scopeKey: params.scopeKey } : undefined
     );
     if (!entCheck.allowed) {
       return { ok: false, error: entCheck.reason || 'Pro plan required', upgradeUrl: entCheck.upgradeUrl };
@@ -1534,6 +1537,7 @@ export function createOwnerChallenge(params: {
 
 export function createOwnerCommunityTeam(params: {
   communityId: string;
+  scopeKey?: string;
   actorId: string;
   name: string;
   nameAr?: string;
@@ -1544,7 +1548,12 @@ export function createOwnerCommunityTeam(params: {
   if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
     return { ok: false, error: 'Unauthorized: community owner or admin required.' };
   }
-  const entCheck = verifyCommunityEntitlement(params.communityId, 'experience_team_competitions');
+  const entCheck = verifyCommunityEntitlement(
+    params.communityId,
+    'experience_team_competitions',
+    undefined,
+    params.scopeKey ? { scopeKey: params.scopeKey } : undefined
+  );
   if (!entCheck.allowed) {
     return { ok: false, error: entCheck.reason || 'Pro plan required', upgradeUrl: entCheck.upgradeUrl };
   }
@@ -1575,6 +1584,7 @@ export function createOwnerCommunityTeam(params: {
 
 export function createOwnerCustomBadge(params: {
   communityId: string;
+  scopeKey?: string;
   actorId: string;
   title: string;
   titleAr?: string;
@@ -1587,7 +1597,12 @@ export function createOwnerCustomBadge(params: {
   if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
     return { ok: false, error: 'Unauthorized: community owner or admin required.' };
   }
-  const entCheck = verifyCommunityEntitlement(params.communityId, 'experience_custom_badges');
+  const entCheck = verifyCommunityEntitlement(
+    params.communityId,
+    'experience_custom_badges',
+    undefined,
+    params.scopeKey ? { scopeKey: params.scopeKey } : undefined
+  );
   if (!entCheck.allowed) {
     return { ok: false, error: entCheck.reason || 'Pro plan required', upgradeUrl: entCheck.upgradeUrl };
   }
@@ -2232,14 +2247,19 @@ export function getPublicAchievementCardSummary(userId: string) {
   };
 }
 
-export function exportCommunityExperienceCsv(communityId: string, actorId: string):
+export function exportCommunityExperienceCsv(communityId: string, actorId: string, scopeKey?: string):
   | { ok: true; csv: string; filename: string }
   | { ok: false; error: string; upgradeUrl?: string } {
   const role = getUserRoleInCommunity(actorId, communityId);
   if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
     return { ok: false, error: 'Unauthorized: community owner or admin required.' };
   }
-  const entCheck = verifyCommunityEntitlement(communityId, 'experience_export_reports');
+  const entCheck = verifyCommunityEntitlement(
+    communityId,
+    'experience_export_reports',
+    undefined,
+    scopeKey ? { scopeKey } : undefined
+  );
   if (!entCheck.allowed) {
     return { ok: false, error: entCheck.reason || 'Pro plan required', upgradeUrl: entCheck.upgradeUrl };
   }

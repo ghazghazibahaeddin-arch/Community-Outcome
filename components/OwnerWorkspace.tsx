@@ -462,13 +462,17 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     return user.platformRole === 'platform_admin' ? 'platform_admin' : 'guest';
   };
 
-  // Generic POST helper
+  // Generic POST helper (automatically scopes actions to the selected TG/DC workspace when set)
   const callApiAction = async (action: string, payload: Record<string, any>) => {
+    const scopedPayload =
+      activeScopeKey && payload.scopeKey === undefined
+        ? { ...payload, scopeKey: activeScopeKey }
+        : payload;
     const res = await fetch('/api/data', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ action, payload })
+      body: JSON.stringify({ action, payload: scopedPayload })
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
@@ -845,8 +849,16 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     setIsSubmitting(true);
     try {
       const res = await callApiAction('run_scheduled_posts', { communityId: community.id });
-      const count = res?.result?.processedCount ?? 0;
-      setActionFeedback({ type: 'success', text: `Processed ${count} due scheduled post(s).` });
+      const processed = res?.result?.processed ?? res?.result?.processedCount ?? 0;
+      const published = res?.result?.published ?? 0;
+      const failed = res?.result?.failed ?? 0;
+      setActionFeedback({
+        type: failed > 0 && published === 0 ? 'error' : 'success',
+        text:
+          lang === 'ar'
+            ? `تمت معالجة ${processed} منشور مجدول (${published} نُشر، ${failed} فشل).`
+            : `Processed ${processed} due scheduled post(s): ${published} published, ${failed} failed.`
+      });
       onRefresh();
     } catch (err: any) {
       setActionFeedback({ type: 'error', text: err?.message || 'Failed to process scheduled posts.' });
@@ -2859,7 +2871,8 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     m.moderationStatus !== 'suspended'
                 )
             )}
-            isPro={(workspaceSummary?.effectiveTier || subscription?.tier) === 'pro'}
+            isPro={currentScopeTier === 'pro'}
+            activeScopeKey={activeScopeKey}
             lang={lang}
             onRefresh={onRefresh}
             onOpenBilling={onOpenBilling}
@@ -2870,7 +2883,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       {/* SECTION: AUDIT LOGS & CSV COMPLIANCE EXPORTS */}
       {activeSection === 'audit' && (
         <div className="space-y-5">
-          {(workspaceSummary?.effectiveTier || subscription?.tier) !== 'pro' && (
+          {currentScopeTier !== 'pro' && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
               <span>
                 {lang === 'ar'
@@ -2991,7 +3004,7 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
       {/* SECTION: PRO STUDIO (SCHEDULED PUBLISHING, API KEYS, OUTBOUND WEBHOOKS & CUSTOM BRANDING) */}
       {activeSection === 'pro_studio' && (
         <div className="space-y-6">
-          {(workspaceSummary?.effectiveTier || subscription?.tier) !== 'pro' && (
+          {currentScopeTier !== 'pro' && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1">
                 <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
@@ -3108,15 +3121,21 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                   {scheduledPosts.map((sp) => (
                     <div key={sp.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex items-start justify-between gap-3 text-xs">
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-white">{sp.title}</span>
                           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-300 uppercase">
                             {sp.status}
                           </span>
+                          {sp.scopeKey && (
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-indigo-500/30 bg-indigo-950/40 text-indigo-300">
+                              {sp.scopeKey}
+                            </span>
+                          )}
                         </div>
                         <p className="text-slate-400">{sp.message}</p>
                         <div className="text-[11px] font-mono text-slate-500">
                           Run at: {new Date(sp.scheduledFor).toLocaleString()}
+                          {sp.error ? ` · ${sp.error}` : ''}
                         </div>
                       </div>
                       {sp.status === 'scheduled' && (
@@ -3193,7 +3212,8 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     <div className="space-y-0.5">
                       <div className="font-bold text-white">{k.name}</div>
                       <div className="font-mono text-[11px] text-slate-400">
-                        Prefix: {k.keyPrefix}*** · Scopes: {k.scopes.join(', ')} · {k.revokedAt ? 'REVOKED' : 'ACTIVE'}
+                        Prefix: {k.keyPrefix}*** · Scopes: {k.scopes.join(', ')}
+                        {k.scopeKey ? ` · Scope: ${k.scopeKey}` : ''} · {k.revokedAt ? 'REVOKED' : 'ACTIVE'}
                       </div>
                     </div>
                     {!k.revokedAt && (
@@ -3282,7 +3302,10 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
                     <div className="space-y-0.5 min-w-0">
                       <div className="font-bold text-white">{w.name}</div>
                       <div className="font-mono text-[11px] text-sky-400 truncate">{w.url}</div>
-                      <div className="text-[11px] text-slate-400">Events: {w.events.join(', ')}</div>
+                      <div className="text-[11px] text-slate-400">
+                        Events: {w.events.join(', ')}
+                        {w.scopeKey ? ` · Scope: ${w.scopeKey}` : ''}
+                      </div>
                     </div>
                     <button
                       type="button"

@@ -16,6 +16,7 @@ interface OwnerAnalyticsSectionProps {
   currentUser: User;
   currentUserRole?: UserRole;
   entitlements?: PlanEntitlements | null;
+  activeScopeKey?: string;
   lang: Language;
   onRefresh: () => void;
 }
@@ -29,6 +30,7 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
   currentUser,
   currentUserRole = 'member',
   entitlements,
+  activeScopeKey = '',
   lang,
   onRefresh
 }) => {
@@ -73,19 +75,25 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
           action: 'execute_agent_kit',
           payload: {
             agentKitId,
+            ...(activeScopeKey ? { scopeKey: activeScopeKey } : {}),
             outcomeDesc: 'Trigger evaluated: processed active records with human-in-the-loop audit.'
           }
         })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to execute workflow kit.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر تشغيل سير العمل.' : 'Failed to execute workflow kit.') });
         return;
       }
-      setFeedback({ type: 'success', text: 'Automation workflow evaluated and audit log updated.' });
+      setFeedback({
+        type: 'success',
+        text: isAr
+          ? 'تم تقييم وتشغيل سير العمل وتحديث سجل التدقيق.'
+          : 'Automation workflow evaluated and audit log updated.'
+      });
       onRefresh();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Network error running workflow kit.' });
+      setFeedback({ type: 'error', text: err?.message || (isAr ? 'خطأ شبكة أثناء تشغيل سير العمل.' : 'Network error running workflow kit.') });
     } finally {
       setExecutingAgentId(null);
     }
@@ -103,22 +111,25 @@ export const OwnerAnalyticsSection: React.FC<OwnerAnalyticsSectionProps> = ({
           action: 'send_recovery_prompt',
           payload: {
             communityId: community.id,
+            ...(activeScopeKey ? { scopeKey: activeScopeKey } : {}),
             targetUserId
           }
         })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to send re-engagement prompt.' });
+        setFeedback({ type: 'error', text: data.error || (isAr ? 'تعذر إرسال دعوة استعادة التفاعل.' : 'Failed to send re-engagement prompt.') });
         return;
       }
       setFeedback({
         type: 'success',
-        text: `Sent gentle re-engagement invitation and open resource notification to ${targetName}.`
+        text: isAr
+          ? `تم إرسال دعوة تفاعل لطيفة وإشعار بالموارد المفتوحة إلى ${targetName}.`
+          : `Sent gentle re-engagement invitation and open resource notification to ${targetName}.`
       });
       onRefresh();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Network error sending recovery prompt.' });
+      setFeedback({ type: 'error', text: err?.message || (isAr ? 'خطأ شبكة أثناء إرسال الدعوة.' : 'Network error sending recovery prompt.') });
     } finally {
       setSendingRecoveryId(null);
     }

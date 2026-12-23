@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { User, Contribution, OutcomeRecord, Language, PlanEntitlements, Community } from '@/lib/types';
+import { User, Contribution, OutcomeRecord, OutcomePortfolioItem, Language, PlanEntitlements, Community } from '@/lib/types';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import { formatSocialHandle } from '@/lib/utils/identityDisplay';
 import {
@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Lock,
   ArrowLeft,
+  FolderKanban,
   Sparkles
 } from 'lucide-react';
 
@@ -28,6 +29,7 @@ export default function PublicPassportPage() {
   const [user, setUser] = useState<User | null>(null);
   const [contributions, setContributions] = useState<Contribution[]>([]);
   const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([]);
+  const [portfolioItems, setPortfolioItems] = useState<OutcomePortfolioItem[]>([]);
   const [isRestricted, setIsRestricted] = useState(false);
   const [entitlements, setEntitlements] = useState<PlanEntitlements | null>(null);
   const [branding, setBranding] = useState<Community['branding'] | null>(null);
@@ -76,6 +78,7 @@ export default function PublicPassportPage() {
             setUser(json.data.user);
             setContributions(json.data.contributions || []);
             setOutcomes(json.data.outcomes || []);
+            setPortfolioItems(json.data.portfolioItems || []);
           }
         }
       } catch (err) {
@@ -378,6 +381,77 @@ export default function PublicPassportPage() {
             </div>
           </div>
         )}
+        {portfolioItems.length > 0 && (
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                <FolderKanban className="h-4 w-4 text-amber-400" />
+                <span>
+                  {isRtl ? `محفظة الإنجازات (${portfolioItems.length})` : `Outcome Portfolio (${portfolioItems.length})`}
+                </span>
+              </h2>
+              <span className="text-[11px] font-mono text-slate-400">
+                {isRtl ? 'مميّز بوضوح: موثق مقابل إدخال شخصي' : 'Clearly tagged: Verified vs Personal Entry'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {portfolioItems.map((item) => {
+                const isVerified = item.verificationStatus === 'verified';
+                const safeEv = item.evidenceUrl && isValidHttpUrl(item.evidenceUrl) ? item.evidenceUrl : null;
+                return (
+                  <div key={item.id} className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">{item.title}</span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
+                          isVerified
+                            ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                            : 'text-amber-300 bg-amber-500/10 border-amber-500/25'
+                        }`}
+                      >
+                        {isVerified
+                          ? isRtl ? 'موثق' : 'Verified'
+                          : isRtl ? 'إدخال شخصي' : 'Personal Entry'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">{item.roleDescription}</div>
+                    {item.description && <p className="text-xs text-slate-400 line-clamp-2">{item.description}</p>}
+                    {safeEv && (
+                      <a
+                        href={safeEv}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-indigo-400 hover:text-indigo-300 flex items-center gap-1 font-mono pt-1"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>{isRtl ? 'عرض الرابط' : 'View Link'}</span>
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-indigo-500/30 bg-indigo-950/20 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-xs font-bold text-white">
+              {isRtl ? 'أنشئ جواز سفرك وأهدافك الشخصية مجاناً' : 'Create Your Own Free Member Passport'}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {isRtl
+                ? 'احتفظ بإنجازاتك وأهدافك ومساهماتك الموثقة مجاناً حتى قبل الانضمام لأي مجتمع.'
+                : 'Track personal goals, build your portfolio, and collect verified outcomes free — even before joining a community.'}
+            </div>
+          </div>
+          <Link
+            href="/auth/signup"
+            className="inline-flex items-center justify-center rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+          >
+            {isRtl ? 'ابدأ مجاناً' : 'Start Free'}
+          </Link>
+        </div>
       </main>
 
       {!(entitlements?.showPoweredByBadge === false && branding?.hidePoweredByBadge) && (

@@ -7,6 +7,7 @@ import {
   Community,
   CommunitySubscription,
   MonthlyActiveMemberEntry,
+  PaymentHistoryItem,
   PaymentProvider,
   PaymentStatus,
   PlanEntitlements,
@@ -396,36 +397,34 @@ export function getWorkspaceConnectionPauseState(ownerUserId: string): {
   activeDiscordServerIds: string[];
   pausedDiscordServerIds: string[];
 } {
-  const ws = getOwnerBillingWorkspace(ownerUserId);
-  const isPro = isWorkspaceProEffective(ws) || hasOwnerActiveProSubscription(ownerUserId);
-  const maxTg = isPro ? PLAN_DEFINITIONS.pro.maxTelegramGroups : PLAN_DEFINITIONS.free.maxTelegramGroups;
-  const maxDc = isPro ? PLAN_DEFINITIONS.pro.maxDiscordServers : PLAN_DEFINITIONS.free.maxDiscordServers;
+  const db = getDatabase();
   const inv = getWorkspaceConnectionInventory(ownerUserId);
-
-  const allTgIds = inv.telegramGroups.map((g) => g.groupId);
-  const selectedTg = (ws.activeTelegramGroupIds || []).filter((id) => allTgIds.includes(id));
-  const activeTgPool: string[] = [...selectedTg];
-  for (const id of allTgIds) {
-    if (activeTgPool.length >= maxTg) break;
-    if (!activeTgPool.includes(id)) activeTgPool.push(id);
+  const pausedTelegramGroupIds: string[] = [];
+  const activeTelegramGroupIds: string[] = [];
+  for (const g of inv.telegramGroups) {
+    const sub = (db.subscriptions || []).find((s) => s.scopeKey === `telegram:${g.groupId}`);
+    if (sub?.status === 'suspended') {
+      pausedTelegramGroupIds.push(g.groupId);
+    } else {
+      activeTelegramGroupIds.push(g.groupId);
+    }
   }
-  const activeTgSet = new Set(activeTgPool.slice(0, maxTg));
-  const pausedTelegramGroupIds = allTgIds.filter((id) => !activeTgSet.has(id));
 
-  const allDcIds = inv.discordServers.map((s) => s.serverId);
-  const selectedDc = (ws.activeDiscordServerIds || []).filter((id) => allDcIds.includes(id));
-  const activeDcPool: string[] = [...selectedDc];
-  for (const id of allDcIds) {
-    if (activeDcPool.length >= maxDc) break;
-    if (!activeDcPool.includes(id)) activeDcPool.push(id);
+  const pausedDiscordServerIds: string[] = [];
+  const activeDiscordServerIds: string[] = [];
+  for (const s of inv.discordServers) {
+    const sub = (db.subscriptions || []).find((subRow) => subRow.scopeKey === `discord:${s.serverId}`);
+    if (sub?.status === 'suspended') {
+      pausedDiscordServerIds.push(s.serverId);
+    } else {
+      activeDiscordServerIds.push(s.serverId);
+    }
   }
-  const activeDcSet = new Set(activeDcPool.slice(0, maxDc));
-  const pausedDiscordServerIds = allDcIds.filter((id) => !activeDcSet.has(id));
 
   return {
-    activeTelegramGroupIds: Array.from(activeTgSet),
+    activeTelegramGroupIds,
     pausedTelegramGroupIds,
-    activeDiscordServerIds: Array.from(activeDcSet),
+    activeDiscordServerIds,
     pausedDiscordServerIds
   };
 }
@@ -471,7 +470,7 @@ export function getScopedMamCount(params: {
   if (parsed.scopeKey) {
     const exact = entries.filter((e) => e.scopeKey === parsed.scopeKey);
     if (exact.length > 0) {
-      return new Set(exact.map((e) => e.identityKey)).size;
+      return new Set(exact.map((e) => (e.userId ? `user:${e.userId}` : e.identityKey))).size;
     }
     const isSinglePlatformConn =
       parsed.platform === 'discord'
@@ -481,13 +480,17 @@ export function getScopedMamCount(params: {
           comm?.telegramConfig?.groupId === parsed.externalId;
     if (isSinglePlatformConn) {
       const legacyMatches = entries.filter((e) => !e.scopeKey && e.communityId === params.communityId);
-      return new Set(legacyMatches.map((e) => e.identityKey)).size;
+      return new Set(legacyMatches.map((e) => (e.userId ? `user:${e.userId}` : e.identityKey))).size;
     }
     return 0;
   }
 
-  const commEntries = entries.filter((e) => e.communityId === params.communityId);
-  return new Set(commEntries.map((e) => e.identityKey)).size;
+  const commEntries = entries.filter(
+    (e) =>
+      e.communityId === params.communityId &&
+      (!e.scopeKey || e.scopeKey === `community:${params.communityId}`)
+  );
+  return new Set(commEntries.map((e) => (e.userId ? `user:${e.userId}` : e.identityKey))).size;
 }
 
 export function getBillingWorkspaceSummary(
@@ -496,34 +499,29 @@ export function getBillingWorkspaceSummary(
 ): WorkspaceSummary {
   const ws = getOwnerBillingWorkspace(ownerUserId);
   const targetCommId = options?.communityId;
-  const scopedSub = targetCommId ? getCommunitySubscription(targetCommId, options?.scopeKey) : null;
-  const ownerHasPro = hasOwnerActiveProSubscription(ownerUserId);
-  const effectiveTier: PlanTier = scopedSub
-    ? isSubscriptionProEffective(scopedSub) || ownerHasPro
-      ? 'pro'
-      : 'free'
-    : isWorkspaceProEffective(ws) || ownerHasPro
-      ? 'pro'
-      : 'free';
+  const parsedScope = targetCommId ? parseBillingScopeKey(targetCommId, options?.scopeKey) : null;
+  const scopedSub = targetCommId ? getCommunitySubscription(targetCommId, parsedScope?.scopeKey) : null;
+  // Strict per-workspace isolation: NEVER inherit Pro from owner workspace or sibling subscriptions!
+  const isTargetPro = scopedSub ? isSubscriptionProEffective(scopedSub) : false;
+  const effectiveTier: PlanTier = isTargetPro ? 'pro' : 'free';
   const plan = PLAN_DEFINITIONS[effectiveTier];
   const monthKey = getCurrentMonthKey();
-  const mamUsed = getWorkspaceMamCount(ws.id, monthKey);
+  const mamUsed = targetCommId
+    ? getScopedMamCount({ communityId: targetCommId, scopeKey: parsedScope?.scopeKey, monthKey })
+    : 0;
   const mamLimit = plan.maxMonthlyActiveMembers;
   const mamPercentage = mamLimit > 0 ? Math.min(999, Math.round((mamUsed / mamLimit) * 100)) : 0;
 
   const inv = getWorkspaceConnectionInventory(ownerUserId);
   const pauseState = getWorkspaceConnectionPauseState(ownerUserId);
-  const workspaceHasAnyPro = hasOwnerActiveProSubscription(ownerUserId);
 
-  const overMam = !workspaceHasAnyPro && mamUsed > PLAN_DEFINITIONS.free.maxMonthlyActiveMembers;
-  const overTg = !workspaceHasAnyPro && inv.telegramGroups.length > PLAN_DEFINITIONS.free.maxTelegramGroups;
-  const overDc = !workspaceHasAnyPro && inv.discordServers.length > PLAN_DEFINITIONS.free.maxDiscordServers;
-  const overComm = !workspaceHasAnyPro && inv.communities.length > PLAN_DEFINITIONS.free.maxCommunities;
+  const overMam = !isTargetPro && mamUsed > PLAN_DEFINITIONS.free.maxMonthlyActiveMembers;
 
   const scopedWorkspaceView: BillingWorkspace = scopedSub
     ? {
         ...ws,
-        tier: scopedSub.tier,
+        id: `ws_${scopedSub.scopeKey || `community:${targetCommId}`}`,
+        tier: isTargetPro ? 'pro' : 'free',
         status: scopedSub.status,
         provider: scopedSub.provider,
         providerCustomerId: scopedSub.providerCustomerId,
@@ -534,9 +532,18 @@ export function getBillingWorkspaceSummary(
         currentPeriodStart: scopedSub.currentPeriodStart,
         currentPeriodEnd: scopedSub.currentPeriodEnd,
         cancelAtPeriodEnd: scopedSub.cancelAtPeriodEnd,
-        canceledAt: scopedSub.canceledAt
+        canceledAt: scopedSub.canceledAt,
+        lastPaymentEventId: scopedSub.lastPaymentEventId,
+        lastPaymentAt: scopedSub.lastPaymentAt,
+        lastPaymentEventAt: scopedSub.lastPaymentEventAt,
+        lastPaymentStatus: scopedSub.lastPaymentStatus
       }
-    : ws;
+    : {
+        ...ws,
+        tier: 'free',
+        status: 'draft',
+        amountUsd: 0
+      };
 
   return {
     workspace: scopedWorkspaceView,
@@ -548,17 +555,17 @@ export function getBillingWorkspaceSummary(
     mamWarningReached: mamUsed >= Math.ceil(mamLimit * 0.8),
     mamLimitReached: mamUsed >= mamLimit,
     telegramGroupsUsed: inv.telegramGroups.length,
-    telegramGroupsLimit: workspaceHasAnyPro ? PLAN_DEFINITIONS.pro.maxTelegramGroups : plan.maxTelegramGroups,
+    telegramGroupsLimit: Math.max(1, inv.telegramGroups.length),
     discordServersUsed: inv.discordServers.length,
-    discordServersLimit: workspaceHasAnyPro ? PLAN_DEFINITIONS.pro.maxDiscordServers : plan.maxDiscordServers,
+    discordServersLimit: Math.max(1, inv.discordServers.length),
     communitiesUsed: inv.communities.length,
-    communitiesLimit: workspaceHasAnyPro ? PLAN_DEFINITIONS.pro.maxCommunities : plan.maxCommunities,
+    communitiesLimit: Math.max(1, inv.communities.length),
     overFreeCap: {
       mam: overMam,
-      telegramGroups: overTg,
-      discordServers: overDc,
-      communities: overComm,
-      any: overMam || overTg || overDc || overComm
+      telegramGroups: false,
+      discordServers: false,
+      communities: false,
+      any: overMam
     },
     pausedTelegramGroupIds: pauseState.pausedTelegramGroupIds,
     pausedDiscordServerIds: pauseState.pausedDiscordServerIds
@@ -570,6 +577,8 @@ export function getBillingWorkspaceSummary(
  */
 export function isAlreadyCountedWorkspaceMemberThisMonth(params: {
   ownerUserId: string;
+  communityId?: string;
+  scopeKey?: string;
   userId?: string;
   platform?: 'web' | 'telegram' | 'discord';
   externalUserId?: string;
@@ -579,8 +588,16 @@ export function isAlreadyCountedWorkspaceMemberThisMonth(params: {
   const ws = getOwnerBillingWorkspace(params.ownerUserId);
   if (params.userId && params.userId === ws.ownerUserId) return true;
   const monthKey = params.monthKey || getCurrentMonthKey();
+  const targetScope = params.communityId
+    ? parseBillingScopeKey(params.communityId, params.scopeKey).canonicalKey
+    : undefined;
   const ledger = (db.monthlyActiveMembersLedger || []).filter(
-    (e) => e.workspaceId === ws.id && e.monthKey === monthKey
+    (e) =>
+      e.workspaceId === ws.id &&
+      e.monthKey === monthKey &&
+      (!targetScope ||
+        e.scopeKey === targetScope ||
+        (!e.scopeKey && params.communityId && e.communityId === params.communityId && !params.scopeKey))
   );
   if (params.userId) {
     const u = (db.users || []).find((usr) => usr.id === params.userId);
@@ -686,12 +703,12 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   const db = getDatabase();
   const ws = getOwnerBillingWorkspace(params.ownerUserId);
   const parsedScope = params.communityId ? parseBillingScopeKey(params.communityId, params.scopeKey) : null;
+  const canonicalScopeKey = parsedScope?.canonicalKey;
   const targetSub = params.communityId
     ? getCommunitySubscription(params.communityId, parsedScope?.scopeKey)
     : null;
-  const ownerProActive = isWorkspaceProEffective(ws) || hasOwnerActiveProSubscription(params.ownerUserId);
-  const effectiveTier: PlanTier =
-    ownerProActive || (targetSub && isSubscriptionProEffective(targetSub)) ? 'pro' : 'free';
+  // Strict per-workspace isolation: MAM cap comes ONLY from the target workspace's own subscription!
+  const effectiveTier: PlanTier = targetSub && isSubscriptionProEffective(targetSub) ? 'pro' : 'free';
   const mamLimit = PLAN_DEFINITIONS[effectiveTier].maxMonthlyActiveMembers;
   const monthKey = getCurrentMonthKey();
   const cleanExt =
@@ -699,7 +716,10 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       ? normalizeExternalUserId(params.platform, params.externalUserId)
       : undefined;
 
-  const getCurrentWorkspaceTotal = () => getWorkspaceMamCount(ws.id, monthKey);
+  const getCurrentWorkspaceTotal = () =>
+    params.communityId
+      ? getScopedMamCount({ communityId: params.communityId, scopeKey: parsedScope?.scopeKey, monthKey })
+      : getWorkspaceMamCount(ws.id, monthKey);
 
   // 1. Owner is ALWAYS exempt
   if (params.userId && params.userId === ws.ownerUserId) {
@@ -762,6 +782,9 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
     (e) =>
       e.workspaceId === ws.id &&
       e.monthKey === monthKey &&
+      (!canonicalScopeKey ||
+        e.scopeKey === canonicalScopeKey ||
+        (!e.scopeKey && params.communityId && e.communityId === params.communityId && !parsedScope?.scopeKey)) &&
       (e.identityKey === identityKey ||
         (resolvedUserId && (e.userId === resolvedUserId || e.identityKey === `user:${resolvedUserId}`)) ||
         (currentExtKey && e.identityKey === currentExtKey) ||
@@ -886,7 +909,8 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   }
 
   const safeIdPart = identityKey.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const deterministicMamId = `mam_${monthKey}_${ws.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${safeIdPart}`;
+  const safeScopePart = (canonicalScopeKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const deterministicMamId = `mam_${monthKey}_${safeScopePart}_${safeIdPart}`;
   const newEntry: MonthlyActiveMemberEntry = {
     id: deterministicMamId,
     workspaceId: ws.id,
@@ -897,7 +921,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
     platform: params.platform,
     externalUserId: cleanExt,
     communityId: params.communityId,
-    scopeKey: parsedScope?.scopeKey,
+    scopeKey: canonicalScopeKey,
     firstSeenAt: nowIso,
     lastSeenAt: nowIso
   };
@@ -963,34 +987,44 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
   const defaultYearEnd = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
   if (parsed.scopeKey && parsed.externalId) {
-    const ownerPro = comm?.ownerId ? hasOwnerActiveProSubscription(comm.ownerId) : false;
-    const ownerWs = comm?.ownerId ? getOwnerBillingWorkspace(comm.ownerId) : null;
     const exactScoped = db.subscriptions.find(
       (s) =>
-        s.scopeKey === parsed.scopeKey ||
-        (s.scopePlatform === parsed.platform && s.scopeExternalId === parsed.externalId)
+        s.communityId === communityId &&
+        (s.scopeKey === parsed.scopeKey ||
+          (s.scopePlatform === parsed.platform && s.scopeExternalId === parsed.externalId))
     );
     if (exactScoped) {
       isSubscriptionProEffective(exactScoped);
-      if (exactScoped.tier !== 'pro' && ownerPro && ownerWs) {
-        return {
-          ...exactScoped,
-          tier: 'pro',
-          status: ownerWs.status === 'canceled' ? 'canceled' : 'active',
-          currentPeriodStart: ownerWs.currentPeriodStart || exactScoped.currentPeriodStart,
-          currentPeriodEnd: ownerWs.currentPeriodEnd || exactScoped.currentPeriodEnd,
-          cancelAtPeriodEnd: ownerWs.cancelAtPeriodEnd
-        };
-      }
       return exactScoped;
     }
 
-    const commRow = db.subscriptions.find(
-      (s) => s.communityId === communityId && (!s.scopeKey || s.scopeKey === `community:${communityId}`)
+    const foreignScoped = db.subscriptions.find(
+      (s) =>
+        s.communityId !== communityId &&
+        (s.scopeKey === parsed.scopeKey ||
+          (s.scopePlatform === parsed.platform && s.scopeExternalId === parsed.externalId))
     );
-    const commRowPro = Boolean(commRow && isSubscriptionProEffective(commRow));
-    const shouldInheritPro = ownerPro || commRowPro;
-    const inheritSource = commRowPro ? commRow : ownerWs;
+    if (foreignScoped) {
+      return {
+        id: `sub_denied_${parsed.platform}_${parsed.externalId}`,
+        communityId,
+        scopeKey: parsed.scopeKey,
+        scopePlatform: parsed.platform,
+        scopeExternalId: parsed.externalId,
+        scopeLabel: 'Unauthorized Scope',
+        tier: 'free',
+        status: 'active',
+        provider: 'manual',
+        currentPeriodStart: nowIso,
+        currentPeriodEnd: defaultYearEnd,
+        cancelAtPeriodEnd: false,
+        amountUsd: 0,
+        currency: 'USD',
+        billingInterval: 'month',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+    }
 
     const label =
       parsed.platform === 'discord'
@@ -1001,6 +1035,7 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
           (comm?.telegramConfig?.groupId === parsed.externalId ? comm.telegramConfig.groupTitle : undefined) ||
           `Telegram Group (${parsed.externalId})`;
 
+    // Strict per-workspace isolation: every Discord server & Telegram group starts independent on Free ($0).
     const newScoped: CommunitySubscription = {
       id: `sub_${parsed.platform}_${parsed.externalId}`,
       communityId,
@@ -1008,21 +1043,15 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
       scopePlatform: parsed.platform,
       scopeExternalId: parsed.externalId,
       scopeLabel: label,
-      tier: shouldInheritPro ? 'pro' : 'free',
-      status: shouldInheritPro && inheritSource ? inheritSource.status : 'active',
-      provider: shouldInheritPro && inheritSource ? inheritSource.provider : 'manual',
-      providerCustomerId: shouldInheritPro ? inheritSource?.providerCustomerId : undefined,
-      providerSubscriptionId: shouldInheritPro ? inheritSource?.providerSubscriptionId : undefined,
-      providerPlanId: shouldInheritPro ? inheritSource?.providerPlanId : undefined,
-      currentPeriodStart: shouldInheritPro && inheritSource ? inheritSource.currentPeriodStart : nowIso,
-      currentPeriodEnd: shouldInheritPro && inheritSource ? inheritSource.currentPeriodEnd : defaultYearEnd,
-      cancelAtPeriodEnd: shouldInheritPro && inheritSource ? inheritSource.cancelAtPeriodEnd : false,
-      canceledAt: shouldInheritPro ? inheritSource?.canceledAt : undefined,
-      amountUsd: shouldInheritPro && inheritSource ? inheritSource.amountUsd : 0,
-      currency: shouldInheritPro && inheritSource ? inheritSource.currency : 'USD',
+      tier: 'free',
+      status: 'active',
+      provider: 'manual',
+      currentPeriodStart: nowIso,
+      currentPeriodEnd: defaultYearEnd,
+      cancelAtPeriodEnd: false,
+      amountUsd: 0,
+      currency: 'USD',
       billingInterval: 'month',
-      lastPaymentEventId: shouldInheritPro ? inheritSource?.lastPaymentEventId : undefined,
-      lastPaymentAt: shouldInheritPro ? inheritSource?.lastPaymentAt : undefined,
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -1036,62 +1065,23 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
   );
   if (sub) {
     isSubscriptionProEffective(sub);
-    if (sub.tier !== 'pro' && comm?.ownerId && hasOwnerActiveProSubscription(comm.ownerId)) {
-      const ws = getOwnerBillingWorkspace(comm.ownerId);
-      return {
-        ...sub,
-        tier: 'pro',
-        status: ws.status === 'canceled' ? 'canceled' : 'active',
-        currentPeriodStart: ws.currentPeriodStart || sub.currentPeriodStart,
-        currentPeriodEnd: ws.currentPeriodEnd || sub.currentPeriodEnd,
-        cancelAtPeriodEnd: ws.cancelAtPeriodEnd
-      };
-    }
     return sub;
   }
 
-  // Inherit Pro from owner's workspace or sibling active Pro subscription (up to 10 communities)
-  let seedTier: PlanTier = 'free';
-  let seedStatus: SubscriptionStatus = 'active';
-  let seedProvider: PaymentProvider = 'manual';
-  let seedPeriodStart = nowIso;
-  let seedPeriodEnd = defaultYearEnd;
-  let seedCancel = false;
-  let seedAmount = 0;
-  let seedSubId: string | undefined;
-  let seedCustId: string | undefined;
-  let seedPlanId: string | undefined;
-
-  if (comm?.ownerId && hasOwnerActiveProSubscription(comm.ownerId)) {
-    const ws = getOwnerBillingWorkspace(comm.ownerId);
-    seedTier = 'pro';
-    seedStatus = ws.status === 'canceled' ? 'canceled' : 'active';
-    seedProvider = ws.provider || 'whop';
-    seedPeriodStart = ws.currentPeriodStart || nowIso;
-    seedPeriodEnd = ws.currentPeriodEnd || defaultYearEnd;
-    seedCancel = Boolean(ws.cancelAtPeriodEnd);
-    seedAmount = ws.amountUsd || PRO_PLAN_PRICE_USD;
-    seedSubId = ws.providerSubscriptionId;
-    seedCustId = ws.providerCustomerId;
-    seedPlanId = ws.providerPlanId;
-  }
-
+  // Strict per-workspace isolation: every community workspace starts independent on Free ($0).
   sub = {
-    id: `sub_${seedTier}_${communityId}`,
+    id: `sub_free_${communityId}`,
     communityId,
     scopeKey: `community:${communityId}`,
     scopePlatform: 'community',
     scopeLabel: comm?.name || communityId,
-    tier: seedTier,
-    status: seedStatus,
-    provider: seedProvider,
-    providerCustomerId: seedCustId,
-    providerSubscriptionId: seedSubId,
-    providerPlanId: seedPlanId,
-    currentPeriodStart: seedPeriodStart,
-    currentPeriodEnd: seedPeriodEnd,
-    cancelAtPeriodEnd: seedCancel,
-    amountUsd: seedAmount,
+    tier: 'free',
+    status: 'active',
+    provider: 'manual',
+    currentPeriodStart: nowIso,
+    currentPeriodEnd: defaultYearEnd,
+    cancelAtPeriodEnd: false,
+    amountUsd: 0,
     currency: 'USD',
     billingInterval: 'month',
     createdAt: nowIso,
@@ -1111,25 +1101,14 @@ export function getBillingTargetsForOwner(
   proPriceUsd: number = PRO_PLAN_PRICE_USD,
   currency: string = 'USD'
 ): BillingTargetSummary[] {
-  const db = getDatabase();
   const inv = getWorkspaceConnectionInventory(ownerUserId);
   const pauseState = getWorkspaceConnectionPauseState(ownerUserId);
   const targets: BillingTargetSummary[] = [];
   const monthKey = getCurrentMonthKey();
 
-  const seenChargedSubIds = new Set<string>();
-  let workspaceUnkeyedProCharged = false;
   const resolveTargetPriceUsd = (tier: PlanTier, sub: CommunitySubscription): number => {
     if (tier !== 'pro') return 0;
-    const providerSubKey = (sub.providerSubscriptionId || '').trim();
-    if (providerSubKey) {
-      if (seenChargedSubIds.has(providerSubKey)) return 0;
-      seenChargedSubIds.add(providerSubKey);
-      return proPriceUsd;
-    }
-    if (workspaceUnkeyedProCharged) return 0;
-    workspaceUnkeyedProCharged = true;
-    return proPriceUsd;
+    return Number.isFinite(sub.amountUsd) && sub.amountUsd > 0 ? sub.amountUsd : proPriceUsd;
   };
 
   for (const c of inv.communities) {
@@ -1231,15 +1210,15 @@ export function getCommunityEntitlements(communityId: string, scopeKey?: string)
   const effectiveTier: PlanTier = isSubscriptionProEffective(sub) ? 'pro' : 'free';
   const plan = PLAN_DEFINITIONS[effectiveTier];
 
+  const scopedMamUsed = getScopedMamCount({ communityId, scopeKey });
+
   if (comm?.ownerId) {
     const inv = getWorkspaceConnectionInventory(comm.ownerId);
-    const ws = getOwnerBillingWorkspace(comm.ownerId);
-    const mamUsed = getWorkspaceMamCount(ws.id);
     return {
       ...plan,
       subscription: sub,
       currentUsage: {
-        membersCount: mamUsed,
+        membersCount: scopedMamUsed,
         discordServersCount: inv.discordServers.length,
         telegramGroupsCount: inv.telegramGroups.length,
         communitiesCount: inv.communities.length
@@ -1251,7 +1230,7 @@ export function getCommunityEntitlements(communityId: string, scopeKey?: string)
     ...plan,
     subscription: sub,
     currentUsage: {
-      membersCount: getScopedMamCount({ communityId, scopeKey }),
+      membersCount: scopedMamUsed,
       discordServersCount: comm?.discordConfig?.connected ? 1 : 0,
       telegramGroupsCount: comm?.telegramConfig?.connected ? 1 : 0,
       communitiesCount: 1
@@ -1260,7 +1239,9 @@ export function getCommunityEntitlements(communityId: string, scopeKey?: string)
 }
 
 /**
- * Check whether an owner/community/server/group is allowed to perform a resource-capped or Pro action.
+ * Check whether a specific workspace (community, Discord server, or Telegram group) is allowed to perform an action.
+ * Under independent per-workspace billing: connecting a new TG group / DC server / community always creates an
+ * independent Free workspace, while MAM limits and Pro Studio features are strictly enforced per workspace.
  */
 export function verifyCommunityEntitlement(
   communityId: string,
@@ -1290,10 +1271,6 @@ export function verifyCommunityEntitlement(
   const entitlements = getCommunityEntitlements(communityId, options?.scopeKey);
   const effectiveTier = entitlements.tier;
   const isPro = effectiveTier === 'pro';
-  const ownerHasPro = ownerUserId ? hasOwnerActiveProSubscription(ownerUserId) : isPro;
-  const maxDcForWorkspace = ownerHasPro ? PLAN_DEFINITIONS.pro.maxDiscordServers : PLAN_DEFINITIONS.free.maxDiscordServers;
-  const maxTgForWorkspace = ownerHasPro ? PLAN_DEFINITIONS.pro.maxTelegramGroups : PLAN_DEFINITIONS.free.maxTelegramGroups;
-  const maxCommForWorkspace = ownerHasPro ? PLAN_DEFINITIONS.pro.maxCommunities : PLAN_DEFINITIONS.free.maxCommunities;
 
   const upgradeUrl = appendUrlParams(getWhopCheckoutUrl(getRuntimeEnv()), {
     custom_community_id: communityId,
@@ -1302,73 +1279,10 @@ export function verifyCommunityEntitlement(
   });
 
   switch (feature) {
-    case 'discord_server_connect': {
-      if (candidateId) {
-        const cleanCand = candidateId.trim();
-        const inv = ownerUserId ? getWorkspaceConnectionInventory(ownerUserId) : null;
-        const alreadyInWorkspace = inv
-          ? inv.discordServers.some((s) => s.serverId === cleanCand)
-          : comm?.discordConfig?.serverId === cleanCand ||
-            comm?.connectedDiscordServers?.some((s) => s.serverId === cleanCand);
-        if (alreadyInWorkspace) {
-          return { allowed: true, currentTier: effectiveTier };
-        }
-      }
-      if (entitlements.currentUsage.discordServersCount >= maxDcForWorkspace) {
-        return {
-          allowed: false,
-          currentTier: effectiveTier,
-          upgradeUrl,
-          reason: `Workspace Discord server limit reached (${entitlements.currentUsage.discordServersCount}/${maxDcForWorkspace}). ${
-            ownerHasPro
-              ? 'Maximum 5 Discord servers reached on Community Pro.'
-              : 'Free plan allows 1 Discord server across your workspace. Upgrade to Community Pro for up to 5 servers.'
-          }`
-        };
-      }
-      return { allowed: true, currentTier: effectiveTier };
-    }
-
-    case 'telegram_group_connect': {
-      if (candidateId) {
-        const cleanCand = candidateId.trim();
-        const inv = ownerUserId ? getWorkspaceConnectionInventory(ownerUserId) : null;
-        const alreadyInWorkspace = inv
-          ? inv.telegramGroups.some((g) => g.groupId === cleanCand)
-          : comm?.telegramConfig?.groupId === cleanCand ||
-            comm?.connectedTelegramGroups?.some((g) => g.groupId === cleanCand);
-        if (alreadyInWorkspace) {
-          return { allowed: true, currentTier: effectiveTier };
-        }
-      }
-      if (entitlements.currentUsage.telegramGroupsCount >= maxTgForWorkspace) {
-        return {
-          allowed: false,
-          currentTier: effectiveTier,
-          upgradeUrl,
-          reason: `Workspace Telegram group limit reached (${entitlements.currentUsage.telegramGroupsCount}/${maxTgForWorkspace}). ${
-            ownerHasPro
-              ? 'Maximum 5 Telegram groups reached on Community Pro.'
-              : 'Free plan allows 1 Telegram group across your workspace. Upgrade to Community Pro for up to 5 groups.'
-          }`
-        };
-      }
-      return { allowed: true, currentTier: effectiveTier };
-    }
-
+    case 'discord_server_connect':
+    case 'telegram_group_connect':
     case 'create_community': {
-      if (entitlements.currentUsage.communitiesCount >= maxCommForWorkspace) {
-        return {
-          allowed: false,
-          currentTier: effectiveTier,
-          upgradeUrl,
-          reason: `Workspace community limit reached (${entitlements.currentUsage.communitiesCount}/${maxCommForWorkspace}). ${
-            ownerHasPro
-              ? 'Maximum 10 communities reached on Community Pro.'
-              : 'Free plan includes 1 community. Upgrade to Community Pro to manage up to 10 communities.'
-          }`
-        };
-      }
+      // Every Telegram group, Discord server, and community operates as its own independent workspace & subscription.
       return { allowed: true, currentTier: effectiveTier };
     }
 
@@ -1377,6 +1291,8 @@ export function verifyCommunityEntitlement(
         ownerUserId &&
         isAlreadyCountedWorkspaceMemberThisMonth({
           ownerUserId,
+          communityId,
+          scopeKey: options?.scopeKey,
           userId: options?.userId,
           platform: options?.platform,
           externalUserId: options?.externalUserId
@@ -1389,7 +1305,7 @@ export function verifyCommunityEntitlement(
           allowed: false,
           currentTier: effectiveTier,
           upgradeUrl,
-          reason: `Monthly Active Members cap reached (${entitlements.currentUsage.membersCount}/${entitlements.maxMonthlyActiveMembers}). Upgrade to Community Pro for up to 1,000 MAM.`,
+          reason: `Workspace Monthly Active Members cap reached (${entitlements.currentUsage.membersCount}/${entitlements.maxMonthlyActiveMembers}). Upgrade this workspace to Community Pro for up to 1,000 MAM.`,
           memberMessage: MEMBER_CAPACITY_MESSAGE
         };
       }
@@ -1524,8 +1440,17 @@ export async function createWhopCheckoutSession(params: {
   if (stored) {
     stored.checkoutUrl = resolvedUrl;
     if (whopConfigId) stored.whopCheckoutConfigId = whopConfigId;
-    saveDatabase(db);
   }
+  // Stage 4: mark this workspace subscription as pending_payment WITHOUT granting Pro access
+  const targetSub = getCommunitySubscription(params.communityId, parsedScope.scopeKey);
+  if (!isSubscriptionProEffective(targetSub)) {
+    targetSub.status = 'pending_payment';
+    targetSub.provider = 'whop';
+    targetSub.providerPlanId = planId;
+    targetSub.lastPaymentStatus = 'pending';
+    targetSub.updatedAt = new Date().toISOString();
+  }
+  saveDatabase(db);
   await persistDatabaseNow(env);
 
   return {
@@ -1699,10 +1624,12 @@ export function downgradeToFree(
     new Date(options!.currentPeriodEnd!) > new Date();
 
   const sub = getCommunitySubscription(communityId, parsed.scopeKey);
-  const canceledProviderSubId = (sub.providerSubscriptionId || '').trim();
   const applyDowngrade = (target: CommunitySubscription) => {
     target.tier = keepPaidThrough ? 'pro' : 'free';
-    target.status = 'canceled';
+    target.status = options?.paymentStatus === 'refunded' || options?.paymentStatus === 'disputed' ? 'canceled' : keepPaidThrough ? 'canceled' : 'expired';
+    if (reason.toLowerCase().includes('cancel')) {
+      target.status = 'canceled';
+    }
     target.cancelAtPeriodEnd = keepPaidThrough;
     target.canceledAt = nowIso;
     if (options?.currentPeriodEnd) target.currentPeriodEnd = options.currentPeriodEnd;
@@ -1715,22 +1642,8 @@ export function downgradeToFree(
   };
   applyDowngrade(sub);
 
-  // Prevent free-Pro-forever exploit: downgrade sibling inherited Pro rows in the same owner workspace
-  // that share the canceled providerSubscriptionId (or have no distinct paid subscription ID).
+  // Strict per-workspace isolation: NEVER touch or downgrade sibling subscriptions owned by the same user!
   if (ownerId) {
-    const ownedCommIds = new Set(
-      (db.communities || []).filter((c) => c.ownerId === ownerId).map((c) => c.id)
-    );
-    for (const sibling of db.subscriptions || []) {
-      if (sibling === sub || !ownedCommIds.has(sibling.communityId)) continue;
-      if (sibling.tier !== 'pro') continue;
-      const sibProviderSubId = (sibling.providerSubscriptionId || '').trim();
-      const sharesCanceledSub = Boolean(canceledProviderSubId && sibProviderSubId === canceledProviderSubId);
-      const isInheritedWithoutOwnSub = !sibProviderSubId && (!canceledProviderSubId || sibling.provider === sub.provider);
-      if (sharesCanceledSub || isInheritedWithoutOwnSub) {
-        applyDowngrade(sibling);
-      }
-    }
     refreshWorkspaceAggregateTier(ownerId);
   }
 
@@ -1742,7 +1655,7 @@ export function downgradeToFree(
     action: keepPaidThrough ? 'subscription_cancel_at_period_end' : 'subscription_downgrade_free',
     details: keepPaidThrough
       ? `Target ${parsed.canonicalKey} scheduled to cancel at period end (${sub.currentPeriodEnd}). Reason: ${reason}`
-      : `Target ${parsed.canonicalKey} downgraded cleanly to Free plan. All data preserved. Reason: ${reason}`,
+      : `Target ${parsed.canonicalKey} downgraded cleanly to Free plan. All data preserved. Sibling workspaces untouched. Reason: ${reason}`,
     timestamp: nowIso
   });
 
@@ -1750,21 +1663,137 @@ export function downgradeToFree(
   return sub;
 }
 
-export function createOrGetReferral(params: {
+/**
+ * Retrieve payment/webhook history strictly scoped to a single workspace (community, Discord server, or Telegram group).
+ */
+export function getScopedPaymentHistory(communityId: string, scopeKey?: string): PaymentHistoryItem[] {
+  const db = getDatabase();
+  const parsed = parseBillingScopeKey(communityId, scopeKey);
+  const events = db.webhookEvents || [];
+  const items: PaymentHistoryItem[] = [];
+
+  for (const ev of events) {
+    const evScopeRaw =
+      ev.scopeKey ||
+      ev.payload?.scope_key ||
+      ev.payload?.data?.metadata?.scope_key ||
+      ev.payload?.metadata?.scope_key ||
+      ev.payload?.data?.custom_fields?.scope_key ||
+      undefined;
+    const evScope = evScopeRaw ? String(evScopeRaw).trim() : undefined;
+
+    const matchesScope = parsed.scopeKey
+      ? evScope === parsed.scopeKey
+      : ev.communityId === communityId && (!evScope || evScope === `community:${communityId}`);
+    if (!matchesScope) continue;
+
+    const eventType = String(ev.eventType || '').toLowerCase();
+    let status: PaymentStatus = ev.paymentStatus || 'pending';
+    if (!ev.paymentStatus) {
+      if (eventType.includes('refund')) status = 'refunded';
+      else if (eventType.includes('dispute')) status = 'disputed';
+      else if (eventType.includes('fail') || eventType.includes('past_due')) status = 'failed';
+      else if (eventType.includes('succeeded') || eventType.includes('paid') || eventType.includes('went_valid') || eventType.includes('activated') || eventType.includes('renewed')) status = 'paid';
+      else status = 'free';
+    }
+
+    const rawAmt = ev.amountUsd ?? ev.payload?.data?.final_amount ?? ev.payload?.data?.amount ?? 0;
+    const amountUsd = Number.isFinite(Number(rawAmt)) ? Number(rawAmt) : 0;
+    const currency = String(ev.currency || ev.payload?.data?.currency || 'USD').toUpperCase();
+
+    items.push({
+      id: ev.id,
+      eventId: ev.eventId,
+      eventType: ev.eventType,
+      provider: ev.provider,
+      communityId: ev.communityId || communityId,
+      scopeKey: evScope || parsed.canonicalKey,
+      status,
+      amountUsd,
+      currency,
+      occurredAt: ev.processedAt || ev.receivedAt,
+      note: ev.error || undefined
+    });
+  }
+
+  return items.sort((a, b) => (Date.parse(b.occurredAt) || 0) - (Date.parse(a.occurredAt) || 0));
+}
+
+/**
+ * Cancel ONLY the targeted workspace subscription (never touches sibling TG groups / DC servers).
+ * Uses real Whop API when WHOP_COMPANY_API_KEY is configured and providerSubscriptionId exists.
+ */
+export async function cancelScopedSubscription(params: {
   communityId: string;
+  scopeKey?: string;
+  ownerUserId: string;
+  explicitEnv?: CloudflareEnv;
+}): Promise<{
+  success: boolean;
+  subscription: CommunitySubscription;
+  whopCanceledRemotely: boolean;
+  message: string;
+}> {
+  const env = getRuntimeEnv(params.explicitEnv);
+  const parsed = parseBillingScopeKey(params.communityId, params.scopeKey);
+  const sub = getCommunitySubscription(params.communityId, parsed.scopeKey);
+  const apiKey = getWhopApiKey(env);
+  let whopCanceledRemotely = false;
+  let remoteNote = '';
+
+  if (apiKey && sub.provider === 'whop' && sub.providerSubscriptionId) {
+    try {
+      const client = new WhopClient({ token: apiKey });
+      const membershipsApi = (client as any).memberships;
+      if (membershipsApi && typeof membershipsApi.cancel === 'function') {
+        await membershipsApi.cancel({ id: sub.providerSubscriptionId });
+        whopCanceledRemotely = true;
+      } else {
+        remoteNote = 'Whop SDK cancel endpoint not available in current SDK version; marked paid-through cancellation locally.';
+      }
+    } catch (err: any) {
+      remoteNote = `Whop API cancellation returned: ${err?.message || String(err)}. Complete cancellation in Whop Hub if auto-renewal persists.`;
+    }
+  } else if (!apiKey && sub.provider === 'whop' && sub.providerSubscriptionId) {
+    remoteNote = 'WHOP_COMPANY_API_KEY is not configured in this environment; marked cancel-at-period-end locally. Confirm auto-renewal is off in Whop Hub.';
+  }
+
+  const periodEndFuture = Boolean(sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) > new Date());
+  const updated = downgradeToFree(params.communityId, 'owner_requested_cancel', {
+    cancelAtPeriodEnd: periodEndFuture && sub.tier === 'pro',
+    currentPeriodEnd: sub.currentPeriodEnd,
+    ownerUserId: params.ownerUserId,
+    scopeKey: parsed.scopeKey
+  });
+
+  const message = whopCanceledRemotely
+    ? `Subscription for ${parsed.canonicalKey} canceled on Whop and scheduled to end cleanly without affecting any other workspace.`
+    : remoteNote || `Subscription for ${parsed.canonicalKey} canceled locally without affecting any other workspace.`;
+
+  return {
+    success: true,
+    subscription: updated,
+    whopCanceledRemotely,
+    message
+  };
+}
+
+export function createOrGetReferral(params: {
+  communityId?: string;
   referrerUserId: string;
-  targetType: 'community' | 'request' | 'task' | 'passport';
+  targetType: 'platform' | 'community' | 'challenge' | 'request' | 'task' | 'passport';
   targetId?: string;
 }): ReferralRecord {
   const db = getDatabase();
   if (!db.referrals) db.referrals = [];
+  const normalizedCommId = params.communityId?.trim() || 'platform';
 
   const existing = db.referrals.find(
     (r) =>
-      r.communityId === params.communityId &&
+      r.communityId === normalizedCommId &&
       r.referrerUserId === params.referrerUserId &&
       r.targetType === params.targetType &&
-      r.targetId === params.targetId
+      (r.targetId || '') === (params.targetId || '')
   );
 
   if (existing) return existing;
@@ -1773,10 +1802,11 @@ export function createOrGetReferral(params: {
   const record: ReferralRecord = {
     id: `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     referralCode,
-    communityId: params.communityId,
+    communityId: normalizedCommId,
     referrerUserId: params.referrerUserId,
     targetType: params.targetType,
     targetId: params.targetId,
+    convertedUserIds: [],
     clicksCount: 0,
     conversionsCount: 0,
     createdAt: new Date().toISOString()
@@ -1791,7 +1821,7 @@ export function trackReferralEvent(
   referralCode: string,
   eventType: 'click' | 'conversion',
   referredUserId?: string
-): { success: boolean; referral?: ReferralRecord } {
+): { success: boolean; referral?: ReferralRecord; duplicate?: boolean; selfReferral?: boolean } {
   const db = getDatabase();
   if (!db.referrals) db.referrals = [];
 
@@ -1802,8 +1832,18 @@ export function trackReferralEvent(
     referral.clicksCount += 1;
     referral.lastClickedAt = new Date().toISOString();
   } else if (eventType === 'conversion') {
+    if (referredUserId && referredUserId === referral.referrerUserId) {
+      return { success: false, referral, selfReferral: true };
+    }
+    if (!referral.convertedUserIds) referral.convertedUserIds = [];
+    if (referredUserId && referral.convertedUserIds.includes(referredUserId)) {
+      return { success: true, referral, duplicate: true };
+    }
     referral.conversionsCount += 1;
-    if (referredUserId) referral.referredUserId = referredUserId;
+    if (referredUserId) {
+      referral.referredUserId = referredUserId;
+      referral.convertedUserIds.push(referredUserId);
+    }
   }
 
   saveDatabase(db);

@@ -41,8 +41,15 @@ import {
   isExternalConnectionPausedForCommunity,
   MEMBER_CAPACITY_MESSAGE,
   trackMonthlyActiveMemberForCommunity,
+  trackReferralEvent,
   verifyCommunityEntitlement
 } from '@/lib/services/subscriptionService';
+import {
+  buildPublicChallengeSummary,
+  buildPublicCommunitySummary,
+  isCommunityPubliclyDiscoverable,
+  isPassportPubliclyVisible
+} from '@/lib/services/publicDiscoveryService';
 import {
   buildCommunityExperienceState,
   completeDailyQuest,
@@ -113,13 +120,17 @@ export interface TelegramReplyPayload {
   ok?: boolean;
   duplicate?: boolean;
   ignored?: boolean;
-  method?: 'sendMessage' | 'editMessageText';
+  method?: 'sendMessage' | 'editMessageText' | 'answerInlineQuery';
   chat_id?: number | string;
   message_id?: number;
   message_thread_id?: number;
   text?: string;
   parse_mode?: 'HTML';
   reply_markup?: Record<string, any>;
+  inline_query_id?: string;
+  results?: Record<string, any>[];
+  cache_time?: number;
+  is_personal?: boolean;
 }
 
 export interface TelegramProcessOptions {
@@ -243,6 +254,27 @@ export async function dispatchTelegramReply(
   explicitEnv?: CloudflareEnv
 ): Promise<{ sent: boolean; messageId?: number; error?: string }> {
   const cleanToken = token.trim();
+  const tgBase = (getRuntimeEnv(explicitEnv).TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
+
+  if (cleanToken && reply.method === 'answerInlineQuery' && reply.inline_query_id) {
+    try {
+      const res = await fetch(`${tgBase}/bot${cleanToken}/answerInlineQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inline_query_id: reply.inline_query_id,
+          results: reply.results || [],
+          cache_time: typeof reply.cache_time === 'number' ? reply.cache_time : 15,
+          is_personal: Boolean(reply.is_personal)
+        })
+      });
+      const json = (await res.json().catch(() => ({}))) as any;
+      return { sent: Boolean(json?.ok), error: json?.ok ? undefined : json?.description || `HTTP ${res.status}` };
+    } catch (err: any) {
+      return { sent: false, error: err?.message || 'inline_dispatch_failed' };
+    }
+  }
+
   if (
     !cleanToken ||
     (reply.method !== 'sendMessage' && reply.method !== 'editMessageText') ||
@@ -252,8 +284,6 @@ export async function dispatchTelegramReply(
   ) {
     return { sent: false };
   }
-
-  const tgBase = (getRuntimeEnv(explicitEnv).TELEGRAM_API_BASE_URL || 'https://api.telegram.org').trim().replace(/\/$/, '');
   const safeText = clampTelegramText(reply.text);
   const method = reply.method === 'editMessageText' && reply.message_id ? 'editMessageText' : 'sendMessage';
 
@@ -1913,6 +1943,176 @@ async function processTelegramUpdateCore(
   const token = options?.suppressExternalSideEffects ? '' : (env.TELEGRAM_BOT_TOKEN || '').trim();
   const botUsername = (env.TELEGRAM_BOT_USERNAME || 'CommunityOutcomeBot').replace(/^@/, '');
 
+  // -1. Handle Inline Mode queries (strictly public communities, active challenges, events, verified outcomes & public passports)
+  if (rawBody?.inline_query) {
+    const iq = rawBody.inline_query;
+    const inlineQueryId = String(iq.id || '').trim();
+    const queryText = String(iq.query || '').trim().toLowerCase();
+    const langCode = String(iq.from?.language_code || '').toLowerCase();
+    const isIqAr = langCode.startsWith('ar') || /[\u0600-\u06FF]/.test(queryText);
+    const matchesQuery = (...fields: (string | undefined)[]) => {
+      if (!queryText) return true;
+      return fields.some((f) => (f || '').toLowerCase().includes(queryText));
+    };
+
+    const results: Record<string, any>[] = [];
+    const publicCommunities = (db.communities || []).filter(isCommunityPubliclyDiscoverable);
+    const publicCommIds = new Set(publicCommunities.map((c) => c.id));
+
+    for (const comm of publicCommunities) {
+      if (results.length >= 15) break;
+      if (!matchesQuery(comm.name, comm.slug, comm.category, comm.description)) continue;
+      const summary = buildPublicCommunitySummary(db, comm.slug || comm.id, appUrl, botUsername);
+      if (!summary) continue;
+      const slugOrId = comm.slug || comm.id;
+      const pageUrl = `${appUrl}/community/${encodeURIComponent(slugOrId)}`;
+      results.push({
+        type: 'article',
+        id: `com_${comm.id}`.slice(0, 64),
+        title: `🌐 ${comm.name}`,
+        description: `${summary.memberCount} ${isIqAr ? 'عضو' : 'members'} · ${summary.verifiedOutcomesCount} ${isIqAr ? 'نتيجة موثقة' : 'outcomes'} — ${comm.category}`,
+        url: pageUrl,
+        input_message_content: {
+          message_text:
+            `🌐 <b>${escapeHtml(comm.name)}</b>\n` +
+            `${escapeHtml((comm.description || '').slice(0, 180))}\n\n` +
+            `👥 ${summary.memberCount} ${isIqAr ? 'أعضاء موثقون' : 'verified members'} · ✨ ${summary.verifiedOutcomesCount} ${isIqAr ? 'نتائج موثقة' : 'verified outcomes'}\n` +
+            `<a href="${escapeHtml(pageUrl)}">${isIqAr ? 'عرض صفحة المجتمع' : 'Open Community Page'}</a>`,
+          parse_mode: 'HTML'
+        },
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: isIqAr ? '🌐 صفحة المجتمع' : '🌐 View Community', url: pageUrl },
+              { text: isIqAr ? '🚀 افتح في البوت' : '🚀 Open in Bot', url: `https://t.me/${botUsername}?start=com_${comm.slug}` }
+            ]
+          ]
+        }
+      });
+    }
+
+    for (const ch of (db.communityChallenges || []).filter((x) => x.status === 'active' && publicCommIds.has(x.communityId))) {
+      if (results.length >= 25) break;
+      if (!matchesQuery(ch.title, ch.titleAr, ch.description, ch.metric)) continue;
+      const chSummary = buildPublicChallengeSummary(db, ch.id, appUrl, botUsername);
+      if (!chSummary) continue;
+      const chUrl = `${appUrl}/challenge/${encodeURIComponent(ch.id)}`;
+      results.push({
+        type: 'article',
+        id: `chl_${ch.id}`.slice(0, 64),
+        title: `🏆 ${isIqAr && ch.titleAr ? ch.titleAr : ch.title}`,
+        description: `${chSummary.communityName} · ${chSummary.progressPct}% (${chSummary.currentProgress}/${chSummary.targetCount})`,
+        url: chUrl,
+        input_message_content: {
+          message_text:
+            `🏆 <b>${escapeHtml(isIqAr && ch.titleAr ? ch.titleAr : ch.title)}</b>\n` +
+            `🏘 ${escapeHtml(chSummary.communityName)}\n` +
+            `📊 ${isIqAr ? 'التقدم' : 'Progress'}: <b>${chSummary.currentProgress}/${chSummary.targetCount} (${chSummary.progressPct}%)</b> · 👥 ${chSummary.participantCount}\n` +
+            `${escapeHtml((ch.description || '').slice(0, 160))}\n\n` +
+            `<a href="${escapeHtml(chUrl)}">${isIqAr ? 'مشاركة التحدي' : 'View Challenge'}</a>`,
+          parse_mode: 'HTML'
+        },
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: isIqAr ? '🏆 عرض التحدي' : '🏆 View Challenge', url: chUrl },
+              { text: isIqAr ? '🚀 شارك في البوت' : '🚀 Open in Bot', url: `https://t.me/${botUsername}?start=chl_${ch.id}` }
+            ]
+          ]
+        }
+      });
+    }
+
+    const nowMs = Date.now();
+    for (const ev of (db.events || []).filter((e) => publicCommIds.has(e.communityId) && (Date.parse(e.date || '') || 0) >= nowMs - 86400000)) {
+      if (results.length >= 30) break;
+      const comm = publicCommunities.find((c) => c.id === ev.communityId);
+      if (!comm || !matchesQuery(ev.title, ev.description, ev.location, comm.name)) continue;
+      const commUrl = `${appUrl}/community/${encodeURIComponent(comm.slug)}`;
+      results.push({
+        type: 'article',
+        id: `evt_${ev.id}`.slice(0, 64),
+        title: `📅 ${ev.title}`,
+        description: `${comm.name} · ${new Date(ev.date).toLocaleDateString()} · ${ev.location}`,
+        url: commUrl,
+        input_message_content: {
+          message_text:
+            `📅 <b>${escapeHtml(ev.title)}</b>\n` +
+            `🏘 ${escapeHtml(comm.name)} · 📍 ${escapeHtml(ev.location)}\n` +
+            `🗓 ${new Date(ev.date).toLocaleDateString()} · 👥 ${ev.rsvps?.length || 0} RSVP\n` +
+            `<a href="${escapeHtml(commUrl)}">${isIqAr ? 'عرض المجتمع والفعاليات' : 'View Community'}</a>`,
+          parse_mode: 'HTML'
+        }
+      });
+    }
+
+    for (const o of (db.outcomes || []).filter((x) => x.shareable && x.confirmationStatus === 'verified' && publicCommIds.has(x.communityId))) {
+      if (results.length >= 35) break;
+      if (!matchesQuery(o.objective, o.deliveredResult)) continue;
+      const outUrl = `${appUrl}/outcome/${encodeURIComponent(o.id)}`;
+      results.push({
+        type: 'article',
+        id: `out_${o.id}`.slice(0, 64),
+        title: `✨ ${o.objective}`,
+        description: (o.deliveredResult || '').slice(0, 100),
+        url: outUrl,
+        input_message_content: {
+          message_text:
+            `✨ <b>${escapeHtml(o.objective)}</b>\n` +
+            `${escapeHtml((o.deliveredResult || '').slice(0, 200))}\n` +
+            `✅ <a href="${escapeHtml(outUrl)}">${isIqAr ? 'شهادة النتيجة الموثقة' : 'Verified Outcome Certificate'}</a>`,
+          parse_mode: 'HTML'
+        }
+      });
+    }
+
+    for (const u of (db.users || []).filter(isPassportPubliclyVisible)) {
+      if (results.length >= 40) break;
+      const displayName = u.passport?.displayName || u.name;
+      const skillNames = (u.passport?.skills || []).map((s) => s.name).join(' ');
+      if (!matchesQuery(displayName, u.passport?.biography, skillNames)) continue;
+      const passportUrl = `${appUrl}/p/${encodeURIComponent(u.id)}`;
+      const verifiedCount = (db.contributions || []).filter(
+        (c) => c.memberId === u.id && c.reviewStatus === 'verified' && c.sharingValidity !== false
+      ).length;
+      results.push({
+        type: 'article',
+        id: `usr_${u.id}`.slice(0, 64),
+        title: `🪪 ${displayName}`,
+        description: `${verifiedCount} ${isIqAr ? 'مساهمة موثقة' : 'verified contributions'}`,
+        url: passportUrl,
+        input_message_content: {
+          message_text:
+            `🪪 <b>${escapeHtml(displayName)}</b>\n` +
+            `✅ ${verifiedCount} ${isIqAr ? 'مساهمات موثقة' : 'verified contributions'}\n` +
+            `<a href="${escapeHtml(passportUrl)}">${isIqAr ? 'فتح جواز السفر العام' : 'Open Public Passport'}</a>`,
+          parse_mode: 'HTML'
+        },
+        reply_markup: {
+          inline_keyboard: [[{ text: isIqAr ? '🪪 عرض الجواز' : '🪪 View Passport', url: passportUrl }]]
+        }
+      });
+    }
+
+    dbOperations.addBotInteractionLog({
+      platform: 'telegram',
+      externalUserId: iq.from?.id ? String(iq.from.id) : undefined,
+      interactionType: 'command',
+      actionName: 'inline_query',
+      status: 'ok',
+      latencyMs: Date.now() - startedAt
+    });
+
+    return {
+      ok: true,
+      method: 'answerInlineQuery',
+      inline_query_id: inlineQueryId,
+      results,
+      cache_time: 15,
+      is_personal: false
+    };
+  }
+
   // 0. Handle my_chat_member updates (bot added, promoted, demoted, kicked)
   if (rawBody?.my_chat_member) {
     const memberEvt = rawBody.my_chat_member;
@@ -1926,7 +2126,7 @@ async function processTelegramUpdateCore(
       const m = memberEvt.new_chat_member || {};
       if (m.can_delete_messages || newStatus === 'creator') perms.push('can_delete_messages');
       if (m.can_pin_messages || newStatus === 'creator') perms.push('can_pin_messages');
-      if (m.can_manage_chat || newStatus === 'creator') perms.push('can_manage_chat');
+      if (m.can_manage_chat !== false || newStatus === 'creator') perms.push('can_manage_chat');
     }
 
     dbOperations.updateBotMembershipState({
@@ -5242,9 +5442,137 @@ async function processTelegramUpdateCore(
     };
   }
 
-  // Command: /start (including deep links: /start mytasks | mycontributions | passport | requests | tasks | events | help_request | contribution)
+  // Command: /start (including deep links: chl_<id>, com_<slug>, p_<userId>, ref_<code>, mytasks, mycontributions, passport, etc.)
   if (normalizedCmd === '/start' || normalizedCmd === '/help') {
-    const startArg = normalizedCmd === '/start' ? argsText.toLowerCase() : '';
+    const rawStartArg = normalizedCmd === '/start' ? argsText.trim() : '';
+    const startArg = rawStartArg.toLowerCase();
+
+    if (rawStartArg.startsWith('chl_')) {
+      const challengeId = rawStartArg.slice(4).trim();
+      const chSummary = buildPublicChallengeSummary(db, challengeId, appUrl, botUsername);
+      if (!chSummary) {
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAr ? '⚠️ هذا التحدي غير متاح للعرض العام أو غير موجود.' : '⚠️ This challenge is private or was not found.',
+          parse_mode: 'HTML'
+        };
+      }
+      const chTitle = isAr && chSummary.titleAr ? chSummary.titleAr : chSummary.title;
+      logMessage('ok', `/start:chl:${challengeId}`);
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `🏆 <b>${escapeHtml(chTitle)}</b>\n🏘 ${escapeHtml(chSummary.communityName)}\n📊 التقدم الحقيقي: <b>${chSummary.currentProgress}/${chSummary.targetCount} (${chSummary.progressPct}%)</b>\n👥 المشاركون: ${chSummary.participantCount}\n\n${escapeHtml(chSummary.description.slice(0, 220))}`
+          : `🏆 <b>${escapeHtml(chTitle)}</b>\n🏘 ${escapeHtml(chSummary.communityName)}\n📊 Real Progress: <b>${chSummary.currentProgress}/${chSummary.targetCount} (${chSummary.progressPct}%)</b>\n👥 Participants: ${chSummary.participantCount}\n\n${escapeHtml(chSummary.description.slice(0, 220))}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: isAr ? '🏆 صفحة التحدي' : '🏆 Open Challenge Page', url: chSummary.shareUrl },
+              { text: isAr ? '🚀 انضم مجاناً' : '🚀 Join Free', url: chSummary.joinUrl }
+            ],
+            [{ text: isAr ? '🏘 صفحة المجتمع' : '🏘 Community Page', url: chSummary.communityUrl }]
+          ]
+        }
+      };
+    }
+
+    if (rawStartArg.startsWith('com_')) {
+      const slug = rawStartArg.slice(4).trim();
+      const commSummary = buildPublicCommunitySummary(db, slug, appUrl, botUsername);
+      if (!commSummary) {
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAr ? '⚠️ هذا المجتمع خاص بدعوة فقط أو غير موجود.' : '⚠️ This community is invite-only or was not found.',
+          parse_mode: 'HTML'
+        };
+      }
+      const pageUrl = `${appUrl}/community/${encodeURIComponent(commSummary.slug)}`;
+      logMessage('ok', `/start:com:${slug}`);
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `🌐 <b>${escapeHtml(commSummary.name)}</b>\n${escapeHtml((commSummary.description || '').slice(0, 220))}\n\n👥 الأعضاء الموثقون: ${commSummary.memberCount}\n✨ النتائج الموثقة: ${commSummary.verifiedOutcomesCount}\n🏆 تحديات نشطة: ${commSummary.activeChallengesCount}\n📅 فعاليات قادمة: ${commSummary.upcomingEventsCount}`
+          : `🌐 <b>${escapeHtml(commSummary.name)}</b>\n${escapeHtml((commSummary.description || '').slice(0, 220))}\n\n👥 Verified Members: ${commSummary.memberCount}\n✨ Verified Outcomes: ${commSummary.verifiedOutcomesCount}\n🏆 Active Challenges: ${commSummary.activeChallengesCount}\n📅 Upcoming Events: ${commSummary.upcomingEventsCount}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: isAr ? '🌐 فتح صفحة المجتمع' : '🌐 Open Community Page', url: pageUrl },
+              { text: isAr ? '🚀 انضم مجاناً' : '🚀 Join Free', url: commSummary.joinUrl }
+            ]
+          ]
+        }
+      };
+    }
+
+    if (rawStartArg.startsWith('p_')) {
+      const targetUserId = rawStartArg.slice(2).trim();
+      const targetUser = (db.users || []).find((u) => u.id === targetUserId);
+      if (!targetUser || !isPassportPubliclyVisible(targetUser)) {
+        return {
+          method: 'sendMessage',
+          chat_id: chatId,
+          text: isAr ? '🔒 جواز السفر هذا خاص أو غير موجود.' : '🔒 This member passport is private or was not found.',
+          parse_mode: 'HTML'
+        };
+      }
+      const passportUrl = `${appUrl}/p/${encodeURIComponent(targetUser.id)}`;
+      const displayName = targetUser.passport?.displayName || targetUser.name;
+      const verifiedCount = (db.contributions || []).filter(
+        (c) => c.memberId === targetUser.id && c.reviewStatus === 'verified' && c.sharingValidity !== false
+      ).length;
+      const skillsPreview = targetUser.privacy?.showSkills
+        ? (targetUser.passport?.skills || [])
+            .filter((s) => !targetUser.privacy?.showVerifiedOnly || s.verified)
+            .slice(0, 5)
+            .map((s) => s.name)
+            .join(', ')
+        : '';
+      logMessage('ok', `/start:p:${targetUserId}`);
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: isAr
+          ? `🪪 <b>${escapeHtml(displayName)}</b>\n✅ المساهمات الموثقة: ${verifiedCount}${skillsPreview ? `\n🧠 المهارات: ${escapeHtml(skillsPreview)}` : ''}`
+          : `🪪 <b>${escapeHtml(displayName)}</b>\n✅ Verified Contributions: ${verifiedCount}${skillsPreview ? `\n🧠 Skills: ${escapeHtml(skillsPreview)}` : ''}`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: isAr ? '🪪 فتح الجواز العام' : '🪪 Open Public Passport', url: passportUrl }],
+            [{ text: isAr ? '🚀 أنشئ جوازك المجاني' : '🚀 Create Your Free Passport', url: `${appUrl}/auth/signup` }]
+          ]
+        }
+      };
+    }
+
+    if (rawStartArg.startsWith('ref_')) {
+      const refCode = rawStartArg.slice(4).trim();
+      const tracked = trackReferralEvent(refCode, 'click');
+      const refUrl = `${appUrl}/auth/signup?ref=${encodeURIComponent(refCode)}`;
+      logMessage('ok', `/start:ref:${refCode}`);
+      return {
+        method: 'sendMessage',
+        chat_id: chatId,
+        text: tracked.success
+          ? isAr
+            ? `🎉 <b>دعوة للانضمام إلى Community OS</b>\nأنشئ جواز سفرك الموثق ومحفظة إنجازاتك وأهدافك الشخصية مجاناً — حتى قبل الانضمام لأي مجتمع.`
+            : `🎉 <b>You're Invited to Community OS</b>\nBuild your free Member Passport, Outcome Portfolio, and Personal Goals — even before joining any community.`
+          : isAr
+            ? `👋 مرحباً بك في Community OS! أنشئ حسابك المجاني وابدأ ببناء سجل إنجازاتك.`
+            : `👋 Welcome to Community OS! Create your free account and start building your verified outcome record.`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: isAr ? '🚀 ابدأ مجاناً' : '🚀 Start Free', url: refUrl }]
+          ]
+        }
+      };
+    }
 
     if (startArg === 'mytasks') {
       if (!linkedUser) return buildLinkAccountReply(chatId, appUrl, isAr, 'My Tasks');
@@ -5591,8 +5919,7 @@ async function processTelegramUpdateCore(
               else botMissingPermissions.push('Send Messages');
               if (botIsAdminFlag) botPermissions.push('Group Administrator');
               else botMissingPermissions.push('Group Administrator');
-              if (botCheckJson.result.can_pin_messages || bStatus === 'creator') botPermissions.push('Pin Messages');
-              else botMissingPermissions.push('Pin Messages');
+              if (botCheckJson.result.can_pin_messages || bStatus === 'creator') botPermissions.push('Pin Messages (Optional)');
             }
           }
         } catch {

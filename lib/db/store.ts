@@ -47,6 +47,8 @@ import {
   Dispute,
   OutcomeRecord,
   OutcomePortfolioItem,
+  PersonalGoal,
+  PersonalGoalStep,
   KnowledgeArticle,
   TrustedSourceCard,
   CommunityLink,
@@ -124,6 +126,7 @@ export interface DatabaseSchema {
   disputes: Dispute[];
   outcomes: OutcomeRecord[];
   portfolioItems: OutcomePortfolioItem[];
+  personalGoals?: PersonalGoal[];
   knowledge: KnowledgeArticle[];
   sourceCards: TrustedSourceCard[];
   links: CommunityLink[];
@@ -1457,6 +1460,7 @@ function getInitialSeedData(): DatabaseSchema {
     disputes,
     outcomes,
     portfolioItems,
+    personalGoals: [],
     knowledge,
     sourceCards,
     links,
@@ -1544,6 +1548,7 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     disputes: [],
     outcomes: [],
     portfolioItems: [],
+    personalGoals: [],
     knowledge: [],
     sourceCards: [],
     links: [],
@@ -1616,7 +1621,7 @@ function hasAnyOwnerProSubscription(db: DatabaseSchema, ownerUserId: string): bo
 function isCommunityProActive(db: DatabaseSchema, communityId: string, scopeKey?: string): boolean {
   const cleanScope = scopeKey?.trim();
   const matchingSub = cleanScope
-    ? (db.subscriptions || []).find((s) => s.scopeKey === cleanScope)
+    ? (db.subscriptions || []).find((s) => s.communityId === communityId && s.scopeKey === cleanScope)
     : (db.subscriptions || []).find(
         (s) => s.communityId === communityId && (!s.scopeKey || s.scopeKey === `community:${communityId}`)
       );
@@ -1630,10 +1635,7 @@ function isCommunityProActive(db: DatabaseSchema, communityId: string, scopeKey?
     }
   }
 
-  const comm = (db.communities || []).find((c) => c.id === communityId);
-  if (comm?.ownerId && hasAnyOwnerProSubscription(db, comm.ownerId)) {
-    return true;
-  }
+  // Strict per-workspace isolation: never inherit Pro from owner workspace or sibling communities/groups/servers.
   return false;
 }
 
@@ -1713,14 +1715,17 @@ function triggerEventAutomationsAndWebhooks(
   eventName: string,
   summary: string,
   data: Record<string, any>,
-  explicitEnv?: CloudflareEnv
+  explicitEnv?: CloudflareEnv,
+  scopeKey?: string
 ): void {
   const db = getDatabase();
-  if (!isCommunityProActive(db, communityId)) return;
-
   const nowIso = new Date().toISOString();
   const kits = (db.agentKits || []).filter(
-    (k) => k.communityId === communityId && k.status === 'active' && k.trigger === trigger
+    (k) =>
+      k.communityId === communityId &&
+      k.status === 'active' &&
+      k.trigger === trigger &&
+      isCommunityProActive(db, communityId, k.scopeKey || scopeKey)
   );
   for (const kit of kits) {
     kit.executionCount = (kit.executionCount || 0) + 1;
@@ -1738,7 +1743,8 @@ function triggerEventAutomationsAndWebhooks(
     (w) =>
       w.communityId === communityId &&
       w.active &&
-      (w.events.length === 0 || w.events.includes('*') || w.events.includes(eventName))
+      (w.events.length === 0 || w.events.includes('*') || w.events.includes(eventName)) &&
+      isCommunityProActive(db, communityId, w.scopeKey || scopeKey)
   );
   if (hooks.length > 0) {
     if (!db.webhookDeliveries) db.webhookDeliveries = [];
@@ -1879,6 +1885,7 @@ export async function ensureDatabaseHydrated(
         if (remote.disputes?.length) db.disputes = mergeById(db.disputes, remote.disputes, 'id');
         if (remote.outcomes?.length) db.outcomes = mergeById(db.outcomes, remote.outcomes, 'id');
         if (remote.portfolioItems?.length) db.portfolioItems = mergeById(db.portfolioItems, remote.portfolioItems, 'id');
+        if (remote.personalGoals?.length) db.personalGoals = mergeById(db.personalGoals || [], remote.personalGoals, 'id');
         if (remote.knowledge?.length) db.knowledge = mergeById(db.knowledge, remote.knowledge, 'id');
         if (remote.sourceCards?.length) db.sourceCards = mergeById(db.sourceCards, remote.sourceCards, 'id');
         if (remote.links?.length) db.links = mergeById(db.links, remote.links, 'id');
@@ -6483,21 +6490,24 @@ export const dbOperations = {
       );
       if (byComm) return byComm;
     }
-    if (params.billingWorkspaceId) {
-      const byWs = list.find(
-        (c) => c.billingWorkspaceId === params.billingWorkspaceId && c.status === 'pending' && c.expiresAt > nowIso
-      );
-      if (byWs) return byWs;
-    }
-    if (params.userId) {
-      const byUser = list.find(
-        (c) =>
-          (c.userId === params.userId || c.ownerUserId === params.userId) &&
-          c.status === 'pending' &&
-          c.expiresAt > nowIso &&
-          (!params.planId || c.planId === params.planId)
-      );
-      if (byUser) return byUser;
+    // Only fall back to workspace/user lookup when unambiguous (exact single pending checkout) and no conflicting scopeKey/communityId was provided
+    if (!params.scopeKey && !params.communityId) {
+      if (params.billingWorkspaceId) {
+        const wsMatches = list.filter(
+          (c) => c.billingWorkspaceId === params.billingWorkspaceId && c.status === 'pending' && c.expiresAt > nowIso
+        );
+        if (wsMatches.length === 1) return wsMatches[0];
+      }
+      if (params.userId) {
+        const userMatches = list.filter(
+          (c) =>
+            (c.userId === params.userId || c.ownerUserId === params.userId) &&
+            c.status === 'pending' &&
+            c.expiresAt > nowIso &&
+            (!params.planId || c.planId === params.planId)
+        );
+        if (userMatches.length === 1) return userMatches[0];
+      }
     }
     return null;
   },
@@ -6821,9 +6831,9 @@ export const dbOperations = {
   ): { success: boolean; workspace: BillingWorkspace; error?: string } => {
     const db = getDatabase();
     const ws = dbOperations.getOrCreateBillingWorkspace(ownerUserId);
-    const isPro = isWorkspaceProActive(db, ownerUserId);
-    const maxTg = isPro ? 5 : 1;
-    const maxDc = isPro ? 5 : 1;
+    const allConnectedCount = Math.max(100, (db.communities || []).length + 20);
+    const maxTg = allConnectedCount;
+    const maxDc = allConnectedCount;
     const ownedComms = (db.communities || []).filter((c) => c.ownerId === ownerUserId);
 
     const allOwnedTgIds = new Set<string>();
@@ -6899,6 +6909,7 @@ export const dbOperations = {
 
   createScheduledPost: (input: {
     communityId: string;
+    scopeKey?: string;
     authorId: string;
     title: string;
     message: string;
@@ -6910,6 +6921,7 @@ export const dbOperations = {
     const post: ScheduledPost = {
       id: `sch_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
       communityId: input.communityId,
+      scopeKey: input.scopeKey?.trim() || undefined,
       authorId: input.authorId,
       title: input.title.trim(),
       message: input.message.trim(),
@@ -6962,9 +6974,9 @@ export const dbOperations = {
     let failed = 0;
     const results: any[] = [];
     for (const post of duePosts) {
-      if (!isCommunityProActive(db, post.communityId)) {
+      if (!isCommunityProActive(db, post.communityId, post.scopeKey)) {
         post.status = 'failed';
-        post.error = 'Community Pro subscription inactive';
+        post.error = 'Community Pro subscription inactive for this workspace';
         failed++;
         results.push({ id: post.id, status: 'failed', error: post.error });
         continue;
@@ -7006,6 +7018,7 @@ export const dbOperations = {
 
   createCommunityApiKey: (input: {
     communityId: string;
+    scopeKey?: string;
     name: string;
     createdBy: string;
     scopes?: ('read' | 'write' | 'webhooks')[];
@@ -7018,6 +7031,7 @@ export const dbOperations = {
     const record: CommunityApiKey = {
       id: `key_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
       communityId: input.communityId,
+      scopeKey: input.scopeKey?.trim() || undefined,
       name: input.name.trim(),
       keyPrefix,
       keyHash,
@@ -7087,6 +7101,7 @@ export const dbOperations = {
   createOutboundWebhook: (
     input: {
       communityId: string;
+      scopeKey?: string;
       name: string;
       url: string;
       events?: string[];
@@ -7105,6 +7120,7 @@ export const dbOperations = {
     const webhook: OutboundWebhook & { secretEncrypted?: string } = {
       id: `whk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
       communityId: input.communityId,
+      scopeKey: input.scopeKey?.trim() || undefined,
       name: input.name.trim(),
       url: urlCheck.normalized,
       secretHash,
@@ -7966,6 +7982,224 @@ export const dbOperations = {
       verifiedCommunities,
       inactiveMemberships
     };
+  },
+
+  getPersonalGoalsForUser: (userId: string): PersonalGoal[] => {
+    const db = getDatabase();
+    return (db.personalGoals || [])
+      .filter((g) => g.userId === userId)
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
+  },
+
+  createPersonalGoal: (input: {
+    userId: string;
+    title: string;
+    description?: string;
+    targetDate?: string;
+    steps?: string[];
+    notes?: string;
+    evidenceUrl?: string;
+  }): PersonalGoal => {
+    const db = getDatabase();
+    if (!db.personalGoals) db.personalGoals = [];
+    const nowIso = new Date().toISOString();
+    const steps: PersonalGoalStep[] = (input.steps || [])
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .slice(0, 20)
+      .map((title, idx) => ({
+        id: `stp_${Date.now()}_${idx}_${crypto.randomBytes(2).toString('hex')}`,
+        title: title.slice(0, 140),
+        done: false
+      }));
+    const goal: PersonalGoal = {
+      id: `goal_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: input.userId,
+      title: String(input.title || '').trim().slice(0, 140),
+      description: input.description ? String(input.description).trim().slice(0, 600) : undefined,
+      targetDate:
+        input.targetDate && Number.isFinite(Date.parse(input.targetDate))
+          ? new Date(input.targetDate).toISOString()
+          : undefined,
+      status: 'active',
+      steps,
+      progressPct: 0,
+      notes: input.notes ? String(input.notes).trim().slice(0, 1000) : undefined,
+      evidenceUrl: input.evidenceUrl ? String(input.evidenceUrl).trim().slice(0, 500) : undefined,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    db.personalGoals.unshift(goal);
+    saveDatabase(db);
+    return goal;
+  },
+
+  togglePersonalGoalStep: (userId: string, goalId: string, stepId: string): PersonalGoal | null => {
+    const db = getDatabase();
+    const goal = (db.personalGoals || []).find((g) => g.id === goalId && g.userId === userId);
+    if (!goal) return null;
+    const step = goal.steps.find((s) => s.id === stepId);
+    if (!step) return null;
+    const nowIso = new Date().toISOString();
+    step.done = !step.done;
+    step.completedAt = step.done ? nowIso : undefined;
+    const doneCount = goal.steps.filter((s) => s.done).length;
+    goal.progressPct = goal.steps.length > 0 ? Math.round((doneCount / goal.steps.length) * 100) : goal.progressPct;
+    if (goal.steps.length > 0 && doneCount === goal.steps.length) {
+      goal.status = 'completed';
+      goal.completedAt = nowIso;
+    } else if (goal.status === 'completed') {
+      goal.status = 'active';
+      goal.completedAt = undefined;
+    }
+    goal.updatedAt = nowIso;
+    saveDatabase(db);
+    return goal;
+  },
+
+  updatePersonalGoal: (
+    userId: string,
+    goalId: string,
+    patch: {
+      title?: string;
+      description?: string;
+      targetDate?: string;
+      status?: 'active' | 'completed' | 'archived';
+      progressPct?: number;
+      notes?: string;
+      evidenceUrl?: string;
+      addStepTitle?: string;
+    }
+  ): PersonalGoal | null => {
+    const db = getDatabase();
+    const goal = (db.personalGoals || []).find((g) => g.id === goalId && g.userId === userId);
+    if (!goal) return null;
+    const nowIso = new Date().toISOString();
+    if (typeof patch.title === 'string' && patch.title.trim()) {
+      goal.title = patch.title.trim().slice(0, 140);
+    }
+    if (typeof patch.description === 'string') {
+      goal.description = patch.description.trim().slice(0, 600) || undefined;
+    }
+    if (typeof patch.notes === 'string') {
+      goal.notes = patch.notes.trim().slice(0, 1000) || undefined;
+    }
+    if (typeof patch.evidenceUrl === 'string') {
+      goal.evidenceUrl = patch.evidenceUrl.trim().slice(0, 500) || undefined;
+    }
+    if (typeof patch.targetDate === 'string') {
+      goal.targetDate = patch.targetDate && Number.isFinite(Date.parse(patch.targetDate))
+        ? new Date(patch.targetDate).toISOString()
+        : undefined;
+    }
+    if (typeof patch.addStepTitle === 'string' && patch.addStepTitle.trim() && goal.steps.length < 25) {
+      goal.steps.push({
+        id: `stp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        title: patch.addStepTitle.trim().slice(0, 140),
+        done: false
+      });
+      const doneCount = goal.steps.filter((s) => s.done).length;
+      goal.progressPct = Math.round((doneCount / goal.steps.length) * 100);
+    }
+    if (typeof patch.progressPct === 'number' && Number.isFinite(patch.progressPct)) {
+      goal.progressPct = Math.max(0, Math.min(100, Math.round(patch.progressPct)));
+    }
+    if (patch.status && ['active', 'completed', 'archived'].includes(patch.status)) {
+      goal.status = patch.status;
+      if (patch.status === 'completed') {
+        goal.progressPct = 100;
+        goal.completedAt = goal.completedAt || nowIso;
+      } else {
+        goal.completedAt = undefined;
+      }
+    }
+    goal.updatedAt = nowIso;
+    saveDatabase(db);
+    return goal;
+  },
+
+  deletePersonalGoal: (userId: string, goalId: string): boolean => {
+    const db = getDatabase();
+    if (!db.personalGoals) return false;
+    const before = db.personalGoals.length;
+    db.personalGoals = db.personalGoals.filter((g) => !(g.id === goalId && g.userId === userId));
+    if (db.personalGoals.length === before) return false;
+    saveDatabase(db);
+    return true;
+  },
+
+  createPersonalPortfolioItem: (input: {
+    userId: string;
+    title: string;
+    description?: string;
+    roleDescription?: string;
+    communityName?: string;
+    category?: OutcomePortfolioItem['category'];
+    evidenceUrl?: string;
+    entryDate?: string;
+    isPublic?: boolean;
+  }): OutcomePortfolioItem => {
+    const db = getDatabase();
+    if (!db.portfolioItems) db.portfolioItems = [];
+    const nowIso = new Date().toISOString();
+    // Strict honesty rule: self-entered portfolio items are ALWAYS personal_entry, never verified.
+    const item: OutcomePortfolioItem = {
+      id: `pf_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: input.userId,
+      outcomeRecordId: '',
+      title: String(input.title || '').trim().slice(0, 140),
+      roleDescription: String(input.roleDescription || '').trim().slice(0, 300),
+      description: input.description ? String(input.description).trim().slice(0, 1000) : undefined,
+      communityName: String(input.communityName || 'Personal Portfolio').trim().slice(0, 100),
+      category: input.category || 'project',
+      evidenceUrl: input.evidenceUrl ? String(input.evidenceUrl).trim().slice(0, 500) : undefined,
+      entryDate:
+        input.entryDate && Number.isFinite(Date.parse(input.entryDate))
+          ? new Date(input.entryDate).toISOString()
+          : nowIso,
+      featured: false,
+      isPublic: input.isPublic !== false,
+      verificationStatus: 'personal_entry',
+      createdAt: nowIso
+    };
+    db.portfolioItems.unshift(item);
+    saveDatabase(db);
+    return item;
+  },
+
+  updatePersonalPortfolioItem: (
+    userId: string,
+    itemId: string,
+    patch: {
+      title?: string;
+      description?: string;
+      roleDescription?: string;
+      evidenceUrl?: string;
+      isPublic?: boolean;
+      featured?: boolean;
+    }
+  ): OutcomePortfolioItem | null => {
+    const db = getDatabase();
+    const item = (db.portfolioItems || []).find((p) => p.id === itemId && p.userId === userId);
+    if (!item) return null;
+    if (typeof patch.title === 'string' && patch.title.trim()) item.title = patch.title.trim().slice(0, 140);
+    if (typeof patch.description === 'string') item.description = patch.description.trim().slice(0, 1000) || undefined;
+    if (typeof patch.roleDescription === 'string') item.roleDescription = patch.roleDescription.trim().slice(0, 300);
+    if (typeof patch.evidenceUrl === 'string') item.evidenceUrl = patch.evidenceUrl.trim().slice(0, 500) || undefined;
+    if (typeof patch.isPublic === 'boolean') item.isPublic = patch.isPublic;
+    if (typeof patch.featured === 'boolean') item.featured = patch.featured;
+    // Never allow client edit to spoof verificationStatus to 'verified'
+    saveDatabase(db);
+    return item;
+  },
+
+  deletePersonalPortfolioItem: (userId: string, itemId: string): boolean => {
+    const db = getDatabase();
+    const item = (db.portfolioItems || []).find((p) => p.id === itemId && p.userId === userId);
+    if (!item) return false;
+    db.portfolioItems = db.portfolioItems.filter((p) => !(p.id === itemId && p.userId === userId));
+    saveDatabase(db);
+    return true;
   }
 };
 
