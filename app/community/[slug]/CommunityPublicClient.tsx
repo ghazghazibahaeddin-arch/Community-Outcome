@@ -28,6 +28,9 @@ export function CommunityPublicClient({
 }) {
   const [lang, setLang] = useState<Language>('en');
   const [copied, setCopied] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [joinStatus, setJoinStatus] = useState<'idle' | 'joined' | 'already' | 'pending' | 'error'>('idle');
+  const [joinMsg, setJoinMsg] = useState<string>('');
   const [data] = useState<PublicCommunitySummary | null>(initialData);
 
   const isRtl = lang === 'ar';
@@ -62,6 +65,51 @@ export function CommunityPublicClient({
       }
     } catch {
       // ignore
+    }
+  };
+
+  const handleJoin = async () => {
+    if (!data || joining) return;
+    setJoining(true);
+    setJoinMsg('');
+    try {
+      const res = await fetch('/api/data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'request_join_community',
+          payload: { communityId: data.id, slug: data.slug }
+        })
+      });
+      if (res.status === 401) {
+        if (typeof window !== 'undefined') {
+          window.location.href = `/auth/signup?next=${encodeURIComponent(`/community/${data.slug}`)}`;
+        }
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setJoinStatus('error');
+        setJoinMsg(json?.error || (isRtl ? 'تعذر إرسال طلب الانضمام.' : 'Unable to join community.'));
+        return;
+      }
+      const st = json.result?.status;
+      if (st === 'already_member') {
+        setJoinStatus('already');
+        setJoinMsg(isRtl ? 'أنت عضو بالفعل في هذا المجتمع.' : 'You are already a member of this community.');
+      } else if (st === 'pending') {
+        setJoinStatus('pending');
+        setJoinMsg(isRtl ? 'تم إرسال طلب الانضمام لمراجعة المالك.' : 'Join request submitted for owner approval.');
+      } else {
+        setJoinStatus('joined');
+        setJoinMsg(isRtl ? 'تم انضمامك بنجاح! افتح لوحة التحكم للبدء.' : 'Joined successfully! Open your workspace to get started.');
+      }
+    } catch {
+      setJoinStatus('error');
+      setJoinMsg(isRtl ? 'خطأ في الاتصال بالخادم.' : 'Network error while joining.');
+    } finally {
+      setJoining(false);
     }
   };
 
@@ -159,13 +207,36 @@ export function CommunityPublicClient({
             </div>
 
             <div className="flex flex-wrap sm:flex-col gap-2 shrink-0">
-              <Link
-                href={data.joinUrl}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+              <button
+                type="button"
+                onClick={handleJoin}
+                disabled={joining || joinStatus === 'joined' || joinStatus === 'pending' || joinStatus === 'already'}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-60"
               >
                 <Users className="h-3.5 w-3.5" />
-                <span>{isRtl ? 'انضم للمجتمع مجاناً' : 'Join Free as Member'}</span>
-              </Link>
+                <span>
+                  {joining
+                    ? isRtl
+                      ? 'جارٍ الانضمام...'
+                      : 'Joining...'
+                    : joinStatus === 'joined' || joinStatus === 'already'
+                      ? isRtl
+                        ? 'أنت عضو'
+                        : 'Joined'
+                      : joinStatus === 'pending'
+                        ? isRtl
+                          ? 'الطلب قيد المراجعة'
+                          : 'Request Pending'
+                        : isRtl
+                          ? 'انضم للمجتمع مجاناً'
+                          : 'Join / Request Access'}
+                </span>
+              </button>
+              {joinMsg && (
+                <div className={`text-[11px] max-w-[200px] ${joinStatus === 'error' ? 'text-rose-400' : 'text-emerald-400'}`}>
+                  {joinMsg}
+                </div>
+              )}
               <a
                 href={data.telegramDeepLink}
                 target="_blank"

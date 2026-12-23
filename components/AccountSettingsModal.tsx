@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { User, Language } from '@/lib/types';
+import { COMPANY_SUPPORT_EMAIL, buildSupportMailto } from '@/lib/constants/legal';
 import {
   X,
   User as UserIcon,
@@ -513,6 +515,28 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                 </div>
               </div>
             )}
+          </div>
+
+          <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link href="/privacy" onClick={onClose} className="hover:text-emerald-300">
+                {isRtl ? 'الخصوصية' : 'Privacy'}
+              </Link>
+              <span>·</span>
+              <Link href="/terms" onClick={onClose} className="hover:text-indigo-300">
+                {isRtl ? 'الشروط' : 'Terms'}
+              </Link>
+              <span>·</span>
+              <Link href="/support" onClick={onClose} className="hover:text-sky-300">
+                {isRtl ? 'بلاغ خطأ / دعم' : 'Report Bug / Support'}
+              </Link>
+            </div>
+            <a
+              href={buildSupportMailto('Community OS Support & Repairs')}
+              className="font-mono text-indigo-300 hover:underline break-all"
+            >
+              {COMPANY_SUPPORT_EMAIL}
+            </a>
           </div>
 
           {/* Action Buttons */}

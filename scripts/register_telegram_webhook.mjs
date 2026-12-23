@@ -21,32 +21,34 @@ if (sanitizedSecret.length < 8) {
 console.log(`[Telegram Registration] Setting Webhook for @CommunityOutcomeBot`);
 console.log(`Target Webhook URL: ${webhookUrl}`);
 
-const TELEGRAM_BOT_COMMANDS = [
+const TELEGRAM_MEMBER_COMMANDS = [
   { command: 'start', description: 'Open Community OS hub menu' },
   { command: 'help', description: 'View available commands & usage' },
   { command: 'hub', description: 'Open linked community action hub' },
+  { command: 'community', description: 'Community overview & public link' },
+  { command: 'profile', description: 'Your passport, skills & proof links' },
   { command: 'miniapp', description: 'Launch interactive group Mini App agent' },
   { command: 'agent', description: 'Open Mini App bot agent for this group' },
   { command: 'switch', description: 'Switch active server or Telegram group' },
+  { command: 'request', description: 'Create a help request wizard' },
   { command: 'requests', description: 'Browse & offer help on requests' },
-  { command: 'help_request', description: 'Create a help request wizard' },
+  { command: 'offer', description: 'Browse & respond to help offers' },
   { command: 'offers', description: 'Review & respond to assistance offers' },
+  { command: 'contribute', description: 'Submit deliverable evidence wizard' },
   { command: 'tasks', description: 'Browse & claim open tasks' },
   { command: 'mytasks', description: 'Private view of your assigned tasks' },
   { command: 'mycontributions', description: 'Private view of your contributions' },
   { command: 'commitments', description: 'View & confirm your PromiseGraph commitments' },
   { command: 'passport', description: 'Private view of your Member Passport' },
   { command: 'portfolio', description: 'View & manage Outcome Portfolio' },
-  { command: 'contribution', description: 'Submit deliverable evidence wizard' },
+  { command: 'challenges', description: 'View active community challenges' },
+  { command: 'impact', description: 'Your verified impact, badges & recap' },
+  { command: 'settings', description: 'Privacy & notification preferences' },
   { command: 'trust', description: 'Mutual attestations & TrustGraph' },
-  { command: 'disputes', description: 'File, review & resolve disputes' },
-  { command: 'shield', description: 'Community Shield moderation controls' },
   { command: 'knowledge', description: 'Search or publish knowledge guides' },
   { command: 'experts', description: 'Browse experts & book 1:1 office hours' },
   { command: 'polls', description: 'Vote & inspect community polls' },
-  { command: 'poll', description: 'Launch a community decision poll' },
   { command: 'events', description: 'View upcoming events & toggle RSVP' },
-  { command: 'event_create', description: 'Schedule a new community event' },
   { command: 'discover', description: 'Discover & Play: check-in, quests, QOTD & kudos' },
   { command: 'checkin', description: 'Record optional daily check-in & streak' },
   { command: 'qotd', description: 'View or answer Question of the Day' },
@@ -55,8 +57,21 @@ const TELEGRAM_BOT_COMMANDS = [
   { command: 'notifications', description: 'Private view of unread notifications' },
   { command: 'info', description: 'Community rules, stats & overview' },
   { command: 'connect', description: 'Link account (/connect OS-XXXX) or group' },
-  { command: 'status', description: 'Check bot, webhook & sync status' },
   { command: 'cancel', description: 'Cancel active wizard' }
+];
+
+const TELEGRAM_ADMIN_COMMANDS = [
+  ...TELEGRAM_MEMBER_COMMANDS,
+  { command: 'setup', description: '[Admin] Integration mode & permission health' },
+  { command: 'announce', description: '[Admin] Publish community announcement' },
+  { command: 'stats', description: '[Admin] Workspace KPIs & verified totals' },
+  { command: 'review', description: '[Admin] Review pending contribution evidence' },
+  { command: 'admin', description: '[Admin] Open owner/admin control menu' },
+  { command: 'poll', description: '[Admin] Launch a community decision poll' },
+  { command: 'event_create', description: '[Admin] Schedule a new community event' },
+  { command: 'shield', description: '[Admin] Community Shield moderation controls' },
+  { command: 'disputes', description: '[Admin] File, review & resolve disputes' },
+  { command: 'status', description: '[Admin] Check bot, webhook & sync status' }
 ];
 
 const EXPECTED_ALLOWED_UPDATES = [
@@ -86,20 +101,20 @@ async function register() {
       console.log('✅ Webhook registered successfully!');
       console.log('Telegram API Response:', data);
 
-      for (const scope of [
-        { type: 'default' },
-        { type: 'all_private_chats' },
-        { type: 'all_group_chats' },
-        { type: 'all_chat_administrators' }
+      for (const entry of [
+        { scope: { type: 'default' }, commands: TELEGRAM_MEMBER_COMMANDS },
+        { scope: { type: 'all_private_chats' }, commands: TELEGRAM_MEMBER_COMMANDS },
+        { scope: { type: 'all_group_chats' }, commands: TELEGRAM_MEMBER_COMMANDS },
+        { scope: { type: 'all_chat_administrators' }, commands: TELEGRAM_ADMIN_COMMANDS }
       ]) {
         const cmdRes = await fetch(`https://api.telegram.org/bot${token.trim()}/setMyCommands`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS, scope })
+          body: JSON.stringify({ commands: entry.commands, scope: entry.scope })
         });
         const cmdJson = await cmdRes.json().catch(() => ({}));
         console.log(
-          `Commands sync (${scope.type}, ${TELEGRAM_BOT_COMMANDS.length}):`,
+          `Commands sync (${entry.scope.type}, ${entry.commands.length}):`,
           cmdJson.ok ? '✅ OK' : `⚠️ ${cmdJson.description || 'failed'}`
         );
       }

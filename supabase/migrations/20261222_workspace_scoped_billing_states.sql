@@ -89,6 +89,14 @@ CREATE INDEX IF NOT EXISTS idx_payment_webhook_events_scope_received
   ON payment_webhook_events (scope_key, received_at DESC);
 
 -- 4) Ensure strict uniqueness of each independent workspace subscription scope
+-- Ensure prerequisite scoping columns exist on subscriptions (safe even if 20261214 was not run yet).
+ALTER TABLE subscriptions
+  ADD COLUMN IF NOT EXISTS scope_key TEXT,
+  ADD COLUMN IF NOT EXISTS scope_platform TEXT DEFAULT 'community',
+  ADD COLUMN IF NOT EXISTS scope_external_id TEXT,
+  ADD COLUMN IF NOT EXISTS scope_label TEXT;
+
+DROP INDEX IF EXISTS idx_subscriptions_community_unique;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_scope_unique
   ON subscriptions (COALESCE(scope_key, 'community:' || community_id));
 

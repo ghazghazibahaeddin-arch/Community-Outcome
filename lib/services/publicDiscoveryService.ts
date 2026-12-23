@@ -427,3 +427,327 @@ export function getPublicPassportMeta(db: DatabaseSchema, userId: string): {
     isPublic: true
   };
 }
+
+export interface PublicAchievementCardData {
+  userId: string;
+  displayName: string;
+  avatar: string;
+  bio: string;
+  isPublic: boolean;
+  verifiedContributionsCount: number;
+  completedTasksCount: number;
+  acceptedOffersHelpedCount: number;
+  verifiedOutcomesCount: number;
+  kudosReceivedCount: number;
+  maxStreak: number;
+  personalPortfolioCount: number;
+  earnedBadges: {
+    id: string;
+    badgeKey: string;
+    title: string;
+    titleAr: string;
+    icon: string;
+    awardedAt: string;
+    communityName?: string;
+  }[];
+  verifiedSkills: {
+    name: string;
+    endorsementsCount: number;
+    verificationSource: 'endorsed' | 'evidence_verified';
+  }[];
+  recentMilestones: {
+    id: string;
+    kind: 'contribution' | 'outcome' | 'badge';
+    title: string;
+    date: string;
+    href?: string;
+  }[];
+  communities: { id: string; name: string; slug: string; avatar: string }[];
+  passportUrl: string;
+  recapUrl: string;
+  shareUrl: string;
+  telegramDeepLink: string;
+}
+
+export function buildPublicAchievementData(
+  db: DatabaseSchema,
+  userId: string,
+  appUrl: string,
+  options?: { isSelf?: boolean; botUsername?: string }
+): PublicAchievementCardData | null {
+  const user = (db.users || []).find((u) => u.id === userId);
+  if (!user) return null;
+  const isSelf = Boolean(options?.isSelf);
+  const botUsername = options?.botUsername || 'CommunityOutcomeBot';
+  const isPublic = isPassportPubliclyVisible(user);
+  if (!isPublic && !isSelf) {
+    return null;
+  }
+
+  const displayName = user.passport?.displayName || user.name;
+  const bio = user.privacy?.showBio !== false ? user.passport?.biography || user.bio || '' : '';
+  const showPortfolio = isSelf || user.privacy?.showPortfolio !== false;
+  const showCommunities = isSelf || user.privacy?.showCommunities !== false;
+
+  const verifiedContribs = (db.contributions || [])
+    .filter((c) => c.memberId === user.id && c.reviewStatus === 'verified' && c.sharingValidity !== false)
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+
+  const completedTasksCount = (db.tasks || []).filter(
+    (t) => t.assigneeId === user.id && t.status === 'completed'
+  ).length;
+
+  const acceptedOffersHelpedCount = (db.offers || []).filter(
+    (o) => o.memberId === user.id && o.status === 'accepted'
+  ).length;
+
+  const verifiedOutcomes = (db.outcomes || [])
+    .filter(
+      (o) =>
+        o.participatingMemberIds.includes(user.id) &&
+        o.confirmationStatus === 'verified' &&
+        (isSelf || o.shareable)
+    )
+    .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''));
+
+  const kudosReceivedCount = (db.kudosRecords || []).filter((k) => k.toUserId === user.id).length;
+
+  const maxStreak = (db.dailyCheckIns || [])
+    .filter((c) => c.userId === user.id)
+    .reduce((m, c) => Math.max(m, c.longestStreak || c.streakCount || 0), 0);
+
+  const personalPortfolioCount = showPortfolio
+    ? (db.portfolioItems || []).filter((p) => p.userId === user.id && (isSelf || p.isPublic)).length
+    : 0;
+
+  const earnedBadgesRaw = (db.earnedBadges || [])
+    .filter((b) => b.userId === user.id)
+    .sort((a, b) => (b.awardedAt || '').localeCompare(a.awardedAt || ''));
+
+  const earnedBadges = earnedBadgesRaw.slice(0, 12).map((b) => {
+    const comm = (db.communities || []).find((c) => c.id === b.communityId);
+    const customDef = (db.customBadges || []).find((d) => d.badgeKey === b.badgeKey && d.communityId === b.communityId);
+    const readableTitle = customDef?.title || b.badgeKey.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+    return {
+      id: b.id,
+      badgeKey: b.badgeKey,
+      title: readableTitle,
+      titleAr: customDef?.titleAr || readableTitle,
+      icon: customDef?.icon || 'Award',
+      awardedAt: b.awardedAt,
+      communityName: showCommunities ? comm?.name : undefined
+    };
+  });
+
+  // Strict honesty: only genuinely verified/endorsed skills appear under verifiedSkills
+  const verifiedSkills =
+    isSelf || user.privacy?.showSkills !== false
+      ? (user.passport?.skills || [])
+          .filter((s) => s.verified)
+          .map((s) => ({
+            name: s.name,
+            endorsementsCount: s.endorsementsCount || 0,
+            verificationSource: (s.verifiedByCommunityId || s.verificationSource === 'evidence_verified'
+              ? 'evidence_verified'
+              : 'endorsed') as 'endorsed' | 'evidence_verified'
+          }))
+      : [];
+
+  const recentMilestones: PublicAchievementCardData['recentMilestones'] = [
+    ...verifiedContribs.slice(0, 4).map((c) => ({
+      id: c.id,
+      kind: 'contribution' as const,
+      title: c.title,
+      date: c.createdAt || '',
+      href: `/c/${encodeURIComponent(c.id)}`
+    })),
+    ...verifiedOutcomes.slice(0, 3).map((o) => ({
+      id: o.id,
+      kind: 'outcome' as const,
+      title: o.objective,
+      date: o.date || '',
+      href: `/outcome/${encodeURIComponent(o.id)}`
+    })),
+    ...earnedBadges.slice(0, 3).map((b) => ({
+      id: b.id,
+      kind: 'badge' as const,
+      title: b.title,
+      date: b.awardedAt || ''
+    }))
+  ]
+    .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
+    .slice(0, 8);
+
+  const memberCommIds = new Set(
+    (db.memberships || [])
+      .filter((m) => m.userId === user.id && (!m.status || m.status === 'verified'))
+      .map((m) => m.communityId)
+  );
+  const communities = showCommunities
+    ? (db.communities || [])
+        .filter((c) => (memberCommIds.has(c.id) || c.ownerId === user.id) && (isSelf || isCommunityPubliclyDiscoverable(c)))
+        .slice(0, 8)
+        .map((c) => ({ id: c.id, name: c.name, slug: c.slug, avatar: c.avatar }))
+    : [];
+
+  return {
+    userId: user.id,
+    displayName,
+    avatar: user.avatar,
+    bio,
+    isPublic,
+    verifiedContributionsCount: verifiedContribs.length,
+    completedTasksCount,
+    acceptedOffersHelpedCount,
+    verifiedOutcomesCount: verifiedOutcomes.length,
+    kudosReceivedCount,
+    maxStreak,
+    personalPortfolioCount,
+    earnedBadges,
+    verifiedSkills,
+    recentMilestones,
+    communities,
+    passportUrl: `${appUrl}/p/${encodeURIComponent(user.id)}`,
+    recapUrl: `${appUrl}/recap/${encodeURIComponent(user.id)}`,
+    shareUrl: `${appUrl}/achievement/${encodeURIComponent(user.id)}`,
+    telegramDeepLink: `https://t.me/${botUsername}?start=p_${user.id}`
+  };
+}
+
+export interface PublicWeeklyRecapData {
+  userId: string;
+  displayName: string;
+  avatar: string;
+  periodStart: string;
+  periodEnd: string;
+  isPublic: boolean;
+  metrics: {
+    completedTasks: number;
+    verifiedContributions: number;
+    acceptedOffersHelped: number;
+    checkIns: number;
+    qotdAnswered: number;
+    kudosReceived: number;
+    badgesEarned: number;
+    personalGoalsCompleted: number;
+    activeCommunitiesCount: number;
+  };
+  highlights: {
+    kind: 'contribution' | 'task' | 'badge' | 'goal';
+    title: string;
+    date: string;
+    href?: string;
+  }[];
+  hasActivity: boolean;
+  passportUrl: string;
+  achievementUrl: string;
+  shareUrl: string;
+}
+
+export function buildPublicWeeklyRecapData(
+  db: DatabaseSchema,
+  userId: string,
+  appUrl: string,
+  options?: { isSelf?: boolean }
+): PublicWeeklyRecapData | null {
+  const user = (db.users || []).find((u) => u.id === userId);
+  if (!user) return null;
+  const isSelf = Boolean(options?.isSelf);
+  const isPublic = isPassportPubliclyVisible(user) && user.privacy?.showRecap !== false;
+  if (!isPublic && !isSelf) return null;
+
+  const endMs = Date.now();
+  const startMs = endMs - 7 * 86400000;
+  const inWeek = (iso?: string) => {
+    const ms = Date.parse(iso || '');
+    return Number.isFinite(ms) && ms >= startMs && ms <= endMs;
+  };
+
+  const weekContribs = (db.contributions || []).filter(
+    (c) => c.memberId === user.id && c.reviewStatus === 'verified' && c.sharingValidity !== false && inWeek(c.createdAt)
+  );
+  const weekTasks = (db.tasks || []).filter(
+    (t) => t.assigneeId === user.id && t.status === 'completed' && inWeek(t.createdAt)
+  );
+  const weekAcceptedOffers = (db.offers || []).filter(
+    (o) => o.memberId === user.id && o.status === 'accepted' && inWeek(o.createdAt)
+  );
+  const weekCheckIns = (db.dailyCheckIns || []).filter((ci) => ci.userId === user.id && inWeek(ci.createdAt));
+  const weekQotd = (db.qotdResponses || []).filter((q) => q.userId === user.id && inWeek(q.createdAt));
+  const weekKudos = (db.kudosRecords || []).filter((k) => k.toUserId === user.id && inWeek(k.createdAt));
+  const weekBadges = (db.earnedBadges || []).filter((b) => b.userId === user.id && inWeek(b.awardedAt));
+  const weekGoalsDone = (db.personalGoals || []).filter(
+    (g) => g.userId === user.id && g.status === 'completed' && inWeek(g.completedAt || g.updatedAt)
+  );
+
+  const activeCommIds = new Set<string>();
+  weekContribs.forEach((c) => activeCommIds.add(c.communityId));
+  weekTasks.forEach((t) => activeCommIds.add(t.communityId));
+  weekCheckIns.forEach((ci) => activeCommIds.add(ci.communityId));
+  weekQotd.forEach((q) => activeCommIds.add(q.communityId));
+  weekAcceptedOffers.forEach((o) => activeCommIds.add(o.communityId));
+
+  const showCommunities = isSelf || user.privacy?.showCommunities !== false;
+  const highlights: PublicWeeklyRecapData['highlights'] = [
+    ...weekContribs.slice(0, 4).map((c) => ({
+      kind: 'contribution' as const,
+      title: c.title,
+      date: c.createdAt || '',
+      href: `/c/${encodeURIComponent(c.id)}`
+    })),
+    ...weekTasks.slice(0, 3).map((t) => ({
+      kind: 'task' as const,
+      title: t.title,
+      date: t.createdAt || ''
+    })),
+    ...weekBadges.slice(0, 3).map((b) => ({
+      kind: 'badge' as const,
+      title: b.badgeKey.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()),
+      date: b.awardedAt || ''
+    })),
+    ...(isSelf
+      ? weekGoalsDone.slice(0, 3).map((g) => ({
+          kind: 'goal' as const,
+          title: g.title,
+          date: g.completedAt || g.updatedAt || ''
+        }))
+      : [])
+  ]
+    .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
+    .slice(0, 8);
+
+  const totalActions =
+    weekTasks.length +
+    weekContribs.length +
+    weekAcceptedOffers.length +
+    weekCheckIns.length +
+    weekQotd.length +
+    weekKudos.length +
+    weekBadges.length +
+    (isSelf ? weekGoalsDone.length : 0);
+
+  return {
+    userId: user.id,
+    displayName: user.passport?.displayName || user.name,
+    avatar: user.avatar,
+    periodStart: new Date(startMs).toISOString(),
+    periodEnd: new Date(endMs).toISOString(),
+    isPublic,
+    metrics: {
+      completedTasks: weekTasks.length,
+      verifiedContributions: weekContribs.length,
+      acceptedOffersHelped: weekAcceptedOffers.length,
+      checkIns: weekCheckIns.length,
+      qotdAnswered: weekQotd.length,
+      kudosReceived: weekKudos.length,
+      badgesEarned: weekBadges.length,
+      personalGoalsCompleted: isSelf ? weekGoalsDone.length : 0,
+      activeCommunitiesCount: showCommunities ? activeCommIds.size : 0
+    },
+    highlights,
+    hasActivity: totalActions > 0,
+    passportUrl: `${appUrl}/p/${encodeURIComponent(user.id)}`,
+    achievementUrl: `${appUrl}/achievement/${encodeURIComponent(user.id)}`,
+    shareUrl: `${appUrl}/recap/${encodeURIComponent(user.id)}`
+  };
+}

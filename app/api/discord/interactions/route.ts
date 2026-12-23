@@ -2145,6 +2145,47 @@ export async function POST(req: NextRequest, _context?: any) {
         });
       }
 
+      if (cmdName === 'community') {
+        const publicUrl = community.slug ? `${appUrl}/community/${encodeURIComponent(community.slug)}` : appUrl;
+        const baseHub = buildHubPayload(community, linkedUser, appUrl, isAr, userComms.length) as any;
+        const membersCount = (db.memberships || []).filter(
+          (m) => m.communityId === community.id && (!m.status || m.status === 'verified')
+        ).length;
+        const outcomesCount = (db.outcomes || []).filter(
+          (o) => o.communityId === community.id && o.confirmationStatus === 'verified'
+        ).length;
+        const openReqs = (db.requests || []).filter(
+          (r) => r.communityId === community.id && r.status === 'open'
+        ).length;
+        return finalizeAndRespond(
+          {
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [
+                {
+                  title: `🌐 ${community.name}`,
+                  description: `${community.description || ''}\n\n• **${isAr ? 'الأعضاء الموثقون' : 'Verified Members'}**: ${membersCount}\n• **${isAr ? 'طلبات مفتوحة' : 'Open Requests'}**: ${openReqs}\n• **${isAr ? 'نتائج موثقة' : 'Verified Outcomes'}**: ${outcomesCount}\n\n🔗 ${publicUrl}`,
+                  color: 0x6366f1
+                }
+              ],
+              components: baseHub?.data?.components || [
+                {
+                  type: 1,
+                  components: [{ type: 2, style: 5, label: isAr ? 'صفحة المجتمع العامة' : 'Open Public Page', url: publicUrl }]
+                }
+              ]
+            }
+          },
+          {
+            communityId: community.id,
+            userId: linkedUser?.id,
+            discordUserId,
+            type: 'command',
+            actionName: '/community'
+          }
+        );
+      }
+
       if (cmdName === 'switch' && linkedUser) {
         return finalizeAndRespond(
           buildSwitchCommunityPayload(userComms, community.id, appUrl, isAr, Boolean(guildId)),
@@ -2158,7 +2199,7 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      if (cmdName === 'requests') {
+      if (cmdName === 'requests' || cmdName === 'offer') {
         if (!isBotServiceEnabled(community, 'discord', 'helpRequests')) {
           return finalizeAndRespond({ type: 4, data: { content: isAr ? '⚠️ طلبات المساعدة معطلة في إعدادات البوت.' : '⚠️ Help Requests are disabled in Discord bot settings.', flags: 64 } });
         }
@@ -2167,7 +2208,7 @@ export async function POST(req: NextRequest, _context?: any) {
           userId: linkedUser?.id,
           discordUserId,
           type: 'command',
-          actionName: '/requests'
+          actionName: `/${cmdName}`
         });
       }
 
@@ -2370,17 +2411,34 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      if (cmdName === 'passport' && linkedUser) {
-        return finalizeAndRespond(buildPassportPayload(community, linkedUser, appUrl, isAr), {
+      if ((cmdName === 'passport' || cmdName === 'profile') && linkedUser) {
+        const base = buildPassportPayload(community, linkedUser, appUrl, isAr) as any;
+        if (cmdName === 'profile' && base?.data) {
+          const canHelp = linkedUser.passport?.canHelpWith || [];
+          const needsHelp = linkedUser.passport?.needsHelpWith || [];
+          const achUrl = `${appUrl}/achievement/${encodeURIComponent(linkedUser.id)}`;
+          const recUrl = `${appUrl}/recap/${encodeURIComponent(linkedUser.id)}`;
+          const extra = [
+            canHelp.length ? `🤝 **${isAr ? 'أستطيع المساعدة في' : 'Can help with'}:** ${canHelp.join(', ')}` : '',
+            needsHelp.length ? `🙋 **${isAr ? 'أحتاج مساعدة في' : 'Needs help with'}:** ${needsHelp.join(', ')}` : '',
+            `🔗 [Achievement Card](${achUrl}) • [Weekly Recap](${recUrl})`
+          ]
+            .filter(Boolean)
+            .join('\n');
+          if (Array.isArray(base.data.embeds) && base.data.embeds[0]) {
+            base.data.embeds[0].description = `${base.data.embeds[0].description || ''}\n\n${extra}`.trim();
+          }
+        }
+        return finalizeAndRespond(base, {
           communityId: community.id,
           userId: linkedUser.id,
           discordUserId,
           type: 'command',
-          actionName: '/passport'
+          actionName: `/${cmdName}`
         });
       }
 
-      if (cmdName === 'help-request' && linkedUser) {
+      if ((cmdName === 'help-request' || cmdName === 'request') && linkedUser) {
         if (!isBotServiceEnabled(community, 'discord', 'helpRequests')) {
           return finalizeAndRespond({
             type: 4,
@@ -2503,7 +2561,7 @@ export async function POST(req: NextRequest, _context?: any) {
         );
       }
 
-      if (cmdName === 'contribution' && linkedUser) {
+      if ((cmdName === 'contribution' || cmdName === 'contribute') && linkedUser) {
         if (!isBotServiceEnabled(community, 'discord', 'contributions')) {
           return finalizeAndRespond({
             type: 4,

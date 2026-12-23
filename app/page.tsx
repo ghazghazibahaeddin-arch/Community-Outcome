@@ -5,6 +5,7 @@ import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { Header, WorkspaceMode } from '@/components/Header';
 import { AuthPortal } from '@/components/AuthPortal';
+import { COMPANY_SUPPORT_EMAIL, buildSupportMailto } from '@/lib/constants/legal';
 import type { MemberDiscoveryData } from '@/components/MemberWorkspace';
 
 const SectionSkeleton = () => (
@@ -101,6 +102,7 @@ import {
   Dispute,
   OutcomePortfolioItem,
   PersonalGoal,
+  SavedItem,
   OutcomeRecord,
   KnowledgeArticle,
   TrustedSourceCard,
@@ -207,6 +209,7 @@ export default function HomePage() {
   const [disputes, setDisputes] = useState<Dispute[]>([]);
   const [portfolioItems, setPortfolioItems] = useState<OutcomePortfolioItem[]>([]);
   const [personalGoals, setPersonalGoals] = useState<PersonalGoal[]>([]);
+  const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
   const [outcomes, setOutcomes] = useState<OutcomeRecord[]>([]);
   const [links, setLinks] = useState<CommunityLink[]>([]);
   const [knowledge, setKnowledge] = useState<KnowledgeArticle[]>([]);
@@ -714,6 +717,7 @@ export default function HomePage() {
         setDisputes(d.disputes || []);
         setPortfolioItems(d.portfolioItems || []);
         setPersonalGoals(d.personalGoals || []);
+        setSavedItems(d.savedItems || []);
         setOutcomes(d.outcomes || []);
         setLinks(d.links || []);
         setKnowledge(d.knowledge || []);
@@ -1368,6 +1372,7 @@ export default function HomePage() {
                 contributions={contributions}
                 portfolioItems={portfolioItems}
                 personalGoals={personalGoals}
+                savedItems={savedItems}
                 notifications={notifications}
                 identityChallenges={identityChallenges}
                 lang={lang}
@@ -1876,6 +1881,7 @@ export default function HomePage() {
                   currentUser={authUser}
                   lang={lang}
                   onRefresh={() => fetchData(currentCommunityId)}
+                  onSignOut={handleSignOut}
                 />
               </div>
             )}
@@ -2080,6 +2086,21 @@ export default function HomePage() {
             <Link href="/privacy" className="font-mono hover:text-emerald-300 transition-colors">
               /privacy
             </Link>
+            <span>·</span>
+            <Link href="/terms" className="hover:text-emerald-300 transition-colors">
+              {lang === 'ar' ? 'الشروط' : 'Terms'}
+            </Link>
+            <span>·</span>
+            <Link href="/support" className="hover:text-indigo-300 transition-colors">
+              {lang === 'ar' ? 'الدعم والأخطاء' : 'Support & Bugs'}
+            </Link>
+            <span>·</span>
+            <a
+              href={buildSupportMailto('Community OS Support & Bug Report')}
+              className="font-mono hover:text-indigo-300 transition-colors"
+            >
+              {COMPANY_SUPPORT_EMAIL}
+            </a>
             <span>·</span>
             <span className="font-mono">2026 Community OS</span>
           </div>

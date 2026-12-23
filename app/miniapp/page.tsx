@@ -3,10 +3,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Script from 'next/script';
 import Link from 'next/link';
+import { COMPANY_SUPPORT_EMAIL, buildSupportMailto } from '@/lib/constants/legal';
 import { formatSocialHandle } from '@/lib/utils/identityDisplay';
 import {
   Award,
   Bell,
+  Bookmark,
   Bot,
   Calendar,
   CheckCircle2,
@@ -17,6 +19,7 @@ import {
   HandHelping,
   Handshake,
   Lock,
+  Megaphone,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -25,6 +28,7 @@ import {
   ShieldCheck,
   Sparkles,
   Target,
+  Trash2,
   Trophy,
   User as UserIcon,
   Vote,
@@ -41,9 +45,11 @@ import {
   NeedSignalRequest,
   NotificationItem,
   Offer,
+  OutcomePortfolioItem,
   PersonalGoal,
   PlanTask,
   Poll,
+  SavedItem,
   User
 } from '@/lib/types';
 
@@ -89,7 +95,7 @@ interface AgentMessage {
   timestamp: string;
 }
 
-type MiniTab = 'agent' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'play' | 'me' | 'inbox';
+type MiniTab = 'agent' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'play' | 'me' | 'owner' | 'inbox';
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -224,8 +230,12 @@ export default function TelegramMiniAppPage() {
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [personalGoals, setPersonalGoals] = useState<PersonalGoal[]>([]);
+  const [portfolioItems, setPortfolioItems] = useState<OutcomePortfolioItem[]>([]);
+  const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
   const [experienceState, setExperienceState] = useState<CommunityExperienceState | null>(null);
   const [quickGoalTitle, setQuickGoalTitle] = useState('');
+  const [quickPfTitle, setQuickPfTitle] = useState('');
+  const [quickAnnounceText, setQuickAnnounceText] = useState('');
   const [qotdDraft, setQotdDraft] = useState('');
   const [miniRefUrl, setMiniRefUrl] = useState('');
 
@@ -335,6 +345,8 @@ export default function TelegramMiniAppPage() {
       setCommitments((d.commitments || []).filter((c: Commitment) => !effectiveCommId || c.communityId === effectiveCommId));
       setNotifications(Array.isArray(d.notifications) ? d.notifications : []);
       setPersonalGoals(Array.isArray(d.personalGoals) ? d.personalGoals : []);
+      setPortfolioItems(Array.isArray(d.portfolioItems) ? d.portfolioItems : []);
+      setSavedItems(Array.isArray(d.savedItems) ? d.savedItems : []);
       setExperienceState(d.experienceState || null);
       setAuthError(null);
     } catch (err: any) {
@@ -1933,9 +1945,25 @@ export default function TelegramMiniAppPage() {
                   <Award className="h-4 w-4 text-emerald-400" />
                   <span>{authUser.passport?.displayName || authUser.name}</span>
                 </div>
-                <Link href={`/p/${authUser.id}`} className="text-[11px] text-sky-400 hover:underline">
-                  {isAr ? 'فتح الجواز' : 'Open Passport'}
-                </Link>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <Link href={`/p/${authUser.id}`} className="text-sky-400 hover:underline">
+                    {isAr ? 'الجواز' : 'Passport'}
+                  </Link>
+                  <Link href={`/achievement/${authUser.id}`} className="text-amber-300 hover:underline">
+                    {isAr ? 'الإنجازات' : 'Card'}
+                  </Link>
+                  <Link href={`/recap/${authUser.id}`} className="text-emerald-300 hover:underline">
+                    {isAr ? 'الملخص' : 'Recap'}
+                  </Link>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400 border-t border-slate-800/80 pt-2">
+                <Link href="/privacy" className="hover:text-emerald-300">{isAr ? 'الخصوصية' : 'Privacy'}</Link>
+                <Link href="/terms" className="hover:text-indigo-300">{isAr ? 'الشروط' : 'Terms'}</Link>
+                <Link href="/support" className="hover:text-sky-300">{isAr ? 'بلاغ خطأ / دعم' : 'Support / Bug'}</Link>
+                <a href={buildSupportMailto('Community OS Mini App Support')} className="font-mono text-indigo-300 hover:underline">
+                  {COMPANY_SUPPORT_EMAIL}
+                </a>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -2052,6 +2080,259 @@ export default function TelegramMiniAppPage() {
               </div>
             )}
           </div>
+
+          {/* Outcome Portfolio (Honest Personal Entry vs Verified) */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Award className="h-4 w-4 text-amber-400" />
+              <span>
+                {isAr
+                  ? `محفظة الإنجازات (${portfolioItems.filter((p) => p.userId === authUser?.id).length})`
+                  : `Outcome Portfolio (${portfolioItems.filter((p) => p.userId === authUser?.id).length})`}
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={quickPfTitle}
+                onChange={(e) => setQuickPfTitle(e.target.value)}
+                placeholder={isAr ? 'أضف إنجازاً شخصياً...' : 'Add personal portfolio entry...'}
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!quickPfTitle.trim()) return;
+                  const ok = await callAction(
+                    'create_portfolio_item',
+                    { title: quickPfTitle.trim(), category: 'project', isPublic: true },
+                    isAr ? 'تمت إضافة العنصر (Personal Entry).' : 'Added as Personal Entry.'
+                  );
+                  if (ok) setQuickPfTitle('');
+                }}
+                className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
+              >
+                {isAr ? 'إضافة' : 'Add'}
+              </button>
+            </div>
+            <div className="space-y-2">
+              {portfolioItems
+                .filter((p) => p.userId === authUser?.id)
+                .slice(0, 6)
+                .map((p) => (
+                  <div key={p.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{p.title}</div>
+                      <div className={`text-[10px] font-mono ${p.verificationStatus === 'verified' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                        {p.verificationStatus === 'verified' ? (isAr ? 'موثق' : 'Verified') : (isAr ? 'إدخال شخصي' : 'Personal Entry')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          callAction(
+                            'update_portfolio_item',
+                            { itemId: p.id, isPublic: !p.isPublic },
+                            p.isPublic ? (isAr ? 'تم إخفاء العنصر.' : 'Hidden.') : (isAr ? 'تم جعله عاماً.' : 'Made public.')
+                          )
+                        }
+                        className="text-[10px] text-sky-400"
+                      >
+                        {p.isPublic ? (isAr ? 'عام' : 'Public') : (isAr ? 'خاص' : 'Private')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          callAction('delete_portfolio_item', { itemId: p.id }, isAr ? 'تم الحذف.' : 'Deleted.')
+                        }
+                        className="text-slate-500 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+
+          {/* Saved Opportunities */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Bookmark className="h-4 w-4 text-pink-400" />
+              <span>{isAr ? `المحفوظات (${savedItems.length})` : `Saved Opportunities (${savedItems.length})`}</span>
+            </div>
+            {savedItems.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                {isAr ? 'لا توجد عناصر محفوظة حالياً.' : 'No bookmarked opportunities yet.'}
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {savedItems.slice(0, 6).map((s) => (
+                  <div key={s.id} className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="text-slate-200 truncate">{s.title}</div>
+                      <div className="text-[10px] font-mono text-slate-500 uppercase">{s.itemType}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => callAction('unsave_opportunity', { savedId: s.id }, isAr ? 'تمت الإزالة.' : 'Removed.')}
+                      className="text-slate-500 hover:text-rose-400 shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (tabToRender === 'owner') {
+      if (!canReviewContributions || !activeCommunity) {
+        return (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 text-center text-xs text-slate-400">
+            {isAr
+              ? 'أدوات المالك متاحة فقط لمالكي المجتمع والمشرفين والمراجعين.'
+              : 'Owner Tools are restricted to community owners, admins, and moderators.'}
+          </div>
+        );
+      }
+      const verifiedMembersCount = memberships.filter(
+        (m) => m.communityId === activeCommunity.id && (!m.status || m.status === 'verified')
+      ).length;
+      const pendingList = contributions.filter((c) => c.reviewStatus === 'pending');
+      const tgCfg = activeCommunity.telegramConfig;
+      return (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3.5 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <ShieldCheck className="h-4 w-4 text-indigo-400" />
+              <span>{isAr ? `أدوات المالك — ${activeCommunity.name}` : `Owner Tools — ${activeCommunity.name}`}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+                <div className="text-sm font-bold text-white">{verifiedMembersCount}</div>
+                <div className="text-[10px] text-slate-400">{isAr ? 'أعضاء' : 'Members'}</div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+                <div className="text-sm font-bold text-amber-300">{requests.filter((r) => r.status === 'open').length}</div>
+                <div className="text-[10px] text-slate-400">{isAr ? 'طلبات' : 'Requests'}</div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+                <div className="text-sm font-bold text-emerald-300">{pendingList.length}</div>
+                <div className="text-[10px] text-slate-400">{isAr ? 'بانتظار المراجعة' : 'Pending'}</div>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-[11px] text-slate-300 space-y-1">
+              <div className="font-semibold text-white">
+                {tgCfg?.botIsAdmin
+                  ? isAr
+                    ? '✅ Verified Membership Mode (البوت مشرف)'
+                    : '✅ Verified Membership Mode (Bot is Admin)'
+                  : isAr
+                    ? 'ℹ️ Basic Connection Mode (وضع الخصوصية الأساسي)'
+                    : 'ℹ️ Basic Connection Mode (Privacy Mode)'}
+              </div>
+              <p className="text-[10px] text-slate-400">
+                {isAr
+                  ? 'لا نخزن محادثات الأعضاء العادية؛ نعالج الأوامر الصريحة وتفاعلات الـ Mini App وأحداث العضوية الرسمية فقط.'
+                  : 'Casual group chatter is never stored; only explicit commands, Mini App actions, and official membership events are processed.'}
+              </p>
+              {(tgCfg?.missingPermissions || []).length > 0 && (
+                <div className="text-[10px] text-amber-300 font-mono">
+                  {isAr ? 'صلاحيات ناقصة: ' : 'Missing: '}
+                  {(tgCfg?.missingPermissions || []).join(', ')}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Pending Contributions Review Queue */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+            <div className="text-xs font-bold text-white flex items-center gap-1.5">
+              <FileCheck2 className="h-4 w-4 text-emerald-400" />
+              <span>{isAr ? `مراجعة المساهمات (${pendingList.length})` : `Contribution Review Queue (${pendingList.length})`}</span>
+            </div>
+            {pendingList.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                {isAr ? 'لا توجد مساهمات معلقة حالياً.' : 'No pending contributions waiting for review.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {pendingList.slice(0, 6).map((c) => (
+                  <div key={c.id} className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 space-y-2">
+                    <div className="text-xs font-semibold text-white">{c.title}</div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          callAction(
+                            'review_contribution',
+                            { communityId: activeCommunity.id, contributionId: c.id, decision: 'verified', note: 'Verified via Mini App Owner Tools' },
+                            isAr ? 'تم توثيق المساهمة!' : 'Contribution verified!'
+                          )
+                        }
+                        className="flex-1 rounded-lg bg-emerald-600 py-1.5 text-[11px] font-semibold text-white"
+                      >
+                        {isAr ? '✅ توثيق' : '✅ Approve'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          callAction(
+                            'review_contribution',
+                            { communityId: activeCommunity.id, contributionId: c.id, decision: 'rejected', note: 'Rejected via Mini App Owner Tools' },
+                            isAr ? 'تم رفض المساهمة.' : 'Contribution rejected.'
+                          )
+                        }
+                        className="flex-1 rounded-lg bg-rose-600/80 py-1.5 text-[11px] font-semibold text-white"
+                      >
+                        {isAr ? '❌ رفض' : '❌ Reject'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Broadcast Announcement */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
+            <div className="text-xs font-bold text-white flex items-center gap-1.5">
+              <Megaphone className="h-4 w-4 text-sky-400" />
+              <span>{isAr ? 'نشر إعلان سريع' : 'Broadcast Announcement'}</span>
+            </div>
+            <textarea
+              value={quickAnnounceText}
+              onChange={(e) => setQuickAnnounceText(e.target.value)}
+              rows={2}
+              placeholder={isAr ? 'اكتب نص الإعلان...' : 'Write an announcement for your community...'}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (quickAnnounceText.trim().length < 4) return;
+                const ok = await callAction(
+                  'create_announcement',
+                  {
+                    communityId: activeCommunity.id,
+                    title: quickAnnounceText.trim().slice(0, 64),
+                    message: quickAnnounceText.trim(),
+                    category: 'update',
+                    channels: { inApp: true, telegram: true, discord: false }
+                  },
+                  isAr ? 'تم نشر الإعلان!' : 'Announcement published!'
+                );
+                if (ok) setQuickAnnounceText('');
+              }}
+              className="w-full rounded-lg bg-sky-600 py-2 text-xs font-semibold text-white"
+            >
+              {isAr ? 'نشر الإعلان الآن' : 'Publish Announcement'}
+            </button>
+          </div>
         </div>
       );
     }
@@ -2161,6 +2442,7 @@ export default function TelegramMiniAppPage() {
     { id: 'events' as const, icon: Calendar, label: isAr ? 'فعاليات' : 'Events' },
     { id: 'play' as const, icon: Trophy, label: isAr ? 'تحديات' : 'Play' },
     { id: 'me' as const, icon: UserIcon, label: isAr ? 'أهدافي' : 'Me' },
+    ...(canReviewContributions ? [{ id: 'owner' as const, icon: ShieldCheck, label: isAr ? 'إدارة' : 'Owner' }] : []),
     {
       id: 'inbox' as const,
       icon: Bell,

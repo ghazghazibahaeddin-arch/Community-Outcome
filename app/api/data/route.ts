@@ -1,6 +1,7 @@
 // Community OS — Central Data & Actions API Route with Server-Side Authorization
 import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow, saveDatabase } from '@/lib/db/store';
+import { CURRENT_PRIVACY_POLICY_VERSION, CURRENT_TERMS_VERSION } from '@/lib/constants/legal';
 import { getDisplayEmail, isValidSocialHandle } from '@/lib/utils/identityDisplay';
 import { computeCommunityAnalytics } from '@/lib/services/analytics';
 import { runAllJourneyVerifications } from '@/lib/services/testingSuite';
@@ -105,10 +106,12 @@ function redactUserForViewer(
     ...u,
     email: '', // Redact private email address from non-owners and guests
     bio: privacy.showBio ? u.bio : '',
+    identities: privacy.showContact === false ? {} : u.identities,
     passport: {
       ...u.passport,
       biography: privacy.showBio ? u.passport?.biography || '' : '',
-      skills: visibleSkills
+      skills: visibleSkills,
+      portfolioLinks: privacy.showPortfolio === false ? [] : u.passport?.portfolioLinks || []
     }
   };
 }
@@ -182,7 +185,11 @@ export async function GET(req: NextRequest, _context?: any) {
           o.participatingMemberIds.includes(target.id) &&
           (isSelf || isPlatformAdmin || (o.shareable && o.confirmationStatus === 'verified'))
       );
-      const userPortfolio = db.portfolioItems.filter((p) => p.userId === target.id && (isSelf || p.isPublic));
+      const userPortfolio =
+        isSelf || isPlatformAdmin || target.privacy?.showPortfolio !== false
+          ? db.portfolioItems.filter((p) => p.userId === target.id && (isSelf || p.isPublic))
+          : [];
+      const showCommunities = isSelf || isPlatformAdmin || target.privacy?.showCommunities !== false;
       const userCommunityIds = new Set(db.memberships.filter((m) => m.userId === target.id).map((m) => m.communityId));
       const primaryCommId = Array.from(userCommunityIds)[0] || db.communities[0]?.id;
       const primaryEnt = primaryCommId ? getCommunityEntitlements(primaryCommId) : null;
@@ -196,9 +203,11 @@ export async function GET(req: NextRequest, _context?: any) {
           contributions: userContributions,
           outcomes: userOutcomes,
           portfolioItems: userPortfolio,
-          communities: db.communities
-            .filter((c) => userCommunityIds.has(c.id) || c.ownerId === target.id)
-            .map((c) => ({ id: c.id, name: c.name, slug: c.slug, avatar: c.avatar, branding: c.branding })),
+          communities: showCommunities
+            ? db.communities
+                .filter((c) => userCommunityIds.has(c.id) || c.ownerId === target.id)
+                .map((c) => ({ id: c.id, name: c.name, slug: c.slug, avatar: c.avatar, branding: c.branding }))
+            : [],
           entitlements: primaryEnt,
           branding: primaryComm?.branding || null,
           achievementSummary: getPublicAchievementCardSummary(target.id)
@@ -540,7 +549,14 @@ export async function GET(req: NextRequest, _context?: any) {
         recoveryCandidates,
         discordTests,
         miniAppTests,
-        commitments: db.commitments.filter((c) => inTenantScope(c.communityId)),
+        commitments: [
+          ...db.commitments.filter((c) => inTenantScope(c.communityId)),
+          ...db.commitments.filter(
+            (c) =>
+              c.communityId === 'personal' &&
+              (c.committedById === authUser.id || c.expectingDeliveryId === authUser.id)
+          )
+        ],
         handoffs: db.handoffs.filter((h) => inTenantScope(h.communityId)),
         intents: db.intents.filter((i) => inTenantScope(i.communityId)),
         attestations: db.attestations.filter((a) => inTenantScope(a.communityId)),
@@ -549,6 +565,7 @@ export async function GET(req: NextRequest, _context?: any) {
           (p) => p.userId === authUser.id || (scopedUserIds.has(p.userId) && p.isPublic)
         ),
         personalGoals: dbOperations.getPersonalGoalsForUser(authUser.id),
+        savedItems: dbOperations.getSavedItemsForUser(authUser.id),
         events: db.events.filter((e) => inTenantScope(e.communityId)),
         announcements: communityId ? dbOperations.getAnnouncements(communityId).filter((a) => inTenantScope(a.communityId)) : [],
         inviteCodes,
@@ -2564,6 +2581,30 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'export_my_data': {
         result = dbOperations.exportUserPersonalData(authUser!.id);
+        break;
+      }
+
+      case 'accept_policies': {
+        const srcRaw = String(payload?.source || 'privacy_page');
+        const source =
+          srcRaw === 'signup' || srcRaw === 'settings' || srcRaw === 'miniapp'
+            ? srcRaw
+            : 'privacy_page';
+        const consent = dbOperations.recordPolicyConsent(authUser!.id, {
+          privacyVersion: CURRENT_PRIVACY_POLICY_VERSION,
+          termsVersion: CURRENT_TERMS_VERSION,
+          source
+        });
+        db.auditLogs.unshift({
+          id: `aud_${Date.now()}_${authUser!.id.slice(0, 6)}`,
+          communityId: 'platform',
+          actorId: authUser!.id,
+          action: 'policy_consent_accepted',
+          details: `Privacy v${CURRENT_PRIVACY_POLICY_VERSION} & Terms v${CURRENT_TERMS_VERSION} (${source})`,
+          timestamp: new Date().toISOString()
+        });
+        saveDatabase(db);
+        result = { policyConsent: consent };
         break;
       }
 
@@ -4952,7 +4993,8 @@ export async function POST(req: NextRequest, _context?: any) {
         const goal = dbOperations.togglePersonalGoalStep(
           authUser!.id,
           String(payload.goalId || ''),
-          String(payload.stepId || '')
+          String(payload.stepId || ''),
+          typeof payload.done === 'boolean' ? payload.done : undefined
         );
         if (!goal) {
           return NextResponse.json({ success: false, error: 'Goal or step not found' }, { status: 404 });
@@ -5046,6 +5088,148 @@ export async function POST(req: NextRequest, _context?: any) {
           return NextResponse.json({ success: false, error: 'Portfolio item not found' }, { status: 404 });
         }
         result = { deleted: true, itemId: String(payload.itemId || '') };
+        break;
+      }
+
+      // --- FREE PERSONAL ACTION HUB: SAVED ITEMS, NOTIF PREFS, PERSONAL COMMITMENTS, SKILL OFFERS, JOIN COMMUNITY ---
+      case 'save_opportunity': {
+        const allowedTypes = ['request', 'task', 'event', 'challenge', 'community', 'knowledge'] as const;
+        const rawType = String(payload.itemType || '');
+        if (!allowedTypes.includes(rawType as (typeof allowedTypes)[number])) {
+          return NextResponse.json({ success: false, error: 'Invalid itemType.' }, { status: 400 });
+        }
+        const itemId = String(payload.itemId || '').trim();
+        if (!itemId) {
+          return NextResponse.json({ success: false, error: 'itemId is required.' }, { status: 400 });
+        }
+        const safeUrl =
+          payload.url && (String(payload.url).startsWith('/') || isValidHttpUrl(String(payload.url)))
+            ? String(payload.url).trim()
+            : undefined;
+        result = dbOperations.saveItem({
+          userId: authUser!.id,
+          itemType: rawType as (typeof allowedTypes)[number],
+          itemId,
+          communityId: payload.communityId ? String(payload.communityId) : undefined,
+          title: String(payload.title || 'Saved opportunity'),
+          url: safeUrl,
+          note: payload.note ? String(payload.note) : undefined
+        });
+        break;
+      }
+
+      case 'unsave_opportunity': {
+        const allowedTypes = ['request', 'task', 'event', 'challenge', 'community', 'knowledge'] as const;
+        const rawType = payload.itemType && allowedTypes.includes(payload.itemType) ? payload.itemType : undefined;
+        const ok = dbOperations.removeSavedItem(
+          authUser!.id,
+          String(payload.savedId || payload.itemId || ''),
+          rawType
+        );
+        if (!ok) {
+          return NextResponse.json({ success: false, error: 'Saved item not found' }, { status: 404 });
+        }
+        result = { deleted: true, id: String(payload.savedId || payload.itemId || '') };
+        break;
+      }
+
+      case 'update_notification_preferences': {
+        const prefs = dbOperations.updateNotificationPreferences(authUser!.id, payload.preferences || payload || {});
+        if (!prefs) {
+          return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+        }
+        result = prefs;
+        break;
+      }
+
+      case 'create_personal_commitment': {
+        const agreedWhat = String(payload.agreedWhat || '').trim();
+        if (agreedWhat.length < 3) {
+          return NextResponse.json({ success: false, error: 'Commitment description is required (min 3 chars).' }, { status: 400 });
+        }
+        result = dbOperations.createPersonalCommitment({
+          userId: authUser!.id,
+          agreedWhat,
+          expectingDeliveryId: payload.expectingDeliveryId ? String(payload.expectingDeliveryId) : undefined,
+          deadline: payload.deadline ? String(payload.deadline) : undefined,
+          relatedRequestId: payload.relatedRequestId ? String(payload.relatedRequestId) : undefined
+        });
+        break;
+      }
+
+      case 'add_passport_skill_offer': {
+        const skill = String(payload.skill || payload.skillName || '').trim();
+        if (skill.length < 2) {
+          return NextResponse.json({ success: false, error: 'Skill name is required (min 2 chars).' }, { status: 400 });
+        }
+        const mode = payload.mode === 'needs_help' ? 'needs_help' : 'can_help';
+        const updatedUser = dbOperations.addPassportSkillOffer(authUser!.id, skill, mode);
+        if (!updatedUser) {
+          return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+        }
+        result = {
+          canHelpWith: updatedUser.passport?.canHelpWith || [],
+          needsHelpWith: updatedUser.passport?.needsHelpWith || []
+        };
+        break;
+      }
+
+      case 'request_join_community': {
+        const slugOrId = String(payload.communityId || payload.slug || '').trim().toLowerCase();
+        const targetComm = db.communities.find(
+          (c) => (c.id || '').toLowerCase() === slugOrId || (c.slug || '').toLowerCase() === slugOrId
+        );
+        if (!targetComm) {
+          return NextResponse.json({ success: false, error: 'Community not found' }, { status: 404 });
+        }
+        const existing = db.memberships.find(
+          (m) => m.communityId === targetComm.id && m.userId === authUser!.id
+        );
+        if (existing && (!existing.status || existing.status === 'verified')) {
+          result = { status: 'already_member', membership: existing, communityId: targetComm.id, communitySlug: targetComm.slug };
+          break;
+        }
+        if (existing && existing.status === 'suspended') {
+          return NextResponse.json({ success: false, error: 'Your membership in this community is suspended.' }, { status: 403 });
+        }
+        const nowIso = new Date().toISOString();
+        const needsApproval = Boolean(targetComm.settings?.requireInviteCode);
+        const targetStatus = needsApproval ? 'pending' : 'verified';
+        if (existing) {
+          existing.status = targetStatus;
+          existing.lastVerifiedAt = needsApproval ? existing.lastVerifiedAt : nowIso;
+          if (!needsApproval) existing.verifiedAt = nowIso;
+          result = { status: targetStatus, membership: existing, communityId: targetComm.id, communitySlug: targetComm.slug };
+        } else {
+          const newMem = {
+            id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            userId: authUser!.id,
+            communityId: targetComm.id,
+            role: 'member' as UserRole,
+            platform: 'web' as const,
+            status: targetStatus as 'verified' | 'pending',
+            verificationMethod: needsApproval ? ('manual' as const) : ('invite_code' as const),
+            verifiedAt: needsApproval ? undefined : nowIso,
+            joinedAt: nowIso,
+            onboardingStatus: 'started' as const
+          };
+          db.memberships.push(newMem);
+          if (!db.notifications) db.notifications = [];
+          db.notifications.unshift({
+            id: `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            userId: targetComm.ownerId,
+            communityId: targetComm.id,
+            title: needsApproval ? 'New Join Request' : 'New Member Joined',
+            message: `${authUser!.name} ${needsApproval ? 'requested to join' : 'joined'} ${targetComm.name} via the public community page.`,
+            linkUrl: `/community/${encodeURIComponent(targetComm.slug)}`,
+            type: 'request',
+            read: false,
+            channelAttempts: { inApp: true, discord: false, telegram: false },
+            createdAt: nowIso
+          });
+          saveDatabase(db);
+          result = { status: targetStatus, membership: newMem, communityId: targetComm.id, communitySlug: targetComm.slug };
+        }
         break;
       }
 

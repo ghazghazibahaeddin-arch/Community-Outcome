@@ -3,12 +3,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  Commitment,
+  CommunityEvent,
+  Contribution,
   Language,
+  NeedSignalRequest,
+  Offer,
   OutcomePortfolioItem,
   PersonalGoal,
+  PlanTask,
   ReferralRecord,
+  SavedItem,
   User
 } from '@/lib/types';
+import { PersonalActionHubSections } from './PersonalActionHubSections';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import {
   CheckCircle2,
@@ -32,6 +40,13 @@ interface PersonalWorkspacePanelProps {
   currentUser: User;
   personalGoals: PersonalGoal[];
   portfolioItems: OutcomePortfolioItem[];
+  tasks?: PlanTask[];
+  commitments?: Commitment[];
+  requests?: NeedSignalRequest[];
+  offers?: Offer[];
+  events?: CommunityEvent[];
+  contributions?: Contribution[];
+  savedItems?: SavedItem[];
   lang: Language;
   onRefresh: () => void;
 }
@@ -49,6 +64,13 @@ export const PersonalWorkspacePanel: React.FC<PersonalWorkspacePanelProps> = ({
   currentUser,
   personalGoals,
   portfolioItems,
+  tasks = [],
+  commitments = [],
+  requests = [],
+  offers = [],
+  events = [],
+  contributions = [],
+  savedItems = [],
   lang,
   onRefresh
 }) => {
@@ -755,6 +777,22 @@ export const PersonalWorkspacePanel: React.FC<PersonalWorkspacePanelProps> = ({
           </button>
         </section>
       </div>
+
+      {/* PERSONAL ACTION HUB, PROOF CARDS, SKILL LOOP, GRANULAR PRIVACY & NOTIFICATION PREFERENCES */}
+      <PersonalActionHubSections
+        currentUser={currentUser}
+        personalGoals={personalGoals}
+        tasks={tasks}
+        commitments={commitments}
+        requests={requests}
+        offers={offers}
+        events={events}
+        contributions={contributions}
+        savedItems={savedItems}
+        lang={lang}
+        callDataAction={callDataAction}
+        busy={busy}
+      />
     </div>
   );
 };

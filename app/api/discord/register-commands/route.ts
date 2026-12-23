@@ -341,6 +341,35 @@ const DISCORD_SLASH_COMMANDS = [
     description: 'View weekly opt-in leaderboard weighted by verified outcomes'
   },
   {
+    name: 'community',
+    description: 'View linked community overview and public shareable link'
+  },
+  {
+    name: 'profile',
+    description: 'View your Member Passport, Achievement Card, and Weekly Recap links'
+  },
+  {
+    name: 'request',
+    description: 'Create a structured help request (opens form or submits directly)',
+    options: [
+      { type: 3, name: 'title', description: 'Short request title', required: false },
+      { type: 3, name: 'description', description: 'What help you need', required: false }
+    ]
+  },
+  {
+    name: 'offer',
+    description: 'Browse open requests and offer help'
+  },
+  {
+    name: 'contribute',
+    description: 'Submit verified contribution evidence (opens form or submits directly)',
+    options: [
+      { type: 3, name: 'title', description: 'Contribution title', required: false },
+      { type: 3, name: 'description', description: 'What you delivered', required: false },
+      { type: 3, name: 'evidence_url', description: 'HTTPS link to proof', required: false }
+    ]
+  },
+  {
     name: 'status',
     description: 'Check Community OS Gateway and sync status'
   }

@@ -4,11 +4,18 @@ import path from 'node:path';
 import { dbOperations, getDatabase, saveDatabase } from '../lib/db/store.ts';
 import { createOrGetReferral, trackReferralEvent } from '../lib/services/subscriptionService.ts';
 import {
+  buildPublicAchievementData,
   buildPublicChallengeSummary,
   buildPublicCommunitySummary,
+  buildPublicWeeklyRecapData,
   getPublicPassportMeta
 } from '../lib/services/publicDiscoveryService.ts';
-import { processTelegramUpdate } from '../lib/services/telegramBotProcessor.ts';
+import { buildFullSnapshotPayload } from '../lib/db/supabase.ts';
+import {
+  processTelegramUpdate,
+  TELEGRAM_ADMIN_COMMANDS,
+  TELEGRAM_MEMBER_COMMANDS
+} from '../lib/services/telegramBotProcessor.ts';
 
 const DB_PATH = path.resolve(process.cwd(), 'data/community_os_db.json');
 const ORIGINAL_DB_SNAPSHOT = fs.existsSync(DB_PATH) ? fs.readFileSync(DB_PATH, 'utf8') : null;
@@ -414,6 +421,157 @@ try {
     assert.ok((refRes.text || '').includes('Invited'));
     const updatedRef = (getDatabase().referrals || []).find((r) => r.referralCode === ref.referralCode);
     assert.equal(updatedRef?.clicksCount, clicksBefore + 1);
+  });
+
+  await test('Saved Opportunities CRUD & cross-user isolation', async () => {
+    const saved = dbOperations.saveItem({
+      userId: soloUserId,
+      itemType: 'challenge',
+      itemId: challengeId,
+      communityId: publicCommId,
+      title: 'Ship Sprint Bookmark',
+      url: `/challenge/${challengeId}`
+    });
+    assert.ok(saved.id);
+    // Deduplicates duplicate save for same user+itemType+itemId
+    const dup = dbOperations.saveItem({
+      userId: soloUserId,
+      itemType: 'challenge',
+      itemId: challengeId,
+      title: 'Ship Sprint Updated'
+    });
+    assert.equal(dup.id, saved.id);
+    assert.equal(dup.title, 'Ship Sprint Updated');
+    assert.equal(dbOperations.getSavedItemsForUser(friendUserId).length, 0);
+    assert.equal(dbOperations.removeSavedItem(friendUserId, saved.id), false);
+    assert.equal(dbOperations.removeSavedItem(soloUserId, saved.id), true);
+  });
+
+  await test('Notification Preferences, Personal Commitments & Skill Anti-Spoofing', async () => {
+    const prefs = dbOperations.updateNotificationPreferences(soloUserId, {
+      replies: false,
+      skillMatches: true,
+      digestFrequency: 'weekly'
+    });
+    assert.equal(prefs?.replies, false);
+    assert.equal(prefs?.digestFrequency, 'weekly');
+
+    const badPrefs = dbOperations.updateNotificationPreferences(soloUserId, {
+      digestFrequency: 'invalid_value'
+    });
+    assert.equal(badPrefs?.digestFrequency, 'weekly');
+
+    // Attempt to spoof verified: true & verificationSource: 'evidence_verified'
+    const updatedUser = dbOperations.updatePassport(soloUserId, {
+      skills: [
+        { name: 'Rust', verified: true, verificationSource: 'evidence_verified' }
+      ],
+      canHelpWith: ['TypeScript', 'Architecture'],
+      needsHelpWith: ['Growth Strategy']
+    });
+    const rust = updatedUser?.passport?.skills.find((s) => s.name === 'Rust');
+    assert.equal(rust?.verified, false);
+    assert.equal(rust?.verificationSource, 'self');
+    assert.deepEqual(updatedUser?.passport?.canHelpWith, ['TypeScript', 'Architecture']);
+    assert.deepEqual(updatedUser?.passport?.needsHelpWith, ['Growth Strategy']);
+
+    // Personal commitment works independently with communityId === 'personal'
+    const cmt = dbOperations.createPersonalCommitment({
+      userId: soloUserId,
+      agreedWhat: 'Ship open-source v1.0 changelog'
+    });
+    assert.equal(cmt.communityId, 'personal');
+    assert.equal(cmt.status, 'active');
+
+    // addPassportSkillOffer helper
+    const offered = dbOperations.addPassportSkillOffer(soloUserId, 'Code Review', 'can_help');
+    assert.ok(offered?.passport?.canHelpWith?.includes('Code Review'));
+  });
+
+  await test('Public Achievement Card & Weekly Recap return real metrics only and enforce privacy', async () => {
+    const ach = buildPublicAchievementData(getDatabase(), soloUserId, APP_URL);
+    assert.ok(ach);
+    assert.equal(ach.verifiedContributionsCount, 0);
+    assert.equal(ach.earnedBadges.length, 0);
+    assert.equal(ach.verifiedSkills.length, 0); // Rust was self-added, must NOT be listed as verified
+    assert.equal(buildPublicAchievementData(getDatabase(), privateUserId, APP_URL), null);
+
+    // Self can still view own private card
+    const selfAch = buildPublicAchievementData(getDatabase(), privateUserId, APP_URL, { isSelf: true });
+    assert.ok(selfAch);
+    assert.equal(selfAch.isPublic, false);
+
+    // Weekly Recap respects showRecap: false
+    const recap = buildPublicWeeklyRecapData(getDatabase(), soloUserId, APP_URL);
+    assert.ok(recap);
+    assert.equal(recap.hasActivity, false);
+    dbOperations.updatePrivacy(soloUserId, { showRecap: false });
+    assert.equal(buildPublicWeeklyRecapData(getDatabase(), soloUserId, APP_URL), null);
+    assert.ok(buildPublicWeeklyRecapData(getDatabase(), soloUserId, APP_URL, { isSelf: true }));
+    dbOperations.updatePrivacy(soloUserId, { showRecap: true });
+  });
+
+  await test('Supabase full_db_snapshot_v1 includes personalGoals and savedItems', async () => {
+    const snap = buildFullSnapshotPayload(getDatabase());
+    assert.ok(Array.isArray(snap.personalGoals));
+    assert.ok(Array.isArray(snap.savedItems));
+  });
+
+  await test('Telegram command scopes separate member vs admin commands and enforce RBAC', async () => {
+    const memberCmds = new Set(TELEGRAM_MEMBER_COMMANDS.map((c) => c.command));
+    const adminCmds = new Set(TELEGRAM_ADMIN_COMMANDS.map((c) => c.command));
+
+    for (const restricted of ['setup', 'stats', 'review', 'announce', 'admin', 'shield', 'disputes', 'poll', 'event_create', 'status']) {
+      assert.ok(!memberCmds.has(restricted), `Admin command /${restricted} leaked into TELEGRAM_MEMBER_COMMANDS`);
+      assert.ok(adminCmds.has(restricted), `Admin command /${restricted} missing from TELEGRAM_ADMIN_COMMANDS`);
+    }
+    for (const memberCmd of ['profile', 'request', 'offer', 'contribute', 'challenges', 'impact', 'settings', 'community']) {
+      assert.ok(memberCmds.has(memberCmd), `Member command /${memberCmd} missing from TELEGRAM_MEMBER_COMMANDS`);
+    }
+
+    // Link soloUser (owner of publicComm) and friendUser (regular member of publicComm)
+    const dbNow = getDatabase();
+    const owner = dbNow.users.find((u) => u.id === soloUserId);
+    const member = dbNow.users.find((u) => u.id === friendUserId);
+    owner.identities.telegramId = '5001001';
+    member.identities.telegramId = '5001002';
+    dbNow.memberships.push(
+      { id: `m_own_${RUN_ID}`, userId: soloUserId, communityId: publicCommId, role: 'community_owner', status: 'verified', joinedAt: new Date().toISOString(), onboardingStatus: 'started' },
+      { id: `m_mem_${RUN_ID}`, userId: friendUserId, communityId: publicCommId, role: 'member', status: 'verified', joinedAt: new Date().toISOString(), onboardingStatus: 'started' }
+    );
+    saveDatabase(dbNow);
+
+    // Regular member calling /stats MUST be blocked
+    const deniedStats = await processTelegramUpdate(
+      {
+        message: {
+          message_id: 201,
+          chat: { id: 5001002, type: 'private' },
+          from: { id: 5001002, first_name: 'Member', language_code: 'en' },
+          text: '/stats'
+        }
+      },
+      { APP_URL, TELEGRAM_BOT_USERNAME: 'CommunityOutcomeBot' },
+      { suppressExternalSideEffects: true, selectedCommunityId: publicCommId }
+    );
+    assert.ok((deniedStats.text || '').toLowerCase().includes('restricted'), `Expected RBAC denial, got: ${deniedStats.text}`);
+
+    // Owner calling /stats, /setup, /impact, /challenges, /settings, /profile MUST succeed
+    for (const cmd of ['/stats', '/setup', '/impact', '/challenges', '/settings', '/profile']) {
+      const res = await processTelegramUpdate(
+        {
+          message: {
+            message_id: 202 + cmd.length,
+            chat: { id: 5001001, type: 'private' },
+            from: { id: 5001001, first_name: 'Owner', language_code: 'en' },
+            text: cmd
+          }
+        },
+        { APP_URL, TELEGRAM_BOT_USERNAME: 'CommunityOutcomeBot' },
+        { suppressExternalSideEffects: true, selectedCommunityId: publicCommId }
+      );
+      assert.ok(res.text && !res.text.includes('Unknown command'), `Command ${cmd} failed: ${res.text}`);
+    }
   });
 } finally {
   if (ORIGINAL_DB_SNAPSHOT !== null) {

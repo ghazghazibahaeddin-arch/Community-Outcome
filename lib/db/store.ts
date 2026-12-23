@@ -97,7 +97,12 @@ import {
   CustomBadgeDefinition,
   EarnedBadge,
   MemberExperiencePreference,
-  MeetMatch
+  MeetMatch,
+  SavedItem,
+  NotificationPreferences,
+  SupportTicket,
+  SupportTicketCategory,
+  PolicyConsent
 } from '../types';
 
 export interface DatabaseSchema {
@@ -127,6 +132,8 @@ export interface DatabaseSchema {
   outcomes: OutcomeRecord[];
   portfolioItems: OutcomePortfolioItem[];
   personalGoals?: PersonalGoal[];
+  savedItems?: SavedItem[];
+  supportTickets?: SupportTicket[];
   knowledge: KnowledgeArticle[];
   sourceCards: TrustedSourceCard[];
   links: CommunityLink[];
@@ -1461,6 +1468,8 @@ function getInitialSeedData(): DatabaseSchema {
     outcomes,
     portfolioItems,
     personalGoals: [],
+    savedItems: [],
+    supportTickets: [],
     knowledge,
     sourceCards,
     links,
@@ -1549,6 +1558,8 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     outcomes: [],
     portfolioItems: [],
     personalGoals: [],
+    savedItems: [],
+    supportTickets: [],
     knowledge: [],
     sourceCards: [],
     links: [],
@@ -1886,6 +1897,8 @@ export async function ensureDatabaseHydrated(
         if (remote.outcomes?.length) db.outcomes = mergeById(db.outcomes, remote.outcomes, 'id');
         if (remote.portfolioItems?.length) db.portfolioItems = mergeById(db.portfolioItems, remote.portfolioItems, 'id');
         if (remote.personalGoals?.length) db.personalGoals = mergeById(db.personalGoals || [], remote.personalGoals, 'id');
+        if (remote.savedItems?.length) db.savedItems = mergeById(db.savedItems || [], remote.savedItems, 'id');
+        if (remote.supportTickets?.length) db.supportTickets = mergeById(db.supportTickets || [], remote.supportTickets, 'id');
         if (remote.knowledge?.length) db.knowledge = mergeById(db.knowledge, remote.knowledge, 'id');
         if (remote.sourceCards?.length) db.sourceCards = mergeById(db.sourceCards, remote.sourceCards, 'id');
         if (remote.links?.length) db.links = mergeById(db.links, remote.links, 'id');
@@ -2435,7 +2448,9 @@ export const dbOperations = {
         createdAt: user.createdAt,
         identities: user.identities,
         passport: user.passport,
-        privacy: user.privacy
+        privacy: user.privacy,
+        notificationPreferences: user.notificationPreferences,
+        policyConsent: user.policyConsent
       },
       memberships: db.memberships.filter(m => m.userId === userId),
       requestsCreated: db.requests.filter(r => r.creatorId === userId),
@@ -2445,6 +2460,9 @@ export const dbOperations = {
       contributions: db.contributions.filter(c => c.memberId === userId),
       outcomes: db.outcomes.filter(o => o.participatingMemberIds.includes(userId)),
       portfolioItems: db.portfolioItems.filter(p => p.userId === userId),
+      personalGoals: (db.personalGoals || []).filter(g => g.userId === userId),
+      savedItems: (db.savedItems || []).filter(s => s.userId === userId),
+      supportTickets: (db.supportTickets || []).filter(t => t.userId === userId),
       disputes: db.disputes.filter(d => d.filedById === userId),
       notifications: db.notifications.filter(n => n.userId === userId)
     };
@@ -2457,7 +2475,42 @@ export const dbOperations = {
     const db = getDatabase();
     const user = db.users.find(u => u.id === userId);
     if (!user) return null;
-    user.passport = { ...user.passport, ...passport };
+    const prevSkills = user.passport?.skills || [];
+    const nextPatch: Partial<User['passport']> = { ...passport };
+    if (Array.isArray(passport.skills)) {
+      nextPatch.skills = passport.skills
+        .filter((s) => s && typeof s.name === 'string' && s.name.trim())
+        .slice(0, 40)
+        .map((s) => {
+          const cleanName = s.name.trim().slice(0, 60);
+          const existing = prevSkills.find((p) => p.name.trim().toLowerCase() === cleanName.toLowerCase());
+          // Strict honesty rule: client edits can NEVER self-verify or spoof evidence_verified
+          const preservedVerified = Boolean(existing?.verified);
+          const preservedSource: 'self' | 'endorsed' | 'evidence_verified' = existing?.verified
+            ? (existing.verificationSource || (existing.verifiedByCommunityId ? 'evidence_verified' : 'endorsed'))
+            : 'self';
+          return {
+            id: existing?.id || s.id || `sk_${crypto.randomBytes(3).toString('hex')}`,
+            name: cleanName,
+            level: s.level ? String(s.level).slice(0, 30) : existing?.level,
+            verified: preservedVerified,
+            verificationSource: preservedSource,
+            endorsementsCount: existing?.endorsementsCount ?? 0,
+            verifiedByCommunityId: existing?.verifiedByCommunityId
+          };
+        });
+    }
+    if (Array.isArray(passport.canHelpWith)) {
+      nextPatch.canHelpWith = Array.from(
+        new Set(passport.canHelpWith.map((x) => String(x || '').trim().slice(0, 80)).filter(Boolean))
+      ).slice(0, 20);
+    }
+    if (Array.isArray(passport.needsHelpWith)) {
+      nextPatch.needsHelpWith = Array.from(
+        new Set(passport.needsHelpWith.map((x) => String(x || '').trim().slice(0, 80)).filter(Boolean))
+      ).slice(0, 20);
+    }
+    user.passport = { ...user.passport, ...nextPatch };
     saveDatabase(db);
     return user;
   },
@@ -2468,6 +2521,35 @@ export const dbOperations = {
     user.privacy = { ...user.privacy, ...privacy };
     saveDatabase(db);
     return user;
+  },
+  updateNotificationPreferences: (userId: string, prefs: Partial<NotificationPreferences>): NotificationPreferences | null => {
+    const db = getDatabase();
+    const user = db.users.find(u => u.id === userId);
+    if (!user) return null;
+    const defaults: NotificationPreferences = {
+      replies: true,
+      offerAccepted: true,
+      contributionVerified: true,
+      taskAssigned: true,
+      eventChanges: true,
+      skillMatches: true,
+      digestFrequency: 'instant'
+    };
+    const allowedDigest = ['instant', 'daily', 'weekly', 'off'];
+    const merged: NotificationPreferences = {
+      replies: typeof prefs.replies === 'boolean' ? prefs.replies : (user.notificationPreferences?.replies ?? defaults.replies),
+      offerAccepted: typeof prefs.offerAccepted === 'boolean' ? prefs.offerAccepted : (user.notificationPreferences?.offerAccepted ?? defaults.offerAccepted),
+      contributionVerified: typeof prefs.contributionVerified === 'boolean' ? prefs.contributionVerified : (user.notificationPreferences?.contributionVerified ?? defaults.contributionVerified),
+      taskAssigned: typeof prefs.taskAssigned === 'boolean' ? prefs.taskAssigned : (user.notificationPreferences?.taskAssigned ?? defaults.taskAssigned),
+      eventChanges: typeof prefs.eventChanges === 'boolean' ? prefs.eventChanges : (user.notificationPreferences?.eventChanges ?? defaults.eventChanges),
+      skillMatches: typeof prefs.skillMatches === 'boolean' ? prefs.skillMatches : (user.notificationPreferences?.skillMatches ?? defaults.skillMatches),
+      digestFrequency: prefs.digestFrequency && allowedDigest.includes(prefs.digestFrequency)
+        ? prefs.digestFrequency
+        : (user.notificationPreferences?.digestFrequency ?? defaults.digestFrequency)
+    };
+    user.notificationPreferences = merged;
+    saveDatabase(db);
+    return merged;
   },
   linkPlatformIdentity: (
     userId: string,
@@ -8034,14 +8116,19 @@ export const dbOperations = {
     return goal;
   },
 
-  togglePersonalGoalStep: (userId: string, goalId: string, stepId: string): PersonalGoal | null => {
+  togglePersonalGoalStep: (
+    userId: string,
+    goalId: string,
+    stepId: string,
+    explicitDone?: boolean
+  ): PersonalGoal | null => {
     const db = getDatabase();
     const goal = (db.personalGoals || []).find((g) => g.id === goalId && g.userId === userId);
     if (!goal) return null;
     const step = goal.steps.find((s) => s.id === stepId);
     if (!step) return null;
     const nowIso = new Date().toISOString();
-    step.done = !step.done;
+    step.done = typeof explicitDone === 'boolean' ? explicitDone : !step.done;
     step.completedAt = step.done ? nowIso : undefined;
     const doneCount = goal.steps.filter((s) => s.done).length;
     goal.progressPct = goal.steps.length > 0 ? Math.round((doneCount / goal.steps.length) * 100) : goal.progressPct;
@@ -8200,6 +8287,193 @@ export const dbOperations = {
     db.portfolioItems = db.portfolioItems.filter((p) => !(p.id === itemId && p.userId === userId));
     saveDatabase(db);
     return true;
+  },
+
+  // --- Saved Opportunities / Bookmarks (Zero-community capable) ---
+  getSavedItemsForUser: (userId: string): SavedItem[] => {
+    const db = getDatabase();
+    return (db.savedItems || [])
+      .filter((s) => s.userId === userId)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  },
+
+  saveItem: (input: {
+    userId: string;
+    itemType: SavedItem['itemType'];
+    itemId: string;
+    communityId?: string;
+    title: string;
+    url?: string;
+    note?: string;
+  }): SavedItem => {
+    const db = getDatabase();
+    if (!db.savedItems) db.savedItems = [];
+    const existing = db.savedItems.find(
+      (s) => s.userId === input.userId && s.itemType === input.itemType && s.itemId === input.itemId
+    );
+    if (existing) {
+      existing.title = String(input.title || existing.title).trim().slice(0, 140);
+      if (input.url !== undefined) existing.url = input.url ? String(input.url).trim().slice(0, 500) : undefined;
+      if (input.note !== undefined) existing.note = input.note ? String(input.note).trim().slice(0, 400) : undefined;
+      saveDatabase(db);
+      return existing;
+    }
+    const item: SavedItem = {
+      id: `sav_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: input.userId,
+      itemType: input.itemType,
+      itemId: String(input.itemId).trim().slice(0, 120),
+      communityId: input.communityId ? String(input.communityId).trim().slice(0, 120) : undefined,
+      title: String(input.title || 'Saved item').trim().slice(0, 140),
+      url: input.url ? String(input.url).trim().slice(0, 500) : undefined,
+      note: input.note ? String(input.note).trim().slice(0, 400) : undefined,
+      createdAt: new Date().toISOString()
+    };
+    db.savedItems.unshift(item);
+    saveDatabase(db);
+    return item;
+  },
+
+  removeSavedItem: (userId: string, savedIdOrItemId: string, itemType?: SavedItem['itemType']): boolean => {
+    const db = getDatabase();
+    if (!db.savedItems) return false;
+    const before = db.savedItems.length;
+    db.savedItems = db.savedItems.filter((s) => {
+      if (s.userId !== userId) return true;
+      if (s.id === savedIdOrItemId) return false;
+      if (itemType && s.itemType === itemType && s.itemId === savedIdOrItemId) return false;
+      return true;
+    });
+    if (db.savedItems.length === before) return false;
+    saveDatabase(db);
+    return true;
+  },
+
+  // --- Personal Commitments (Independent from communities, communityId = 'personal') ---
+  createPersonalCommitment: (input: {
+    userId: string;
+    agreedWhat: string;
+    expectingDeliveryId?: string;
+    deadline?: string;
+    relatedRequestId?: string;
+  }): Commitment => {
+    const db = getDatabase();
+    if (!db.commitments) db.commitments = [];
+    const nowIso = new Date().toISOString();
+    const defaultDeadline = new Date(Date.now() + 7 * 86400000).toISOString();
+    const c: Commitment = {
+      id: `cmt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      communityId: 'personal',
+      agreedWhat: String(input.agreedWhat || '').trim().slice(0, 300),
+      committedById: input.userId,
+      expectingDeliveryId: input.expectingDeliveryId ? String(input.expectingDeliveryId).trim() : input.userId,
+      relatedRequestId: input.relatedRequestId ? String(input.relatedRequestId).trim() : undefined,
+      deadline:
+        input.deadline && Number.isFinite(Date.parse(input.deadline))
+          ? new Date(input.deadline).toISOString()
+          : defaultDeadline,
+      status: 'active',
+      history: [{ timestamp: nowIso, note: 'Personal commitment created', authorId: input.userId }],
+      createdAt: nowIso
+    };
+    db.commitments.unshift(c);
+    saveDatabase(db);
+    return c;
+  },
+
+  addPassportSkillOffer: (userId: string, skillName: string, mode: 'can_help' | 'needs_help' = 'can_help'): User | null => {
+    const db = getDatabase();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return null;
+    const clean = String(skillName || '').trim().slice(0, 80);
+    if (!clean) return user;
+    if (!user.passport) {
+      user.passport = {
+        displayName: user.name,
+        biography: user.bio || '',
+        skills: [],
+        interests: [],
+        languages: [],
+        collaborationPreferences: '',
+        portfolioLinks: [],
+        isPublic: true,
+        canHelpWith: [],
+        needsHelpWith: []
+      };
+    }
+    const key = mode === 'needs_help' ? 'needsHelpWith' : 'canHelpWith';
+    const current = Array.isArray(user.passport[key]) ? user.passport[key]! : [];
+    if (!current.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      user.passport[key] = [...current, clean].slice(0, 20);
+      saveDatabase(db);
+    }
+    return user;
+  },
+
+  recordPolicyConsent: (
+    userId: string,
+    input: {
+      privacyVersion: string;
+      termsVersion: string;
+      source?: PolicyConsent['source'];
+    }
+  ): PolicyConsent | null => {
+    const db = getDatabase();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return null;
+    const consent: PolicyConsent = {
+      privacyVersion: input.privacyVersion,
+      termsVersion: input.termsVersion,
+      acceptedAt: new Date().toISOString(),
+      source: input.source || 'privacy_page'
+    };
+    user.policyConsent = consent;
+    saveDatabase(db);
+    return consent;
+  },
+
+  getSupportTicketsForUser: (userId: string, isPlatformAdmin = false): SupportTicket[] => {
+    const db = getDatabase();
+    const list = db.supportTickets || [];
+    const filtered = isPlatformAdmin ? list : list.filter((t) => t.userId === userId);
+    return [...filtered].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  },
+
+  createSupportTicket: (input: {
+    userId?: string;
+    name?: string;
+    email: string;
+    category: SupportTicketCategory;
+    subject: string;
+    message: string;
+    pageUrl?: string;
+    emailDelivered: boolean;
+    emailError?: string;
+  }): SupportTicket => {
+    const db = getDatabase();
+    if (!db.supportTickets) db.supportTickets = [];
+    const refSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const ticket: SupportTicket = {
+      id: `sup_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      referenceCode: `SUP-${refSuffix}`,
+      userId: input.userId,
+      name: input.name ? String(input.name).trim().slice(0, 120) : undefined,
+      email: String(input.email).trim().toLowerCase().slice(0, 180),
+      category: input.category,
+      subject: String(input.subject).trim().slice(0, 160),
+      message: String(input.message).trim().slice(0, 4000),
+      pageUrl: input.pageUrl ? String(input.pageUrl).trim().slice(0, 300) : undefined,
+      status: 'open',
+      emailDelivered: Boolean(input.emailDelivered),
+      emailError: input.emailError ? String(input.emailError).slice(0, 200) : undefined,
+      createdAt: new Date().toISOString()
+    };
+    db.supportTickets.unshift(ticket);
+    if (db.supportTickets.length > 500) {
+      db.supportTickets = db.supportTickets.slice(0, 500);
+    }
+    saveDatabase(db);
+    return ticket;
   }
 };
 

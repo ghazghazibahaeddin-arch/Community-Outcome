@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { Language, User } from '@/lib/types';
+import { COMPANY_SUPPORT_EMAIL, buildSupportMailto } from '@/lib/constants/legal';
 import {
   ShieldCheck,
   Lock,
@@ -72,6 +73,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [bio, setBio] = useState('');
+  const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
@@ -191,6 +193,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       return;
     }
 
+    if (!acceptedPolicies) {
+      setErrorMessage(
+        isRtl
+          ? 'يرجى الموافقة على سياسة الخصوصية وشروط الاستخدام لإنشاء الحساب.'
+          : 'Please agree to the Privacy Policy and Terms of Service to create an account.'
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch('/api/auth/signup', {
@@ -201,7 +212,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           name: name.trim(),
           email: email.trim(),
           password,
-          bio: bio.trim() || undefined
+          bio: bio.trim() || undefined,
+          acceptedPolicies: true
         })
       });
       const data = await res.json();
@@ -927,6 +939,42 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       />
                     </div>
 
+                    <label className="flex items-start gap-2.5 text-[11px] text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={acceptedPolicies}
+                        onChange={(e) => setAcceptedPolicies(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                      />
+                      <span className="leading-relaxed">
+                        {isRtl ? (
+                          <>
+                            أوافق على{' '}
+                            <Link href="/privacy" className="text-emerald-300 hover:underline font-medium">
+                              سياسة الخصوصية
+                            </Link>{' '}
+                            و
+                            <Link href="/terms" className="text-indigo-300 hover:underline font-medium">
+                              شروط الاستخدام وسياسة الدفع
+                            </Link>
+                            .
+                          </>
+                        ) : (
+                          <>
+                            I agree to the{' '}
+                            <Link href="/privacy" className="text-emerald-300 hover:underline font-medium">
+                              Privacy Policy
+                            </Link>{' '}
+                            and{' '}
+                            <Link href="/terms" className="text-indigo-300 hover:underline font-medium">
+                              Terms of Service
+                            </Link>
+                            .
+                          </>
+                        )}
+                      </span>
+                    </label>
+
                     <button
                       type="submit"
                       disabled={loading}
@@ -1064,13 +1112,31 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           <div>
             Community OS — Multi-Tenant Decentralized Coordination Ledger &amp; Official Bot Hub.
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4">
             <Link
               href="/privacy"
               className="text-slate-300 hover:text-emerald-300 underline-offset-4 hover:underline transition-colors font-medium"
             >
               {isRtl ? 'الخصوصية والسياسات' : 'Privacy & Policies'}
             </Link>
+            <Link
+              href="/terms"
+              className="text-slate-300 hover:text-indigo-300 underline-offset-4 hover:underline transition-colors font-medium"
+            >
+              {isRtl ? 'الشروط والدفع' : 'Terms & Billing'}
+            </Link>
+            <Link
+              href="/support"
+              className="text-slate-300 hover:text-sky-300 underline-offset-4 hover:underline transition-colors font-medium"
+            >
+              {isRtl ? 'الدعم والأخطاء' : 'Support & Bugs'}
+            </Link>
+            <a
+              href={buildSupportMailto('Community OS Inquiry & Bug Report')}
+              className="font-mono text-slate-400 hover:text-white transition-colors"
+            >
+              {COMPANY_SUPPORT_EMAIL}
+            </a>
           </div>
         </div>
       </footer>

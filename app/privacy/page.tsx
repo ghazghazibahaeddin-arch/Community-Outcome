@@ -2,8 +2,9 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ShieldCheck, ArrowLeft, Globe } from 'lucide-react';
+import { ShieldCheck, ArrowLeft, Globe, Mail } from 'lucide-react';
 import { PrivacyPoliciesSection } from '@/components/PrivacyPoliciesSection';
+import { COMPANY_SUPPORT_EMAIL, buildSupportMailto } from '@/lib/constants/legal';
 import { Language, User } from '@/lib/types';
 
 export default function PrivacyPage() {
@@ -81,8 +82,24 @@ export default function PrivacyPage() {
       </header>
 
       <main className="flex-1">
-        <PrivacyPoliciesSection currentUser={authUser} lang={lang} onRefresh={loadUser} />
+        <PrivacyPoliciesSection currentUser={authUser} lang={lang} onRefresh={loadUser} defaultTab="privacy" />
       </main>
+
+      <footer className="border-t border-slate-800 bg-slate-950 py-5 px-4 text-xs text-slate-400">
+        <div className="mx-auto max-w-7xl flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href="/privacy" className="hover:text-white">{isRtl ? 'الخصوصية' : 'Privacy'}</Link>
+            <span>·</span>
+            <Link href="/terms" className="hover:text-white">{isRtl ? 'الشروط' : 'Terms'}</Link>
+            <span>·</span>
+            <Link href="/support" className="hover:text-white">{isRtl ? 'الدعم والأخطاء' : 'Support & Bugs'}</Link>
+          </div>
+          <a href={buildSupportMailto('Community OS Inquiry')} className="inline-flex items-center gap-1.5 font-mono hover:text-indigo-300">
+            <Mail className="h-3.5 w-3.5" />
+            <span>{COMPANY_SUPPORT_EMAIL}</span>
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }

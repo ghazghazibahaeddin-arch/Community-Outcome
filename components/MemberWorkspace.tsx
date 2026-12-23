@@ -20,6 +20,7 @@ import {
   Contribution,
   OutcomePortfolioItem,
   PersonalGoal,
+  SavedItem,
   NotificationItem,
   IdentityChallenge,
   Language,
@@ -147,6 +148,7 @@ interface MemberWorkspaceProps {
   contributions: Contribution[];
   portfolioItems: OutcomePortfolioItem[];
   personalGoals?: PersonalGoal[];
+  savedItems?: SavedItem[];
   notifications: NotificationItem[];
   identityChallenges: IdentityChallenge[];
   lang: Language;
@@ -187,6 +189,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   contributions,
   portfolioItems,
   personalGoals = [],
+  savedItems = [],
   notifications,
   lang,
   onRefresh,
@@ -1059,6 +1062,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           currentUser={currentUser}
           personalGoals={personalGoals}
           portfolioItems={portfolioItems}
+          tasks={tasks}
+          commitments={commitments}
+          requests={requests}
+          offers={offers}
+          events={events}
+          contributions={contributions}
+          savedItems={savedItems}
           lang={lang}
           onRefresh={onRefresh}
         />

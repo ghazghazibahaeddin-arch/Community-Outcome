@@ -31,6 +31,8 @@ export interface User {
   };
   passport: MemberPassport;
   privacy: PrivacySettings;
+  notificationPreferences?: NotificationPreferences;
+  policyConsent?: PolicyConsent;
 }
 
 export interface AuthAccount {
@@ -76,6 +78,16 @@ export interface DevEmail {
   sentAt: string;
 }
 
+export interface NotificationPreferences {
+  replies: boolean;
+  offerAccepted: boolean;
+  contributionVerified: boolean;
+  taskAssigned: boolean;
+  eventChanges: boolean;
+  skillMatches: boolean;
+  digestFrequency: 'instant' | 'daily' | 'weekly' | 'off';
+}
+
 export interface PrivacySettings {
   showBio: boolean;
   showSkills: boolean;
@@ -83,17 +95,75 @@ export interface PrivacySettings {
   allowDiscovery: boolean;
   allowCrossCommunitySharing: boolean;
   shareableRecordIds: string[];
+  showPortfolio?: boolean;
+  showCommunities?: boolean;
+  showActivity?: boolean;
+  showContact?: boolean;
+  showRecap?: boolean;
 }
 
 export interface MemberPassport {
   displayName: string;
   biography: string;
-  skills: { id?: string; name: string; level?: string; verified: boolean; endorsementsCount?: number; verifiedByCommunityId?: string }[];
+  skills: {
+    id?: string;
+    name: string;
+    level?: string;
+    verified: boolean;
+    verificationSource?: 'self' | 'endorsed' | 'evidence_verified';
+    endorsementsCount?: number;
+    verifiedByCommunityId?: string;
+  }[];
   interests: string[];
   languages: string[];
   collaborationPreferences: string;
   portfolioLinks: string[];
   isPublic: boolean;
+  canHelpWith?: string[];
+  needsHelpWith?: string[];
+}
+
+export interface SavedItem {
+  id: string;
+  userId: string;
+  itemType: 'request' | 'task' | 'event' | 'challenge' | 'community' | 'knowledge';
+  itemId: string;
+  communityId?: string;
+  title: string;
+  url?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface PolicyConsent {
+  privacyVersion: string;
+  termsVersion: string;
+  acceptedAt: string;
+  source?: 'signup' | 'privacy_page' | 'settings' | 'miniapp';
+}
+
+export type SupportTicketCategory =
+  | 'bug'
+  | 'question'
+  | 'privacy'
+  | 'billing'
+  | 'abuse'
+  | 'repair';
+
+export interface SupportTicket {
+  id: string;
+  referenceCode: string;
+  userId?: string;
+  name?: string;
+  email: string;
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+  pageUrl?: string;
+  status: 'open' | 'acknowledged' | 'resolved';
+  emailDelivered: boolean;
+  emailError?: string;
+  createdAt: string;
 }
 
 export interface BotReadinessChecklist {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { registerUser, createSession, setSessionCookie } from '@/lib/services/auth';
-import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
+import { dbOperations, ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
+import { CURRENT_PRIVACY_POLICY_VERSION, CURRENT_TERMS_VERSION } from '@/lib/constants/legal';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
@@ -18,11 +19,24 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     await ensureDatabaseHydrated(env, { scope: 'auth' });
-    const parsedBody = await safeParseJsonBody<{ email?: string; password?: string; name?: string; bio?: string }>(req);
+    const parsedBody = await safeParseJsonBody<{
+      email?: string;
+      password?: string;
+      name?: string;
+      bio?: string;
+      acceptedPolicies?: boolean;
+    }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
     }
-    const { email, password, name, bio } = parsedBody.data;
+    const { email, password, name, bio, acceptedPolicies } = parsedBody.data;
+
+    if (acceptedPolicies === false) {
+      return NextResponse.json(
+        { success: false, error: 'You must agree to the Privacy Policy and Terms of Service to create an account.' },
+        { status: 400 }
+      );
+    }
 
     if (!email || !password || !name) {
       return NextResponse.json(
@@ -37,6 +51,14 @@ export async function POST(req: NextRequest, _context?: any) {
         { success: false, error: regResult.error || 'Registration failed' },
         { status: 400 }
       );
+    }
+
+    if (acceptedPolicies === true) {
+      dbOperations.recordPolicyConsent(regResult.user.id, {
+        privacyVersion: CURRENT_PRIVACY_POLICY_VERSION,
+        termsVersion: CURRENT_TERMS_VERSION,
+        source: 'signup'
+      });
     }
 
     // Auto-create session on successful registration
