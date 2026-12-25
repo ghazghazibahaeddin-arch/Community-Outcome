@@ -7,10 +7,12 @@ import { verifyCsrfProtection } from '@/lib/services/securityConfig';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { checkRateLimitAsync } from '@/lib/services/rateLimit';
 import {
+  checkFeatureAccess,
   checkPersonalQuota,
   deletePersonalFileMeta,
   getPersonalEconomySnapshot,
   grantCredits,
+  previewPaidPersonalOperation,
   recordPersonalUsage,
   registerPersonalFileMeta,
   runPaidPersonalOperation,
@@ -58,13 +60,33 @@ export async function POST(req: NextRequest, _context?: any) {
   const body = parsed.data;
   const action = String(body.action || '').trim();
 
+  // Read-only preview & entitlement checks — strictly 0 Credits deducted, no DB mutation needed
+  if (action === 'preview_operation') {
+    const operation = String(body.operation || '').trim() as PaidPersonalOperationKey;
+    const validOps = new Set(['project_deep_analytics', 'skill_proof_readiness_audit', 'weekly_story_full_export']);
+    if (!validOps.has(operation)) {
+      return NextResponse.json({ success: false, error: 'Unknown paid operation.' }, { status: 400 });
+    }
+    const preview = previewPaidPersonalOperation(authUser.id, operation);
+    return NextResponse.json({ success: true, preview });
+  }
+
+  if (action === 'check_feature_access') {
+    const featureKey = String(body.featureKey || '').trim();
+    if (!featureKey) {
+      return NextResponse.json({ success: false, error: 'featureKey is required.' }, { status: 400 });
+    }
+    const access = checkFeatureAccess(authUser.id, featureKey);
+    return NextResponse.json({ success: true, access });
+  }
+
   let payload: Record<string, any> = { success: true };
   let status = 200;
 
   if (action === 'run_operation') {
     const operation = String(body.operation || '').trim() as PaidPersonalOperationKey;
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0, 120) : undefined;
-    // Never accept client-provided cost or tier; always computed on server from CreditPricingConfig
+    // Never accept client-provided cost, tier, entitlement, or userId; always derived on server
     const res = runPaidPersonalOperation(authUser.id, operation, { idempotencyKey });
     if (!res.ok) {
       status = res.status;

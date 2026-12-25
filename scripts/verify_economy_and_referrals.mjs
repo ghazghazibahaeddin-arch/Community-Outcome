@@ -176,12 +176,32 @@ try {
   assert.equal(getPersonalUsageMetrics('u_a').storageBytes.used, 0);
   pass('6. Personal storage max file (10 MB) & quota tracking enforced');
 
-  // 7. Credits atomic reserve/commit/refund, idempotency, never negative, auto-refund on fail
-  assert.equal(runPaidPersonalOperation('u_a', 'project_deep_analytics').ok, false); // 0 credits!
+  // 7. Entitlement gate (403 even with credits) + atomic reserve/commit/refund, idempotency, never negative
+  assert.equal(runPaidPersonalOperation('u_a', 'project_deep_analytics').ok, false); // 0 credits & no entitlement!
   const g1 = grantCredits({ userId: 'u_a', amount: 15, source: 'admin_test', idempotencyKey: 'g_u_a_1' });
   const g1Dup = grantCredits({ userId: 'u_a', amount: 15, source: 'admin_test', idempotencyKey: 'g_u_a_1' });
   assert.equal(g1.ok && g1Dup.duplicate, true);
   assert.equal(getCreditWalletSummary('u_a').totalBalance, 15);
+  // Even with 15 Credits, u_a has NO personal_advanced entitlement -> MUST return 403!
+  const lockedOp = runPaidPersonalOperation('u_a', 'project_deep_analytics', { idempotencyKey: 'op_locked_no_ent' });
+  assert.equal(lockedOp.ok, false);
+  assert.equal(lockedOp.status, 403);
+  assert.equal(getCreditWalletSummary('u_a').totalBalance, 15); // Zero deducted!
+
+  // Grant a temporary Personal Boost (NOT source='referral_reward') to exercise atomic execution ledger
+  const dbBoost = getDatabase();
+  dbBoost.personalBoosts.push({
+    id: 'pboost_test_temp',
+    userId: 'u_a',
+    source: 'admin_grant',
+    startedAt: new Date(Date.now() - 60000).toISOString(),
+    expiresAt: new Date(Date.now() + 86400000).toISOString(),
+    creditsGranted: 0,
+    dailyCreditLimit: 20,
+    status: 'active'
+  });
+  saveDatabase(dbBoost);
+
   const opFail = runPaidPersonalOperation('u_a', 'skill_proof_readiness_audit', { idempotencyKey: 'op_fail_1', forceFailForTest: true });
   assert.equal(opFail.ok, false);
   assert.equal(getCreditWalletSummary('u_a').totalBalance, 15); // Auto-refunded!
@@ -198,8 +218,14 @@ try {
   assert.ok(opHeavy.result.markdown.includes('# Weekly Personal Story'));
   const tooExpensive = runPaidPersonalOperation('u_a', 'skill_proof_readiness_audit', { idempotencyKey: 'op_nope' });
   assert.equal(tooExpensive.ok, false);
+  assert.equal(tooExpensive.status, 402);
   assert.equal(getCreditWalletSummary('u_a').totalBalance, 4); // Never negative!
-  pass('7. Credits atomic ledger: idempotent, auto-refund on fail, non-negative, real DB operations');
+
+  // Clean up temporary boost before Test 8 (so referral reward non-stacking allows granting the real referral boost)
+  const dbClean = getDatabase();
+  dbClean.personalBoosts = dbClean.personalBoosts.filter((b) => b.id !== 'pboost_test_temp');
+  saveDatabase(dbClean);
+  pass('7. Entitlement gate (403 even with credits) + atomic ledger (idempotent, auto-refund, non-negative, real DB ops)');
 
   // 8. Referral Reward: 5 qualified friends -> 7d Personal Boost + 100 promo credits (20/day, 7d expiry, 60d cooldown, shared IP NOT auto-rejected!)
   const sharedDeviceHash = 'shared_office_wifi_hash_123';

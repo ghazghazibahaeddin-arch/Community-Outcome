@@ -586,7 +586,312 @@ export function deletePersonalFileMeta(userId: string, fileId: string): { ok: tr
 }
 
 // ---------------------------------------------------------------------------
-// 7. CREDITS WALLET & ATOMIC LEDGER (Non-negative, Idempotent, Auto-Refund, Expiry)
+// 7. CENTRAL FEATURE ACCESS REGISTRY & ENTITLEMENTS (Subscription != Credits)
+// ---------------------------------------------------------------------------
+export type FeatureAccessRequirement =
+  | 'free'
+  | 'public_free'
+  | 'personal_advanced'
+  | 'workspace_starter'
+  | 'workspace_pro';
+
+export interface FeatureAccessDefinition {
+  key: string;
+  scope: 'personal' | 'public' | 'community';
+  accessRequirement: FeatureAccessRequirement;
+  usageLimitKey: string | null;
+  creditOperationKey: PaidPersonalOperationKey | null;
+  permission: 'public' | 'self' | 'community_owner_or_admin';
+  owner: 'platform' | 'user' | 'workspace';
+  labelEn: string;
+  labelAr: string;
+}
+
+export const FEATURE_ACCESS_REGISTRY: Record<string, FeatureAccessDefinition> = {
+  open_projects: {
+    key: 'open_projects',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: 'activeOpenProjects',
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Open Projects',
+    labelAr: 'المشاريع المفتوحة'
+  },
+  open_rooms: {
+    key: 'open_rooms',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: 'newOpenRoomsPerMonth',
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Open Rooms',
+    labelAr: 'الغرف المفتوحة'
+  },
+  challenge_relay: {
+    key: 'challenge_relay',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: 'challengesCreatedPerMonth',
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Challenge Relay',
+    labelAr: 'سلسلة التحديات'
+  },
+  skill_exchange: {
+    key: 'skill_exchange',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: 'activeExchangeOffers',
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Skill Exchange',
+    labelAr: 'تبادل المهارات'
+  },
+  skill_proof: {
+    key: 'skill_proof',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: 'skillProofSubmissionsPerMonth',
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Skill Proof Lab',
+    labelAr: 'مختبر إثبات المهارات'
+  },
+  weekly_story_free: {
+    key: 'weekly_story_free',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: 'weeklyStoryPerWeek',
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Weekly Personal Story (Basic)',
+    labelAr: 'القصة الأسبوعية (الأساسية)'
+  },
+  focus_sprints: {
+    key: 'focus_sprints',
+    scope: 'personal',
+    accessRequirement: 'free',
+    usageLimitKey: null,
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Focus Sprints (Local)',
+    labelAr: 'جلسات التركيز المحلية'
+  },
+  public_discovery: {
+    key: 'public_discovery',
+    scope: 'public',
+    accessRequirement: 'public_free',
+    usageLimitKey: null,
+    creditOperationKey: null,
+    permission: 'public',
+    owner: 'platform',
+    labelEn: 'Public Discovery & Viewing',
+    labelAr: 'الاكتشاف والمشاهدة العامة'
+  },
+  advanced_personal_discovery: {
+    key: 'advanced_personal_discovery',
+    scope: 'personal',
+    accessRequirement: 'personal_advanced',
+    usageLimitKey: null,
+    creditOperationKey: null,
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Advanced Personal Discovery',
+    labelAr: 'الاكتشاف الشخصي المتقدم'
+  },
+  project_deep_analytics: {
+    key: 'project_deep_analytics',
+    scope: 'personal',
+    accessRequirement: 'personal_advanced',
+    usageLimitKey: null,
+    creditOperationKey: 'project_deep_analytics',
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Project Deep Analytics',
+    labelAr: 'تحليل متعمق للمشاريع'
+  },
+  skill_proof_readiness_audit: {
+    key: 'skill_proof_readiness_audit',
+    scope: 'personal',
+    accessRequirement: 'personal_advanced',
+    usageLimitKey: null,
+    creditOperationKey: 'skill_proof_readiness_audit',
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Skill Proof Readiness Audit',
+    labelAr: 'فحص جاهزية إثبات المهارات'
+  },
+  weekly_story_full_export: {
+    key: 'weekly_story_full_export',
+    scope: 'personal',
+    accessRequirement: 'personal_advanced',
+    usageLimitKey: null,
+    creditOperationKey: 'weekly_story_full_export',
+    permission: 'self',
+    owner: 'user',
+    labelEn: 'Weekly Story Full Export',
+    labelAr: 'تصدير القصة الأسبوعية الكاملة'
+  },
+  workspace_starter_management: {
+    key: 'workspace_starter_management',
+    scope: 'community',
+    accessRequirement: 'workspace_starter',
+    usageLimitKey: 'workspace_mam_free',
+    creditOperationKey: null,
+    permission: 'community_owner_or_admin',
+    owner: 'workspace',
+    labelEn: 'Workspace Starter Management',
+    labelAr: 'إدارة المساحة الأساسية'
+  },
+  workspace_pro_automation: {
+    key: 'workspace_pro_automation',
+    scope: 'community',
+    accessRequirement: 'workspace_pro',
+    usageLimitKey: 'workspace_mam_pro',
+    creditOperationKey: null,
+    permission: 'community_owner_or_admin',
+    owner: 'workspace',
+    labelEn: 'Workspace Pro Automation',
+    labelAr: 'أتمتة مساحة العمل (Pro)'
+  },
+  workspace_pro_analytics: {
+    key: 'workspace_pro_analytics',
+    scope: 'community',
+    accessRequirement: 'workspace_pro',
+    usageLimitKey: 'workspace_mam_pro',
+    creditOperationKey: null,
+    permission: 'community_owner_or_admin',
+    owner: 'workspace',
+    labelEn: 'Workspace Pro Analytics',
+    labelAr: 'تحليلات مساحة العمل (Pro)'
+  },
+  workspace_pro_api_webhooks: {
+    key: 'workspace_pro_api_webhooks',
+    scope: 'community',
+    accessRequirement: 'workspace_pro',
+    usageLimitKey: 'workspace_mam_pro',
+    creditOperationKey: null,
+    permission: 'community_owner_or_admin',
+    owner: 'workspace',
+    labelEn: 'Workspace API & Webhooks',
+    labelAr: 'واجهات API وWebhooks للمساحة'
+  }
+};
+
+export function hasPersonalAdvancedEntitlement(userId: string, now: Date = new Date()): {
+  active: boolean;
+  source: 'personal_boost' | 'platform_admin' | null;
+  expiresAt: string | null;
+} {
+  const db = getDatabase();
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) return { active: false, source: null, expiresAt: null };
+  if (user.platformRole === 'platform_admin') {
+    return { active: true, source: 'platform_admin', expiresAt: null };
+  }
+  const boost = getActivePersonalBoost(userId, now);
+  if (boost) {
+    return { active: true, source: 'personal_boost', expiresAt: boost.expiresAt };
+  }
+  return { active: false, source: null, expiresAt: null };
+}
+
+export function checkFeatureAccess(
+  userId: string,
+  featureKey: string,
+  opts: { now?: Date } = {}
+): {
+  allowed: boolean;
+  feature: FeatureAccessDefinition | null;
+  entitlementSource: string | null;
+  expiresAt: string | null;
+  creditCost: number;
+  creditTier: CreditPricingTier | null;
+  reasonCode: string | null;
+  reason: string | null;
+} {
+  const now = opts.now || new Date();
+  const feature = FEATURE_ACCESS_REGISTRY[featureKey] || null;
+  if (!feature) {
+    return {
+      allowed: false,
+      feature: null,
+      entitlementSource: null,
+      expiresAt: null,
+      creditCost: 0,
+      creditTier: null,
+      reasonCode: 'unknown_feature',
+      reason: `Unknown feature key: ${featureKey}`
+    };
+  }
+
+  const creditMeta = feature.creditOperationKey
+    ? getOperationCreditCost(feature.creditOperationKey)
+    : { tier: null as CreditPricingTier | null, cost: 0 };
+
+  if (feature.accessRequirement === 'free' || feature.accessRequirement === 'public_free') {
+    return {
+      allowed: true,
+      feature,
+      entitlementSource: feature.accessRequirement,
+      expiresAt: null,
+      creditCost: creditMeta.cost,
+      creditTier: creditMeta.tier,
+      reasonCode: null,
+      reason: null
+    };
+  }
+
+  if (feature.accessRequirement === 'personal_advanced') {
+    const ent = hasPersonalAdvancedEntitlement(userId, now);
+    if (!ent.active) {
+      return {
+        allowed: false,
+        feature,
+        entitlementSource: null,
+        expiresAt: null,
+        creditCost: creditMeta.cost,
+        creditTier: creditMeta.tier,
+        reasonCode: 'personal_advanced_entitlement_required',
+        reason: 'Requires active personal_advanced entitlement (e.g. Personal Boost from 5 qualified referrals). Credits alone cannot unlock this feature.'
+      };
+    }
+    return {
+      allowed: true,
+      feature,
+      entitlementSource: ent.source,
+      expiresAt: ent.expiresAt,
+      creditCost: creditMeta.cost,
+      creditTier: creditMeta.tier,
+      reasonCode: null,
+      reason: null
+    };
+  }
+
+  // Community Workspace features MUST be checked via verifyCommunityEntitlement(communityId, ..., { scopeKey }).
+  // Personal Boost and Personal Credits NEVER unlock Workspace Starter/Pro!
+  return {
+    allowed: false,
+    feature,
+    entitlementSource: null,
+    expiresAt: null,
+    creditCost: 0,
+    creditTier: null,
+    reasonCode: 'workspace_entitlement_required',
+    reason: 'Community workspace features require an independent workspace entitlement and cannot be unlocked by Personal Boost or Personal Credits.'
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7B. CREDITS WALLET & ATOMIC LEDGER (Non-negative, Idempotent, Auto-Refund, FIFO Expiry)
 // ---------------------------------------------------------------------------
 export function expireStaleCredits(userId?: string, now: Date = new Date()): number {
   const db = getDatabase();
@@ -601,7 +906,6 @@ export function expireStaleCredits(userId?: string, now: Date = new Date()): num
     if (new Date(tx.expiresAt).getTime() <= nowMs) {
       tx.status = 'expired';
       tx.updatedAt = now.toISOString();
-      // Record non-mutating expiration ledger entry if not already recorded
       const expKey = `expire:${tx.id}`;
       if (!db.creditTransactions!.some((t) => t.idempotencyKey === expKey)) {
         db.creditTransactions!.unshift({
@@ -616,7 +920,12 @@ export function expireStaleCredits(userId?: string, now: Date = new Date()): num
           expiresAt: tx.expiresAt,
           createdAt: now.toISOString(),
           updatedAt: now.toISOString(),
-          meta: { originalTxId: tx.id, originalAmount: tx.amount, isPromo: Boolean(tx.meta?.isPromo) }
+          meta: {
+            originalTxId: tx.id,
+            originalAmount: tx.amount,
+            isPromo: Boolean(tx.meta?.isPromo),
+            bucket: tx.meta?.isPromo ? 'promotional' : 'earned'
+          }
         });
       }
       expiredCount += 1;
@@ -629,11 +938,21 @@ export function expireStaleCredits(userId?: string, now: Date = new Date()): num
 function computeBalanceBuckets(userId: string, now: Date = new Date()): {
   totalBalance: number;
   promoBalance: number;
+  earnedBalance: number;
   standardBalance: number;
   reservedAmount: number;
   promoSpentToday: number;
   promoDailyLimit: number;
   promoExpiresAt: string | null;
+  batches: Array<{
+    id: string;
+    source: string;
+    bucket: 'promotional' | 'earned';
+    grantedAmount: number;
+    remainingAmount: number;
+    expiresAt: string | null;
+    status: 'active' | 'expired';
+  }>;
 } {
   const db = getDatabase();
   ensureEconomyArrays(db);
@@ -642,60 +961,116 @@ function computeBalanceBuckets(userId: string, now: Date = new Date()): {
   const cfg = getCreditPricingConfig();
   const activeBoost = getActivePersonalBoost(userId, now);
 
-  let grantedStandard = 0;
-  let grantedPromo = 0;
-  let promoExpiresAt: string | null = null;
-  let spentStandard = 0;
-  let spentPromo = 0;
-  let reservedStandard = 0;
-  let reservedPromo = 0;
+  const userTxs = db.creditTransactions!
+    .filter((t) => t.userId === userId)
+    .slice()
+    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+
+  // Track each grant batch separately (FIFO by earliest expiry inside each bucket)
+  const promoBatches: Array<{ id: string; source: string; grantedAmount: number; remaining: number; expiresAt: string | null; createdAt: string; expired: boolean }> = [];
+  const earnedBatches: Array<{ id: string; source: string; grantedAmount: number; remaining: number; expiresAt: string | null; createdAt: string; expired: boolean }> = [];
+  let reservedAmount = 0;
   let promoSpentToday = 0;
 
-  for (const tx of db.creditTransactions!) {
-    if (tx.userId !== userId) continue;
-    const isPromo = Boolean(tx.meta?.isPromo);
-    if (tx.type === 'grant' && tx.status === 'granted') {
-      if (tx.expiresAt && new Date(tx.expiresAt).getTime() <= nowMs) continue;
-      if (isPromo) {
-        grantedPromo += Math.max(0, tx.amount);
-        if (tx.expiresAt && (!promoExpiresAt || new Date(tx.expiresAt).getTime() > new Date(promoExpiresAt).getTime())) {
-          promoExpiresAt = tx.expiresAt;
+  for (const tx of userTxs) {
+    const isPromo = Boolean(tx.meta?.isPromo || tx.meta?.bucket === 'promotional');
+    if (tx.type === 'grant') {
+      const expired = tx.status === 'expired' || Boolean(tx.expiresAt && new Date(tx.expiresAt).getTime() <= nowMs);
+      const batch = {
+        id: tx.id,
+        source: tx.source,
+        grantedAmount: Math.max(0, tx.amount),
+        remaining: Math.max(0, tx.amount),
+        expiresAt: tx.expiresAt || null,
+        createdAt: tx.createdAt,
+        expired
+      };
+      if (isPromo) promoBatches.push(batch);
+      else earnedBatches.push(batch);
+    } else if (
+      (tx.type === 'commit' && tx.status === 'committed') ||
+      (tx.type === 'reserve' && tx.status === 'reserved')
+    ) {
+      const pAmt = Math.max(0, Number(tx.meta?.promoUsed) || (isPromo ? Math.abs(tx.amount) : 0));
+      const eAmt = Math.max(0, Number(tx.meta?.standardUsed) || Math.max(0, Math.abs(tx.amount) - pAmt));
+      if (tx.type === 'reserve' && tx.status === 'reserved') {
+        reservedAmount += pAmt + eAmt;
+      }
+      if (tx.createdAt.slice(0, 10) === todayKey) {
+        promoSpentToday += pAmt;
+      }
+
+      const txMs = new Date(tx.createdAt).getTime();
+      // Deduct chronologically from batches that existed and were unexpired at tx time (FIFO by expiry)
+      const drainFrom = (
+        batches: Array<{ remaining: number; expiresAt: string | null; createdAt: string }>,
+        needed: number
+      ) => {
+        let left = needed;
+        const eligible = batches
+          .filter((b) => b.remaining > 0 && new Date(b.createdAt).getTime() <= txMs && (!b.expiresAt || new Date(b.expiresAt).getTime() > txMs))
+          .sort((a, b) => {
+            const ae = a.expiresAt ? new Date(a.expiresAt).getTime() : Number.MAX_SAFE_INTEGER;
+            const be = b.expiresAt ? new Date(b.expiresAt).getTime() : Number.MAX_SAFE_INTEGER;
+            return ae - be;
+          });
+        for (const b of eligible) {
+          if (left <= 0) break;
+          const take = Math.min(b.remaining, left);
+          b.remaining -= take;
+          left -= take;
         }
-      } else {
-        grantedStandard += Math.max(0, tx.amount);
-      }
-    } else if (tx.type === 'commit' && tx.status === 'committed') {
-      const pAmt = Math.max(0, Number(tx.meta?.promoUsed) || (isPromo ? Math.abs(tx.amount) : 0));
-      const sAmt = Math.max(0, Number(tx.meta?.standardUsed) || Math.max(0, Math.abs(tx.amount) - pAmt));
-      spentPromo += pAmt;
-      spentStandard += sAmt;
-      if (tx.createdAt.slice(0, 10) === todayKey) {
-        promoSpentToday += pAmt;
-      }
-    } else if (tx.type === 'reserve' && tx.status === 'reserved') {
-      const pAmt = Math.max(0, Number(tx.meta?.promoUsed) || (isPromo ? Math.abs(tx.amount) : 0));
-      const sAmt = Math.max(0, Number(tx.meta?.standardUsed) || Math.max(0, Math.abs(tx.amount) - pAmt));
-      reservedPromo += pAmt;
-      reservedStandard += sAmt;
-      if (tx.createdAt.slice(0, 10) === todayKey) {
-        promoSpentToday += pAmt;
-      }
+      };
+      drainFrom(promoBatches, pAmt);
+      drainFrom(earnedBatches, eAmt);
     }
   }
 
-  // Clamp promo balance strictly to non-negative and ensure expired grants cannot carry over
-  const promoBalance = Math.max(0, grantedPromo - spentPromo - reservedPromo);
-  const standardBalance = Math.max(0, grantedStandard - spentStandard - reservedStandard);
-  const totalBalance = Math.max(0, promoBalance + standardBalance);
+  // Zero out remaining balance of any batch that has expired as of `now`
+  for (const b of promoBatches) {
+    if (b.expired) b.remaining = 0;
+  }
+  for (const b of earnedBatches) {
+    if (b.expired) b.remaining = 0;
+  }
+
+  const promoBalance = promoBatches.reduce((sum, b) => sum + Math.max(0, b.remaining), 0);
+  const earnedBalance = earnedBatches.reduce((sum, b) => sum + Math.max(0, b.remaining), 0);
+  const activePromoExpiries = promoBatches
+    .filter((b) => b.remaining > 0 && b.expiresAt)
+    .map((b) => b.expiresAt!)
+    .sort();
+  const promoExpiresAt = activePromoExpiries.length > 0 ? activePromoExpiries[0] : null;
 
   return {
-    totalBalance,
+    totalBalance: Math.max(0, promoBalance + earnedBalance),
     promoBalance,
-    standardBalance,
-    reservedAmount: reservedPromo + reservedStandard,
+    earnedBalance,
+    standardBalance: earnedBalance,
+    reservedAmount,
     promoSpentToday,
     promoDailyLimit: activeBoost?.dailyCreditLimit || cfg.boostDailySpendLimit,
-    promoExpiresAt
+    promoExpiresAt,
+    batches: [
+      ...promoBatches.map((b) => ({
+        id: b.id,
+        source: b.source,
+        bucket: 'promotional' as const,
+        grantedAmount: b.grantedAmount,
+        remainingAmount: b.remaining,
+        expiresAt: b.expiresAt,
+        status: b.expired ? ('expired' as const) : ('active' as const)
+      })),
+      ...earnedBatches.map((b) => ({
+        id: b.id,
+        source: b.source,
+        bucket: 'earned' as const,
+        grantedAmount: b.grantedAmount,
+        remainingAmount: b.remaining,
+        expiresAt: b.expiresAt,
+        status: b.expired ? ('expired' as const) : ('active' as const)
+      }))
+    ]
   };
 }
 
@@ -705,6 +1080,7 @@ export function getCreditWalletSummary(userId: string, now: Date = new Date()) {
   ensureEconomyArrays(db);
   const buckets = computeBalanceBuckets(userId, now);
   const activeBoost = getActivePersonalBoost(userId, now);
+  const ent = hasPersonalAdvancedEntitlement(userId, now);
   const recentTransactions = db.creditTransactions!
     .filter((t) => t.userId === userId)
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
@@ -714,6 +1090,8 @@ export function getCreditWalletSummary(userId: string, now: Date = new Date()) {
     ...buckets,
     boostActive: Boolean(activeBoost),
     boostExpiresAt: activeBoost?.expiresAt || null,
+    personalAdvancedActive: ent.active,
+    personalAdvancedSource: ent.source,
     transferable: false as const,
     cashOutAllowed: false as const,
     workspaceBillingLinked: false as const,
@@ -771,7 +1149,7 @@ export function reserveCredits(input: {
   idempotencyKey: string;
   meta?: Record<string, any>;
   now?: Date;
-}): { ok: true; reservation: CreditTransaction; duplicate: boolean } | { ok: false; error: string; code: 'insufficient_credits' | 'daily_promo_limit' | 'invalid_amount' } {
+}): { ok: true; reservation: CreditTransaction; duplicate: boolean } | { ok: false; error: string; code: 'insufficient_credits' | 'daily_promo_limit' | 'invalid_amount' | 'idempotency_conflict' | 'reservation_refunded' } {
   const db = getDatabase();
   ensureEconomyArrays(db);
   const now = input.now || new Date();
@@ -780,11 +1158,33 @@ export function reserveCredits(input: {
     return { ok: false, code: 'invalid_amount', error: 'Invalid credit cost.' };
   }
 
-  // Strict idempotency: returning existing reservation or already committed tx prevents double deduction
+  // Strict idempotency binding: idempotencyKey is bound to (userId, relatedAction, cost).
+  // Reusing a key for a different action/cost returns conflict (409).
+  // Reusing a key whose reservation was refunded MUST NOT re-execute for free (409).
   const existing = db.creditTransactions!.find(
     (t) => t.idempotencyKey === input.idempotencyKey && t.userId === input.userId
   );
-  if (existing) return { ok: true, reservation: existing, duplicate: true };
+  if (existing) {
+    if (
+      (existing.type !== 'reserve' && existing.type !== 'commit') ||
+      existing.relatedAction !== input.relatedAction ||
+      Math.abs(existing.amount) !== cost
+    ) {
+      return {
+        ok: false,
+        code: 'idempotency_conflict',
+        error: 'Idempotency key was already used for a different operation or cost.'
+      };
+    }
+    if (existing.status === 'refunded') {
+      return {
+        ok: false,
+        code: 'reservation_refunded',
+        error: 'This idempotency key belongs to a refunded operation. Submit a new request with a fresh idempotencyKey.'
+      };
+    }
+    return { ok: true, reservation: existing, duplicate: true };
+  }
 
   expireStaleCredits(input.userId, now);
   const buckets = computeBalanceBuckets(input.userId, now);
@@ -913,8 +1313,56 @@ export function refundCreditReservation(
 }
 
 // ---------------------------------------------------------------------------
-// 8. REAL DB-BACKED PAID PERSONAL OPERATIONS (Zero fake AI!)
+// 8. REAL DB-BACKED PAID PERSONAL OPERATIONS (Entitlement Gate + Preview + Credits)
 // ---------------------------------------------------------------------------
+export function previewPaidPersonalOperation(
+  userId: string,
+  operation: PaidPersonalOperationKey,
+  now: Date = new Date()
+) {
+  const wallet = getCreditWalletSummary(userId, now);
+  const access = checkFeatureAccess(userId, operation, { now });
+  const cost = access.creditCost;
+  const promoRemainingToday = Math.max(0, wallet.promoDailyLimit - wallet.promoSpentToday);
+  const maxPromoUsable = Math.min(wallet.promoBalance, promoRemainingToday, cost);
+  const neededFromEarned = Math.max(0, cost - maxPromoUsable);
+  const sufficientCredits = wallet.totalBalance >= cost;
+  const withinDailyPromoLimit = wallet.earnedBalance >= neededFromEarned;
+
+  return {
+    operation,
+    feature: access.feature,
+    tier: access.creditTier,
+    cost,
+    currentBalance: wallet.totalBalance,
+    balanceAfterExecution: Math.max(0, wallet.totalBalance - cost),
+    promoBalance: wallet.promoBalance,
+    earnedBalance: wallet.earnedBalance,
+    promoSpentToday: wallet.promoSpentToday,
+    promoDailyLimit: wallet.promoDailyLimit,
+    entitlementAllowed: access.allowed,
+    entitlementSource: access.entitlementSource,
+    entitlementExpiresAt: access.expiresAt,
+    sufficientCredits,
+    withinDailyPromoLimit,
+    canExecute: access.allowed && sufficientCredits && withinDailyPromoLimit,
+    reasonCode: !access.allowed
+      ? access.reasonCode
+      : !sufficientCredits
+        ? 'insufficient_credits'
+        : !withinDailyPromoLimit
+          ? 'daily_promo_limit'
+          : null,
+    reason: !access.allowed
+      ? access.reason
+      : !sufficientCredits
+        ? `Insufficient credits: requires ${cost}, available ${wallet.totalBalance}.`
+        : !withinDailyPromoLimit
+          ? `Daily promotional credit spend limit (${wallet.promoDailyLimit}/day) reached.`
+          : null
+  };
+}
+
 export function runPaidPersonalOperation(
   userId: string,
   operation: PaidPersonalOperationKey,
@@ -945,10 +1393,21 @@ export function runPaidPersonalOperation(
     return { ok: false, code: 'user_not_found', error: 'User not found.', status: 404, wallet: getCreditWalletSummary(userId, now) };
   }
 
+  // MANDATORY PILLAR 1 GATE: Check Entitlement FIRST (Credits ALONE NEVER unlock personal_advanced!)
+  const access = checkFeatureAccess(userId, operation, { now });
+  if (!access.allowed) {
+    return {
+      ok: false,
+      code: access.reasonCode || 'personal_advanced_entitlement_required',
+      error: access.reason || 'Active personal_advanced entitlement required to execute this operation.',
+      status: 403,
+      wallet: getCreditWalletSummary(userId, now)
+    };
+  }
+
   const idempotencyKey = opts.idempotencyKey?.trim() || `${userId}:op:${operation}:${now.toISOString().slice(0, 16)}:${crypto.randomBytes(3).toString('hex')}`;
   const { tier, cost } = getOperationCreditCost(operation);
 
-  // Weekly Story free baseline check: 1 free/week, additional full exports use credits
   const reserve = reserveCredits({
     userId,
     cost,
@@ -959,11 +1418,26 @@ export function runPaidPersonalOperation(
     now
   });
   if (!reserve.ok) {
+    const httpStatus = reserve.code === 'idempotency_conflict' || reserve.code === 'reservation_refunded' ? 409 : 402;
     return {
       ok: false,
       code: reserve.code,
       error: reserve.error,
-      status: 402,
+      status: httpStatus,
+      wallet: getCreditWalletSummary(userId, now)
+    };
+  }
+
+  // Return cached committed result cleanly without re-executing or double-charging
+  if (reserve.duplicate && reserve.reservation.status === 'committed') {
+    return {
+      ok: true,
+      operation,
+      tier,
+      cost,
+      idempotencyKey,
+      duplicate: true,
+      result: (reserve.reservation.meta?.cachedResult as Record<string, any>) || {},
       wallet: getCreditWalletSummary(userId, now)
     };
   }
@@ -1058,7 +1532,11 @@ export function runPaidPersonalOperation(
       };
     }
 
-    commitCreditReservation(reserve.reservation.id, now);
+    const committed = commitCreditReservation(reserve.reservation.id, now);
+    if (committed) {
+      committed.meta = { ...(committed.meta || {}), cachedResult: result };
+      saveDatabase(getDatabase());
+    }
     return {
       ok: true,
       operation,
@@ -1417,8 +1895,18 @@ export function getPersonalEconomySnapshot(userId: string, now: Date = new Date(
   const referrals = getReferralRewardSummary(userId, now);
   const files = db.personalStorageFiles!.filter((f) => f.userId === userId).slice(0, 50);
 
+  const ent = hasPersonalAdvancedEntitlement(userId, now);
+
   return {
     isAdmin: user?.platformRole === 'platform_admin',
+    entitlements: {
+      personalAdvanced: ent
+    },
+    featureRegistry: Object.values(FEATURE_ACCESS_REGISTRY).map((feat) => ({
+      ...feat,
+      creditCost: feat.creditOperationKey ? getOperationCreditCost(feat.creditOperationKey).cost : 0,
+      creditTier: feat.creditOperationKey ? getOperationCreditCost(feat.creditOperationKey).tier : null
+    })),
     limits,
     creditPricing,
     operationCatalog: (Object.keys(DEFAULT_CREDIT_PRICING_CONFIG.operations) as PaidPersonalOperationKey[]).map((key) => {
@@ -1427,6 +1915,8 @@ export function getPersonalEconomySnapshot(userId: string, now: Date = new Date(
         key,
         tier,
         cost: creditPricing.tiers[tier] ?? 0,
+        accessRequirement: FEATURE_ACCESS_REGISTRY[key]?.accessRequirement || 'personal_advanced',
+        entitlementAllowed: ent.active,
         ...PAID_OPERATION_METADATA[key]
       };
     }),

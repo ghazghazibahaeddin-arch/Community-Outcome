@@ -32,6 +32,7 @@ import {
   redeemInviteAtomicInSupabase,
   acceptOfferAtomicInSupabase,
   deleteExternalAuthFromSupabase,
+  deleteCommunityWorkspaceDataFromSupabase,
   isSupabaseConfigured
 } from '@/lib/db/supabase';
 import {
@@ -3024,16 +3025,49 @@ export async function POST(req: NextRequest, _context?: any) {
 
       case 'reset_to_clean_production': {
         const actorId = authUser!.id;
-        const commId = String(payload.communityId || '').trim();
-        const role = commId ? getUserRoleInCommunity(actorId, commId) : 'guest';
-        const isAnyOwner = db.communities.some((c) => c.ownerId === actorId) || authUser!.platformRole === 'platform_admin';
-        if (!isAnyOwner && !['platform_admin', 'community_owner', 'admin'].includes(role)) {
+        const commId = String(payload?.communityId || '').trim();
+        if (!commId || commId.toLowerCase() === 'all') {
           return NextResponse.json(
-            { success: false, error: 'Unauthorized: only community owners or admins can reset workspace data' },
+            { success: false, error: 'A specific communityId is required and cannot be "all".' },
+            { status: 400 }
+          );
+        }
+        const targetComm = db.communities.find((c) => c.id === commId);
+        if (!targetComm) {
+          return NextResponse.json(
+            { success: false, error: 'Community not found.' },
+            { status: 404 }
+          );
+        }
+        if (targetComm.ownerId !== actorId) {
+          return NextResponse.json(
+            { success: false, error: 'Unauthorized: only the owner of this community can reset its workspace data.' },
             { status: 403 }
           );
         }
-        result = dbOperations.resetToCleanProduction(payload.communityId);
+        const confirmName = String(payload?.confirmCommunityName || '').trim();
+        if (!confirmName || confirmName !== targetComm.name.trim()) {
+          return NextResponse.json(
+            { success: false, error: 'Confirmation failed: send the exact community name in confirmCommunityName.' },
+            { status: 400 }
+          );
+        }
+        const resetRes = dbOperations.resetToCleanProduction(commId);
+        if (isSupabaseConfigured(env)) {
+          const delRes = await deleteCommunityWorkspaceDataFromSupabase(commId, resetRes.removedOutcomeIds, env);
+          if (!delRes.ok) {
+            console.error('[reset_to_clean_production] Supabase delete errors:', delRes.errors);
+            return NextResponse.json(
+              { success: false, error: 'Failed to delete community records from Supabase database.' },
+              { status: 503 }
+            );
+          }
+        }
+        result = {
+          reset: true,
+          communityId: resetRes.communityId,
+          removedOutcomesCount: resetRes.removedOutcomeIds.length
+        };
         break;
       }
 

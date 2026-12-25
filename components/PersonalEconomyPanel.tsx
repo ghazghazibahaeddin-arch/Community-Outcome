@@ -8,6 +8,7 @@ import {
   Coins,
   Gift,
   HardDrive,
+  Lock,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -29,8 +30,60 @@ interface QuotaRow {
   resetAt: string | null;
 }
 
+interface CreditBatchRow {
+  id: string;
+  source: string;
+  bucket: 'promotional' | 'earned';
+  grantedAmount: number;
+  remainingAmount: number;
+  expiresAt: string | null;
+  status: 'active' | 'expired';
+}
+
+interface FeatureRegistryRow {
+  key: string;
+  scope: 'personal' | 'public' | 'community';
+  accessRequirement: 'free' | 'public_free' | 'personal_advanced' | 'workspace_starter' | 'workspace_pro';
+  usageLimitKey: string | null;
+  creditOperationKey: string | null;
+  creditCost: number;
+  creditTier: 'light' | 'medium' | 'heavy' | null;
+  permission: string;
+  owner: string;
+  labelEn: string;
+  labelAr: string;
+}
+
+interface OperationPreview {
+  operation: string;
+  tier: 'light' | 'medium' | 'heavy' | null;
+  cost: number;
+  currentBalance: number;
+  balanceAfterExecution: number;
+  promoBalance: number;
+  earnedBalance: number;
+  promoSpentToday: number;
+  promoDailyLimit: number;
+  entitlementAllowed: boolean;
+  entitlementSource: string | null;
+  entitlementExpiresAt: string | null;
+  sufficientCredits: boolean;
+  withinDailyPromoLimit: boolean;
+  canExecute: boolean;
+  reasonCode: string | null;
+  reason: string | null;
+}
+
 interface EconomyData {
   isAdmin: boolean;
+  entitlements?: {
+    personalAdvanced: {
+      active: boolean;
+      source: 'personal_boost' | 'platform_admin' | null;
+      expiresAt: string | null;
+    };
+  };
+  featureRegistry?: FeatureRegistryRow[];
   limits: Record<string, any>;
   creditPricing: {
     tiers: Record<'light' | 'medium' | 'heavy', number>;
@@ -45,6 +98,8 @@ interface EconomyData {
     key: string;
     tier: 'light' | 'medium' | 'heavy';
     cost: number;
+    accessRequirement?: string;
+    entitlementAllowed?: boolean;
     labelEn: string;
     labelAr: string;
     descEn: string;
@@ -68,6 +123,7 @@ interface EconomyData {
   wallet: {
     totalBalance: number;
     promoBalance: number;
+    earnedBalance?: number;
     standardBalance: number;
     reservedAmount: number;
     promoSpentToday: number;
@@ -75,6 +131,9 @@ interface EconomyData {
     promoExpiresAt: string | null;
     boostActive: boolean;
     boostExpiresAt: string | null;
+    personalAdvancedActive?: boolean;
+    personalAdvancedSource?: string | null;
+    batches?: CreditBatchRow[];
     transactions: Array<{
       id: string;
       amount: number;
@@ -129,6 +188,7 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [opResult, setOpResult] = useState<{ operation: string; data: Record<string, any> } | null>(null);
+  const [pendingPreview, setPendingPreview] = useState<OperationPreview | null>(null);
   const [activeTab, setActiveTab] = useState<'limits' | 'credits' | 'referrals' | 'admin'>('limits');
   const [adminLimitsDraft, setAdminLimitsDraft] = useState<Record<string, number>>({});
   const [adminPricingDraft, setAdminPricingDraft] = useState<{
@@ -185,6 +245,30 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
     void loadEconomy();
   }, [loadEconomy, currentUserId]);
 
+  const requestOperationPreview = async (operationKey: string) => {
+    setBusyKey(`preview:${operationKey}`);
+    setNotice(null);
+    setPendingPreview(null);
+    try {
+      const res = await fetch('/api/economy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ action: 'preview_operation', operation: operationKey })
+      });
+      const json = (await res.json()) as any;
+      if (!res.ok || !json.success || !json.preview) {
+        setNotice({ type: 'err', text: json.error || (isRtl ? 'تعذر تحميل معاينة العملية.' : 'Failed to preview operation.') });
+      } else {
+        setPendingPreview(json.preview as OperationPreview);
+      }
+    } catch {
+      setNotice({ type: 'err', text: isRtl ? 'خطأ في الاتصال بالخادم.' : 'Network error.' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const runOperation = async (operationKey: string) => {
     setBusyKey(operationKey);
     setNotice(null);
@@ -200,6 +284,7 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
       if (!res.ok || !json.success) {
         setNotice({ type: 'err', text: json.error || (isRtl ? 'تعذر تنفيذ العملية.' : 'Operation failed.') });
       } else {
+        setPendingPreview(null);
         setOpResult({ operation: operationKey, data: json.result });
         setNotice({
           type: 'ok',
@@ -465,6 +550,35 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
       {/* TAB 2: CREDITS WALLET & REAL OPERATIONS */}
       {activeTab === 'credits' && (
         <div className="space-y-4">
+          {/* Pillar 1: Entitlement Status Banner (Credits ALONE never unlock personal_advanced) */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+              data.entitlements?.personalAdvanced.active || data.wallet.personalAdvancedActive
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {data.entitlements?.personalAdvanced.active || data.wallet.personalAdvancedActive ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              )}
+              <span>
+                {data.entitlements?.personalAdvanced.active || data.wallet.personalAdvancedActive
+                  ? isRtl
+                    ? `صلاحية personal_advanced مفعّلة (${data.entitlements?.personalAdvanced.source || data.wallet.personalAdvancedSource || 'active'})${data.entitlements?.personalAdvanced.expiresAt ? ` · حتى ${data.entitlements.personalAdvanced.expiresAt.slice(0, 10)} UTC` : ''}`
+                    : `personal_advanced entitlement active (${data.entitlements?.personalAdvanced.source || data.wallet.personalAdvancedSource || 'active'})${data.entitlements?.personalAdvanced.expiresAt ? ` · until ${data.entitlements.personalAdvanced.expiresAt.slice(0, 10)} UTC` : ''}`
+                  : isRtl
+                    ? 'صلاحية personal_advanced مقفلة — الرصيد وحده لا يفتح الميزات المتقدمة (احصل على Personal Boost من 5 إحالات مؤهلة).'
+                    : 'personal_advanced entitlement locked — Credits alone cannot unlock advanced features (earn Personal Boost from 5 qualified referrals).'}
+              </span>
+            </div>
+            <span className="font-mono text-[10px] opacity-80">
+              {isRtl ? 'فتح الصفحة = 0 رصيد' : 'Viewing = 0 Credits'}
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
               <div className="text-[11px] text-amber-200/80">{isRtl ? 'إجمالي الرصيد المتاح' : 'Total Available Balance'}</div>
@@ -480,8 +594,8 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-              <div className="text-[11px] text-slate-400">{isRtl ? 'الرصيد الأساسي' : 'Standard Credits'}</div>
-              <div className="text-lg font-bold text-slate-200 font-mono mt-0.5">{data.wallet.standardBalance}</div>
+              <div className="text-[11px] text-slate-400">{isRtl ? 'الرصيد المكتسب / الأساسي' : 'Earned Credits'}</div>
+              <div className="text-lg font-bold text-slate-200 font-mono mt-0.5">{data.wallet.earnedBalance ?? data.wallet.standardBalance}</div>
               {data.wallet.boostExpiresAt && (
                 <div className="text-[11px] text-amber-300 mt-0.5">
                   {isRtl ? `ينتهي البوست: ${data.wallet.boostExpiresAt.slice(0, 10)}` : `Boost ends: ${data.wallet.boostExpiresAt.slice(0, 10)}`}
@@ -490,36 +604,146 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
             </div>
           </div>
 
+          {/* Credit Batches (FIFO per-batch expiry tracking) */}
+          {data.wallet.batches && data.wallet.batches.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+              <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {isRtl ? 'دفعات الرصيد وتواريخ الانتهاء (FIFO)' : 'Credit Batches & Expiry (FIFO)'}
+              </h4>
+              <div className="space-y-1.5">
+                {data.wallet.batches.map((b) => (
+                  <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-b border-slate-800/60 last:border-0 pb-1.5 last:pb-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] border ${
+                          b.bucket === 'promotional'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {b.bucket === 'promotional' ? (isRtl ? 'ترويجي' : 'promo') : (isRtl ? 'مكتسب' : 'earned')}
+                      </span>
+                      <span className="text-slate-300">{b.source}</span>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono text-slate-400">
+                      <span className={b.status === 'expired' ? 'line-through text-rose-400' : 'text-white'}>
+                        {b.remainingAmount}/{b.grantedAmount}
+                      </span>
+                      <span>
+                        {b.status === 'expired'
+                          ? isRtl ? 'منتهي' : 'expired'
+                          : b.expiresAt
+                            ? isRtl ? `ينتهي ${b.expiresAt.slice(0, 10)}` : `exp ${b.expiresAt.slice(0, 10)}`
+                            : isRtl ? 'بدون انتهاء' : 'no expiry'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
               {isRtl ? 'العمليات الشخصية المتقدمة (بيانات حقيقية من قاعدة البيانات)' : 'Personal Advanced Operations (Real DB Analytics)'}
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {data.operationCatalog.map((op) => (
-                <div key={op.key} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-white">{isRtl ? op.labelAr : op.labelEn}</span>
-                      <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                        {op.tier} · {op.cost}
-                      </span>
+              {data.operationCatalog.map((op) => {
+                const locked = op.entitlementAllowed === false;
+                return (
+                  <div key={op.key} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                          {locked && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
+                          {isRtl ? op.labelAr : op.labelEn}
+                        </span>
+                        <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                          {op.tier} · {op.cost}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1.5">{isRtl ? op.descAr : op.descEn}</p>
+                      {locked && (
+                        <p className="text-[10px] text-amber-300/90 mt-1.5">
+                          {isRtl
+                            ? 'تتطلب صلاحية personal_advanced — الرصيد وحده لا يفتح الميزة.'
+                            : 'Requires personal_advanced entitlement — Credits alone cannot unlock.'}
+                        </p>
+                      )}
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1.5">{isRtl ? op.descAr : op.descEn}</p>
+                    <button
+                      type="button"
+                      disabled={busyKey === `preview:${op.key}` || busyKey === op.key}
+                      onClick={() => void requestOperationPreview(op.key)}
+                      className={`w-full rounded-lg text-xs font-bold py-2 transition-colors disabled:opacity-50 ${
+                        locked
+                          ? 'bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/30'
+                          : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                      }`}
+                    >
+                      {busyKey === `preview:${op.key}`
+                        ? isRtl ? 'جاري فحص التكلفة...' : 'Checking cost...'
+                        : locked
+                          ? isRtl ? 'معاينة الصلاحية والتكلفة (0 رصيد)' : 'Preview Access & Cost (0 Credits)'
+                          : isRtl ? `معاينة وتأكيد (${op.cost} رصيد)` : `Preview & Confirm (${op.cost} credit${op.cost === 1 ? '' : 's'})`}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busyKey === op.key}
-                    onClick={() => void runOperation(op.key)}
-                    className="w-full rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold py-2 transition-colors disabled:opacity-50"
-                  >
-                    {busyKey === op.key
-                      ? isRtl ? 'جاري التنفيذ...' : 'Running...'
-                      : isRtl ? `تشغيل (${op.cost} رصيد)` : `Run (${op.cost} credit${op.cost === 1 ? '' : 's'})`}
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
+
+          {/* Pre-execution Cost & Entitlement Confirmation Box */}
+          {pendingPreview && (
+            <div className="rounded-xl border border-amber-500/40 bg-slate-950 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-amber-300">
+                  {isRtl ? 'تأكيد قبل خصم الرصيد' : 'Pre-Execution Confirmation'} — {pendingPreview.operation}
+                </div>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {pendingPreview.tier ? `${pendingPreview.tier} tier` : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
+                  <div className="text-[10px] text-slate-400">{isRtl ? 'تكلفة العملية' : 'Operation Cost'}</div>
+                  <div className="text-sm font-bold font-mono text-amber-300">{pendingPreview.cost}</div>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
+                  <div className="text-[10px] text-slate-400">{isRtl ? 'الرصيد الحالي' : 'Current Balance'}</div>
+                  <div className="text-sm font-bold font-mono text-white">{pendingPreview.currentBalance}</div>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
+                  <div className="text-[10px] text-slate-400">{isRtl ? 'الرصيد بعد التنفيذ' : 'After Execution'}</div>
+                  <div className="text-sm font-bold font-mono text-emerald-300">{pendingPreview.balanceAfterExecution}</div>
+                </div>
+              </div>
+              {!pendingPreview.canExecute && pendingPreview.reason && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                  {pendingPreview.reason}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!pendingPreview.canExecute || busyKey === pendingPreview.operation}
+                  onClick={() => void runOperation(pendingPreview.operation)}
+                  className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold px-4 py-1.5 disabled:opacity-40"
+                >
+                  {busyKey === pendingPreview.operation
+                    ? isRtl ? 'جاري التنفيذ...' : 'Executing...'
+                    : isRtl ? `تأكيد وخصم ${pendingPreview.cost} رصيد` : `Confirm & Deduct ${pendingPreview.cost} Credit(s)`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingPreview(null)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  {isRtl ? 'إلغاء' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {opResult && (
             <div className="rounded-xl border border-emerald-500/30 bg-slate-950 p-3.5 space-y-2">
@@ -529,6 +753,39 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
               <pre className="text-[11px] text-slate-200 whitespace-pre-wrap overflow-x-auto max-h-56">
                 {opResult.data.markdown ? opResult.data.markdown : JSON.stringify(opResult.data, null, 2)}
               </pre>
+            </div>
+          )}
+
+          {/* Compact Feature Access Matrix (Pillar 1/2/3 separation from server registry) */}
+          {data.featureRegistry && data.featureRegistry.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+              <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {isRtl ? 'مصفوفة الوصول للميزات (Entitlements / Limits / Credits)' : 'Feature Access Matrix (Entitlements / Limits / Credits)'}
+              </h4>
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px] text-slate-300 border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400 text-[10px]">
+                      <th className="py-1.5 px-2 text-start">{isRtl ? 'الميزة' : 'Feature'}</th>
+                      <th className="py-1.5 px-2 text-start">{isRtl ? 'النطاق' : 'Scope'}</th>
+                      <th className="py-1.5 px-2 text-start">{isRtl ? 'متطلب الوصول' : 'Access'}</th>
+                      <th className="py-1.5 px-2 text-start">{isRtl ? 'الحد' : 'Limit'}</th>
+                      <th className="py-1.5 px-2 text-start">{isRtl ? 'الرصيد' : 'Credits'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {data.featureRegistry.map((f) => (
+                      <tr key={f.key}>
+                        <td className="py-1.5 px-2 font-medium text-white">{isRtl ? f.labelAr : f.labelEn}</td>
+                        <td className="py-1.5 px-2 font-mono text-[10px] text-slate-400">{f.scope}</td>
+                        <td className="py-1.5 px-2 font-mono text-[10px] text-amber-300">{f.accessRequirement}</td>
+                        <td className="py-1.5 px-2 font-mono text-[10px] text-slate-400">{f.usageLimitKey || '—'}</td>
+                        <td className="py-1.5 px-2 font-mono text-[10px] text-emerald-300">{f.creditCost > 0 ? f.creditCost : '0'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

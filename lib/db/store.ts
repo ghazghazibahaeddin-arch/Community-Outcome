@@ -4793,80 +4793,54 @@ export const dbOperations = {
     return db.dataMode;
   },
   resetToCleanProduction: (communityId?: string) => {
-    const db = getDatabase();
-    db.dataMode = 'production';
-    if (communityId && communityId !== 'all') {
-      const removedOutcomeIds = new Set(db.outcomes.filter(o => o.communityId === communityId).map(o => o.id));
-      db.requests = db.requests.filter(r => r.communityId !== communityId);
-      db.offers = db.offers.filter(o => o.communityId !== communityId);
-      db.tasks = db.tasks.filter(t => t.communityId !== communityId);
-      db.contributions = db.contributions.filter(c => c.communityId !== communityId);
-      db.commitments = db.commitments.filter(c => c.communityId !== communityId);
-      db.attestations = db.attestations.filter(a => a.communityId !== communityId);
-      db.disputes = db.disputes.filter(d => d.communityId !== communityId);
-      db.outcomes = db.outcomes.filter(o => o.communityId !== communityId);
-      db.portfolioItems = db.portfolioItems.filter(p => !removedOutcomeIds.has(p.outcomeRecordId));
-      db.plans = db.plans.filter(p => p.communityId !== communityId);
-      db.expertProfiles = db.expertProfiles.filter(e => e.communityId !== communityId);
-      db.appointments = db.appointments.filter(a => a.communityId !== communityId);
-      db.handoffs = db.handoffs.filter(h => h.communityId !== communityId);
-      db.intents = db.intents.filter(i => i.communityId !== communityId);
-      db.knowledge = db.knowledge.filter(k => k.communityId !== communityId);
-      db.sourceCards = db.sourceCards.filter(s => s.communityId !== communityId);
-      db.polls = db.polls.filter(p => p.communityId !== communityId);
-      db.events = db.events.filter(e => e.communityId !== communityId);
-      db.announcements = (db.announcements || []).filter(a => a.communityId !== communityId);
-      db.inviteCodes = (db.inviteCodes || []).filter(i => i.communityId !== communityId);
-      db.moderationActions = (db.moderationActions || []).filter(m => m.communityId !== communityId);
-      db.notifications = (db.notifications || []).filter(n => n.communityId !== communityId);
-      db.scheduledPosts = (db.scheduledPosts || []).filter(sp => sp.communityId !== communityId);
-      db.dailyCheckIns = (db.dailyCheckIns || []).filter(d => d.communityId !== communityId);
-      db.dailyQuestCompletions = (db.dailyQuestCompletions || []).filter(d => d.communityId !== communityId);
-      db.qotdPrompts = (db.qotdPrompts || []).filter(q => q.communityId !== communityId);
-      db.qotdResponses = (db.qotdResponses || []).filter(q => q.communityId !== communityId);
-      db.kudosRecords = (db.kudosRecords || []).filter(k => k.communityId !== communityId);
-      db.communityChallenges = (db.communityChallenges || []).filter(c => c.communityId !== communityId);
-      db.challengeParticipants = (db.challengeParticipants || []).filter(c => c.communityId !== communityId);
-      db.communityTeams = (db.communityTeams || []).filter(t => t.communityId !== communityId);
-      db.earnedBadges = (db.earnedBadges || []).filter(b => b.communityId !== communityId);
-      db.meetMatches = (db.meetMatches || []).filter(m => m.communityId !== communityId);
-    } else {
-      db.requests = [];
-      db.offers = [];
-      db.tasks = [];
-      db.contributions = [];
-      db.commitments = [];
-      db.attestations = [];
-      db.disputes = [];
-      db.outcomes = [];
-      db.portfolioItems = [];
-      db.plans = [];
-      db.expertProfiles = [];
-      db.appointments = [];
-      db.handoffs = [];
-      db.intents = [];
-      db.knowledge = [];
-      db.sourceCards = [];
-      db.polls = [];
-      db.events = [];
-      db.announcements = [];
-      db.inviteCodes = [];
-      db.moderationActions = [];
-      db.notifications = [];
-      db.scheduledPosts = [];
-      db.dailyCheckIns = [];
-      db.dailyQuestCompletions = [];
-      db.qotdPrompts = [];
-      db.qotdResponses = [];
-      db.kudosRecords = [];
-      db.communityChallenges = [];
-      db.challengeParticipants = [];
-      db.communityTeams = [];
-      db.earnedBadges = [];
-      db.meetMatches = [];
+    const targetId = String(communityId || '').trim();
+    if (!targetId || targetId.toLowerCase() === 'all') {
+      throw new Error('A specific non-empty communityId is required and cannot be "all".');
     }
+    const db = getDatabase();
+    if (!db.communities.some((c) => c.id === targetId)) {
+      throw new Error('Community not found.');
+    }
+    const removedOutcomeIds = new Set(
+      db.outcomes.filter((o) => o.communityId === targetId).map((o) => o.id)
+    );
+    db.requests = db.requests.filter((r) => r.communityId !== targetId);
+    db.offers = db.offers.filter((o) => o.communityId !== targetId);
+    db.tasks = db.tasks.filter((t) => t.communityId !== targetId);
+    db.contributions = db.contributions.filter((c) => c.communityId !== targetId);
+    db.commitments = db.commitments.filter((c) => c.communityId !== targetId);
+    db.attestations = db.attestations.filter((a) => a.communityId !== targetId);
+    db.disputes = db.disputes.filter((d) => d.communityId !== targetId);
+    db.outcomes = db.outcomes.filter((o) => o.communityId !== targetId);
+    db.portfolioItems = db.portfolioItems.filter(
+      (p) => !(p.outcomeRecordId && removedOutcomeIds.has(p.outcomeRecordId))
+    );
+    db.plans = db.plans.filter((p) => p.communityId !== targetId);
+    db.expertProfiles = db.expertProfiles.filter((e) => e.communityId !== targetId);
+    db.appointments = db.appointments.filter((a) => a.communityId !== targetId);
+    db.handoffs = db.handoffs.filter((h) => h.communityId !== targetId);
+    db.intents = db.intents.filter((i) => i.communityId !== targetId);
+    db.knowledge = db.knowledge.filter((k) => k.communityId !== targetId);
+    db.sourceCards = db.sourceCards.filter((s) => s.communityId !== targetId);
+    db.polls = db.polls.filter((p) => p.communityId !== targetId);
+    db.events = db.events.filter((e) => e.communityId !== targetId);
+    db.announcements = (db.announcements || []).filter((a) => a.communityId !== targetId);
+    db.inviteCodes = (db.inviteCodes || []).filter((i) => i.communityId !== targetId);
+    db.moderationActions = (db.moderationActions || []).filter((m) => m.communityId !== targetId);
+    db.notifications = (db.notifications || []).filter((n) => n.communityId !== targetId);
+    db.scheduledPosts = (db.scheduledPosts || []).filter((sp) => sp.communityId !== targetId);
+    db.dailyCheckIns = (db.dailyCheckIns || []).filter((d) => d.communityId !== targetId);
+    db.dailyQuestCompletions = (db.dailyQuestCompletions || []).filter((d) => d.communityId !== targetId);
+    db.qotdPrompts = (db.qotdPrompts || []).filter((q) => q.communityId !== targetId);
+    db.qotdResponses = (db.qotdResponses || []).filter((q) => q.communityId !== targetId);
+    db.kudosRecords = (db.kudosRecords || []).filter((k) => k.communityId !== targetId);
+    db.communityChallenges = (db.communityChallenges || []).filter((c) => c.communityId !== targetId);
+    db.challengeParticipants = (db.challengeParticipants || []).filter((c) => c.communityId !== targetId);
+    db.communityTeams = (db.communityTeams || []).filter((t) => t.communityId !== targetId);
+    db.earnedBadges = (db.earnedBadges || []).filter((b) => b.communityId !== targetId);
+    db.meetMatches = (db.meetMatches || []).filter((m) => m.communityId !== targetId);
     saveDatabase(db);
-    return db;
+    return { communityId: targetId, removedOutcomeIds: Array.from(removedOutcomeIds) };
   },
   restoreDemoSeed: () => {
     if (isProductionRuntime()) {

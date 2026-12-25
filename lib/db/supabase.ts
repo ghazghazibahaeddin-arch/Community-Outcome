@@ -422,6 +422,74 @@ export async function deleteCommunityConnectionFromSupabase(
   }
 }
 
+const COMMUNITY_RESET_TABLES = [
+  'requests',
+  'offers',
+  'tasks',
+  'contributions',
+  'commitments',
+  'mutual_attestations',
+  'disputes',
+  'outcomes',
+  'execution_plans',
+  'expert_profiles',
+  'appointments',
+  'task_handoffs',
+  'intents',
+  'knowledge_articles',
+  'source_cards',
+  'polls',
+  'community_events',
+  'announcements',
+  'invite_codes',
+  'moderation_actions',
+  'notifications',
+  'scheduled_posts',
+  'daily_check_ins',
+  'daily_quest_completions',
+  'qotd_prompts',
+  'qotd_responses',
+  'kudos_records',
+  'community_challenges',
+  'challenge_participants',
+  'community_teams',
+  'earned_badges',
+  'meet_matches'
+] as const;
+
+export async function deleteCommunityWorkspaceDataFromSupabase(
+  communityId: string,
+  removedOutcomeIds: string[],
+  explicitEnv?: CloudflareEnv
+): Promise<{ ok: boolean; errors: string[] }> {
+  const trimmed = String(communityId || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'all') {
+    return { ok: false, errors: ['A specific non-empty communityId is required.'] };
+  }
+  const client = getSupabaseClient(explicitEnv);
+  if (!client) {
+    return { ok: true, errors: [] };
+  }
+  const errors: string[] = [];
+  const outcomeIds = Array.from(new Set(removedOutcomeIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+  if (outcomeIds.length > 0) {
+    const { error } = await client
+      .from('portfolio_items')
+      .delete()
+      .in('outcome_record_id', outcomeIds);
+    if (error && error.code !== '42P01' && error.code !== 'PGRST205') {
+      errors.push(`portfolio_items: ${error.message}`);
+    }
+  }
+  for (const table of COMMUNITY_RESET_TABLES) {
+    const { error } = await client.from(table).delete().eq('community_id', trimmed);
+    if (error && error.code !== '42P01' && error.code !== 'PGRST205') {
+      errors.push(`${table}: ${error.message}`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 export async function acceptOfferAtomicInSupabase(
   offerId: string,
   explicitEnv?: CloudflareEnv
