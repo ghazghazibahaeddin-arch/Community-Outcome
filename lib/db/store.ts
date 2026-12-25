@@ -102,7 +102,18 @@ import {
   NotificationPreferences,
   SupportTicket,
   SupportTicketCategory,
-  PolicyConsent
+  PolicyConsent,
+  OpenProject,
+  OpenRoom,
+  SkillProofSubmission,
+  SkillExchangeListing,
+  SkillExchangeMatch,
+  RelayChallenge,
+  FeedbackRequest,
+  IdeaEntry,
+  FocusSprint,
+  OwnerIntegrationProposal,
+  GrowthFunnelEvent
 } from '../types';
 
 export interface DatabaseSchema {
@@ -134,6 +145,17 @@ export interface DatabaseSchema {
   personalGoals?: PersonalGoal[];
   savedItems?: SavedItem[];
   supportTickets?: SupportTicket[];
+  openProjects?: OpenProject[];
+  openRooms?: OpenRoom[];
+  skillProofs?: SkillProofSubmission[];
+  skillExchangeListings?: SkillExchangeListing[];
+  skillExchangeMatches?: SkillExchangeMatch[];
+  relayChallenges?: RelayChallenge[];
+  feedbackRequests?: FeedbackRequest[];
+  ideaEntries?: IdeaEntry[];
+  focusSprints?: FocusSprint[];
+  ownerIntegrationProposals?: OwnerIntegrationProposal[];
+  growthEvents?: GrowthFunnelEvent[];
   knowledge: KnowledgeArticle[];
   sourceCards: TrustedSourceCard[];
   links: CommunityLink[];
@@ -1470,6 +1492,17 @@ function getInitialSeedData(): DatabaseSchema {
     personalGoals: [],
     savedItems: [],
     supportTickets: [],
+    openProjects: [],
+    openRooms: [],
+    skillProofs: [],
+    skillExchangeListings: [],
+    skillExchangeMatches: [],
+    relayChallenges: [],
+    feedbackRequests: [],
+    ideaEntries: [],
+    focusSprints: [],
+    ownerIntegrationProposals: [],
+    growthEvents: [],
     knowledge,
     sourceCards,
     links,
@@ -1560,6 +1593,17 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     personalGoals: [],
     savedItems: [],
     supportTickets: [],
+    openProjects: [],
+    openRooms: [],
+    skillProofs: [],
+    skillExchangeListings: [],
+    skillExchangeMatches: [],
+    relayChallenges: [],
+    feedbackRequests: [],
+    ideaEntries: [],
+    focusSprints: [],
+    ownerIntegrationProposals: [],
+    growthEvents: [],
     knowledge: [],
     sourceCards: [],
     links: [],
@@ -1899,6 +1943,17 @@ export async function ensureDatabaseHydrated(
         if (remote.personalGoals?.length) db.personalGoals = mergeById(db.personalGoals || [], remote.personalGoals, 'id');
         if (remote.savedItems?.length) db.savedItems = mergeById(db.savedItems || [], remote.savedItems, 'id');
         if (remote.supportTickets?.length) db.supportTickets = mergeById(db.supportTickets || [], remote.supportTickets, 'id');
+        if (remote.openProjects?.length) db.openProjects = mergeById(db.openProjects || [], remote.openProjects, 'id');
+        if (remote.openRooms?.length) db.openRooms = mergeById(db.openRooms || [], remote.openRooms, 'id');
+        if (remote.skillProofs?.length) db.skillProofs = mergeById(db.skillProofs || [], remote.skillProofs, 'id');
+        if (remote.skillExchangeListings?.length) db.skillExchangeListings = mergeById(db.skillExchangeListings || [], remote.skillExchangeListings, 'id');
+        if (remote.skillExchangeMatches?.length) db.skillExchangeMatches = mergeById(db.skillExchangeMatches || [], remote.skillExchangeMatches, 'id');
+        if (remote.relayChallenges?.length) db.relayChallenges = mergeById(db.relayChallenges || [], remote.relayChallenges, 'id');
+        if (remote.feedbackRequests?.length) db.feedbackRequests = mergeById(db.feedbackRequests || [], remote.feedbackRequests, 'id');
+        if (remote.ideaEntries?.length) db.ideaEntries = mergeById(db.ideaEntries || [], remote.ideaEntries, 'id');
+        if (remote.focusSprints?.length) db.focusSprints = mergeById(db.focusSprints || [], remote.focusSprints, 'id');
+        if (remote.ownerIntegrationProposals?.length) db.ownerIntegrationProposals = mergeById(db.ownerIntegrationProposals || [], remote.ownerIntegrationProposals, 'id');
+        if (remote.growthEvents?.length) db.growthEvents = mergeById(db.growthEvents || [], remote.growthEvents, 'id');
         if (remote.knowledge?.length) db.knowledge = mergeById(db.knowledge, remote.knowledge, 'id');
         if (remote.sourceCards?.length) db.sourceCards = mergeById(db.sourceCards, remote.sourceCards, 'id');
         if (remote.links?.length) db.links = mergeById(db.links, remote.links, 'id');
@@ -2450,7 +2505,8 @@ export const dbOperations = {
         passport: user.passport,
         privacy: user.privacy,
         notificationPreferences: user.notificationPreferences,
-        policyConsent: user.policyConsent
+        policyConsent: user.policyConsent,
+        personalPreferences: user.personalPreferences
       },
       memberships: db.memberships.filter(m => m.userId === userId),
       requestsCreated: db.requests.filter(r => r.creatorId === userId),
@@ -2463,6 +2519,15 @@ export const dbOperations = {
       personalGoals: (db.personalGoals || []).filter(g => g.userId === userId),
       savedItems: (db.savedItems || []).filter(s => s.userId === userId),
       supportTickets: (db.supportTickets || []).filter(t => t.userId === userId),
+      openProjects: (db.openProjects || []).filter(p => p.ownerId === userId),
+      openRooms: (db.openRooms || []).filter(r => r.ownerId === userId),
+      skillProofs: (db.skillProofs || []).filter(s => s.userId === userId),
+      skillExchangeListings: (db.skillExchangeListings || []).filter(l => l.userId === userId),
+      skillExchangeMatches: (db.skillExchangeMatches || []).filter(m => m.initiatorId === userId || m.recipientId === userId),
+      relayChallenges: (db.relayChallenges || []).filter(c => c.creatorId === userId),
+      feedbackRequests: (db.feedbackRequests || []).filter(f => f.ownerId === userId),
+      ideaEntries: (db.ideaEntries || []).filter(i => i.authorId === userId),
+      focusSprints: (db.focusSprints || []).filter(s => s.participantIds.includes(userId)),
       disputes: db.disputes.filter(d => d.filedById === userId),
       notifications: db.notifications.filter(n => n.userId === userId)
     };

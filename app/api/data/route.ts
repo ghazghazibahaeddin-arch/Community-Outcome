@@ -1160,14 +1160,11 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
 
-        // Gather existing owned communities & verified Discord/Telegram targets
+        // Gather existing owned communities & verified Discord/Telegram targets.
+        // Strict Per-Workspace Billing Rule: every verified Telegram group and Discord server
+        // may be connected as its own independent Free workspace without requiring or borrowing
+        // Pro from any other workspace. No global owner isPro cap is applied here.
         const existingOwnedCommunities = db.communities.filter((c) => c.ownerId === actorId);
-        const wsSummary = getBillingWorkspaceSummary(actorId);
-        const isPro = wsSummary.effectiveTier === 'pro';
-        const maxTg = isPro ? 5 : 1;
-        const maxDc = isPro ? 5 : 1;
-        const maxCommunities = isPro ? 10 : 1;
-        const upgradeUrl = `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`;
 
         // Helper to locate where a server or group is currently linked
         const findHostCommunity = (platform: 'discord' | 'telegram', extId: string) =>
@@ -1201,38 +1198,15 @@ export async function POST(req: NextRequest, _context?: any) {
                 return cc ? db.communities.find((c) => c.id === cc.communityId) : undefined;
               })();
 
-        // Collect all existing owned TG & DC IDs to compute accurate plan cap totals
-        const totalTgAfter = new Set<string>(requestedTgIds);
-        const totalDcAfter = new Set<string>(requestedDcIds);
-        for (const c of existingOwnedCommunities) {
-          if (c.telegramConfig?.connected && c.telegramConfig.groupId) totalTgAfter.add(c.telegramConfig.groupId);
-          for (const g of c.connectedTelegramGroups || []) {
-            if (g.groupId && g.status !== 'disconnected') totalTgAfter.add(g.groupId);
-          }
-          if (c.discordConfig?.connected && c.discordConfig.serverId) totalDcAfter.add(c.discordConfig.serverId);
-          for (const s of c.connectedDiscordServers || []) {
-            if (s.serverId && s.status !== 'disconnected') totalDcAfter.add(s.serverId);
-          }
-        }
-
-        if (totalTgAfter.size > maxTg) {
+        // Hard safety ceiling against abuse only (not a paid tier gate)
+        const totalSelectedAfterCheck = new Set<string>([...requestedTgIds, ...requestedDcIds]);
+        if (totalSelectedAfterCheck.size > 100) {
           return NextResponse.json(
             {
               success: false,
-              error: `Your current ${isPro ? 'Pro' : 'Free'} plan supports up to ${maxTg} Telegram group${maxTg > 1 ? 's' : ''}. Upgrade to Pro for up to 5 Telegram groups.`,
-              upgradeUrl
+              error: 'Cannot connect more than 100 workspaces in a single request.'
             },
-            { status: 403 }
-          );
-        }
-        if (totalDcAfter.size > maxDc) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `Your current ${isPro ? 'Pro' : 'Free'} plan supports up to ${maxDc} Discord server${maxDc > 1 ? 's' : ''}. Upgrade to Pro for up to 5 Discord servers.`,
-              upgradeUrl
-            },
-            { status: 403 }
+            { status: 400 }
           );
         }
 
@@ -1386,17 +1360,8 @@ export async function POST(req: NextRequest, _context?: any) {
         // Compute community count cap before mutating
         const totalSelectedTargets = requestedTgIds.length + requestedDcIds.length;
         if (communityMode === 'unified') {
-          const projectedCommunities = existingOwnedCommunities.length === 0 ? 1 : existingOwnedCommunities.length;
-          if (projectedCommunities > maxCommunities) {
-            return NextResponse.json(
-              {
-                success: false,
-                error: `Your current plan allows up to ${maxCommunities} communities.`,
-                upgradeUrl
-              },
-              { status: 403 }
-            );
-          }
+          // Unified mode binds selected verified targets under one shared workspace.
+          // Workspace subscription & MAM cap apply independently per workspace.
         } else {
           // Separate mode: calculate how many dedicated communities will exist for selected targets
           const occupiedCommIds = new Set<string>();
@@ -1429,18 +1394,8 @@ export async function POST(req: NextRequest, _context?: any) {
               newNeeded += 1;
             }
           }
-          const projectedCommunities = existingOwnedCommunities.length + newNeeded;
-          if (projectedCommunities > maxCommunities || (!isPro && totalSelectedTargets > 1)) {
-            return NextResponse.json(
-              {
-                success: false,
-                error:
-                  'Separate Communities mode with multiple targets requires Community Pro (up to 10 communities, 5 Telegram groups, 5 Discord servers). Switch to Unified Mode or upgrade to Pro.',
-                upgradeUrl
-              },
-              { status: 403 }
-            );
-          }
+          // Independent workspaces are always allowed on Free; each workspace has its own
+          // independent subscription and MAM cap (never inherited from another workspace).
         }
 
         const defaultCategories = [
@@ -1634,7 +1589,7 @@ export async function POST(req: NextRequest, _context?: any) {
                   [c.telegramConfig?.groupId, ...(c.connectedTelegramGroups || []).map((g) => g.groupId)].filter(Boolean) as string[]
                 )
           )
-        ).slice(0, maxTg);
+        );
         const activeDc = Array.from(
           new Set(
             requestedDcIds.length > 0
@@ -1643,7 +1598,7 @@ export async function POST(req: NextRequest, _context?: any) {
                   [c.discordConfig?.serverId, ...(c.connectedDiscordServers || []).map((s) => s.serverId)].filter(Boolean) as string[]
                 )
           )
-        ).slice(0, maxDc);
+        );
         dbOperations.setWorkspaceActiveConnections(actorId, {
           activeTelegramGroupIds: activeTg,
           activeDiscordServerIds: activeDc

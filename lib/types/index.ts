@@ -1,4 +1,6 @@
 // Community OS — Type Definitions
+import type { PersonalPreferences } from './growth';
+export * from './growth';
 
 export type Language = 'en' | 'ar';
 
@@ -33,6 +35,7 @@ export interface User {
   privacy: PrivacySettings;
   notificationPreferences?: NotificationPreferences;
   policyConsent?: PolicyConsent;
+  personalPreferences?: PersonalPreferences;
 }
 
 export interface AuthAccount {

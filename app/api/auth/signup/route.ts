@@ -5,6 +5,7 @@ import { CURRENT_PRIVACY_POLICY_VERSION, CURRENT_TERMS_VERSION } from '@/lib/con
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
+import { recordRoomReferralSignup } from '@/lib/services/growthEngineService';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
@@ -18,18 +19,21 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    await ensureDatabaseHydrated(env, { scope: 'auth' });
     const parsedBody = await safeParseJsonBody<{
       email?: string;
       password?: string;
       name?: string;
       bio?: string;
       acceptedPolicies?: boolean;
+      roomId?: string;
+      ref?: string;
     }>(req);
     if (!parsedBody.ok) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
     }
-    const { email, password, name, bio, acceptedPolicies } = parsedBody.data;
+    const { email, password, name, bio, acceptedPolicies, roomId, ref } = parsedBody.data;
+    const hasRoomAttribution = Boolean(typeof roomId === 'string' && roomId.trim().length > 0);
+    await ensureDatabaseHydrated(env, hasRoomAttribution ? undefined : { scope: 'auth' });
 
     if (acceptedPolicies === false) {
       return NextResponse.json(
@@ -61,6 +65,14 @@ export async function POST(req: NextRequest, _context?: any) {
       });
     }
 
+    if (roomId && typeof roomId === 'string') {
+      try {
+        recordRoomReferralSignup(roomId.trim(), regResult.user.id, typeof ref === 'string' ? ref.trim() : undefined);
+      } catch {
+        // non-fatal attribution tracking
+      }
+    }
+
     // Auto-create session on successful registration
     const userAgent = req.headers.get('user-agent') || undefined;
     const session = createSession(regResult.user.id, userAgent, clientIp, {
@@ -68,7 +80,7 @@ export async function POST(req: NextRequest, _context?: any) {
       externalUserId: regResult.user.email,
       env
     });
-    const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
+    const persistRes = await persistDatabaseNow(env, hasRoomAttribution ? undefined : { scope: 'auth' });
     if (!persistRes.ok) {
       return NextResponse.json(
         { success: false, error: persistRes.error || 'Unable to persist registration to production database.' },

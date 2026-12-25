@@ -18,6 +18,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const staticRoutes: MetadataRoute.Sitemap = [
     { url: `${baseUrl}/`, lastModified: now, changeFrequency: 'daily', priority: 1.0 },
+    { url: `${baseUrl}/discover`, lastModified: now, changeFrequency: 'daily', priority: 0.95 },
     { url: `${baseUrl}/auth/login`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
     { url: `${baseUrl}/auth/signup`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
     { url: `${baseUrl}/privacy`, lastModified: now, changeFrequency: 'monthly', priority: 0.6 },
@@ -69,10 +70,87 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.8
     }));
 
+  const publicRoomRoutes: MetadataRoute.Sitemap = (db.openRooms || [])
+    .filter((r) => r.scope === 'public')
+    .slice(0, 50)
+    .map((r) => ({
+      url: `${baseUrl}/room/${encodeURIComponent(r.id)}`,
+      lastModified: now,
+      changeFrequency: 'daily',
+      priority: 0.85
+    }));
+
+  const publicProjectRoutes: MetadataRoute.Sitemap = (db.openProjects || [])
+    .filter((p) => p.scope === 'public')
+    .slice(0, 50)
+    .map((p) => ({
+      url: `${baseUrl}/project/${encodeURIComponent(p.id)}`,
+      lastModified: now,
+      changeFrequency: 'weekly',
+      priority: 0.8
+    }));
+
+  const publicRelayRoutes: MetadataRoute.Sitemap = (db.relayChallenges || [])
+    .filter((c) => c.scope === 'public')
+    .slice(0, 50)
+    .map((c) => ({
+      url: `${baseUrl}/relay/${encodeURIComponent(c.id)}`,
+      lastModified: now,
+      changeFrequency: 'daily',
+      priority: 0.8
+    }));
+
+  const publicExchangeRoutes: MetadataRoute.Sitemap = (db.skillExchangeListings || [])
+    .filter((l) => l.scope === 'public' && l.status === 'open')
+    .slice(0, 50)
+    .map((l) => ({
+      url: `${baseUrl}/exchange/${encodeURIComponent(l.id)}`,
+      lastModified: now,
+      changeFrequency: 'weekly',
+      priority: 0.7
+    }));
+
+  const publicFeedbackRoutes: MetadataRoute.Sitemap = (db.feedbackRequests || [])
+    .filter((f) => f.scope === 'public' && f.status === 'open')
+    .slice(0, 50)
+    .map((f) => ({
+      url: `${baseUrl}/feedback/${encodeURIComponent(f.id)}`,
+      lastModified: now,
+      changeFrequency: 'daily',
+      priority: 0.7
+    }));
+
+  const publicIdeaRoutes: MetadataRoute.Sitemap = (db.ideaEntries || [])
+    .filter((i) => i.scope === 'public')
+    .slice(0, 50)
+    .map((i) => ({
+      url: `${baseUrl}/idea/${encodeURIComponent(i.id)}`,
+      lastModified: now,
+      changeFrequency: 'weekly',
+      priority: 0.75
+    }));
+
+  const publicProofRoutes: MetadataRoute.Sitemap = (db.skillProofs || [])
+    .filter((sp) => sp.isPublic)
+    .slice(0, 50)
+    .map((sp) => ({
+      url: `${baseUrl}/proof/${encodeURIComponent(sp.id)}`,
+      lastModified: now,
+      changeFrequency: 'weekly',
+      priority: 0.75
+    }));
+
   return [
     ...staticRoutes,
     ...publicCommunityRoutes,
     ...publicChallengeRoutes,
+    ...publicRoomRoutes,
+    ...publicProjectRoutes,
+    ...publicRelayRoutes,
+    ...publicExchangeRoutes,
+    ...publicFeedbackRoutes,
+    ...publicIdeaRoutes,
+    ...publicProofRoutes,
     ...publicLinkRoutes,
     ...publicPassportRoutes
   ];

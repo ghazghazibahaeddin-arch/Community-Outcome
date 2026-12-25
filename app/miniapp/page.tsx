@@ -5,6 +5,7 @@ import Script from 'next/script';
 import Link from 'next/link';
 import { COMPANY_SUPPORT_EMAIL, buildSupportMailto } from '@/lib/constants/legal';
 import { formatSocialHandle } from '@/lib/utils/identityDisplay';
+import { MiniAppOpenRoomsTab } from '@/components/MiniAppOpenRoomsTab';
 import {
   Award,
   Bell,
@@ -95,7 +96,7 @@ interface AgentMessage {
   timestamp: string;
 }
 
-type MiniTab = 'agent' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'play' | 'me' | 'owner' | 'inbox';
+type MiniTab = 'agent' | 'rooms' | 'requests' | 'tasks' | 'contributions' | 'polls' | 'events' | 'play' | 'me' | 'owner' | 'inbox';
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -1180,6 +1181,9 @@ export default function TelegramMiniAppPage() {
   );
 
   const renderWorkspaceContent = (tabToRender: Exclude<MiniTab, 'agent'>) => {
+    if (tabToRender === 'rooms') {
+      return <MiniAppOpenRoomsTab lang={lang} />;
+    }
     if (tabToRender === 'requests') {
       return (
         <div className="space-y-3">
@@ -2429,6 +2433,7 @@ export default function TelegramMiniAppPage() {
 
   const navItems = [
     { id: 'agent' as const, icon: Bot, label: isAr ? 'البوت' : 'Agent' },
+    { id: 'rooms' as const, icon: Vote, label: isAr ? 'غرف' : 'Rooms' },
     { id: 'requests' as const, icon: HandHelping, label: isAr ? 'طلبات' : 'Requests' },
     { id: 'tasks' as const, icon: ClipboardCheck, label: isAr ? 'مهام' : 'Tasks' },
     {

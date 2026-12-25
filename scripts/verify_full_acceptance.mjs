@@ -358,18 +358,19 @@ async function main() {
     pass('Cross-Channel Lifecycle & Tenant Isolation', 'Request -> Offer -> Task -> Evidence -> Review -> Passport (0 bleed to other tenant)');
 
     // -----------------------------------------------------------------------
-    // 3c. Static Audit of Reversible MAM SQL Migration 20261221
+    // 3c. Static Audit of Consolidated Additive SQL Migration 20261224
     // -----------------------------------------------------------------------
-    const mamSqlPath = path.resolve(process.cwd(), 'supabase', 'migrations', '20261221_fix_mam_rpc_distinct_and_conflict.sql');
+    const mamSqlPath = path.resolve(process.cwd(), 'supabase', 'migrations', '20261224_consolidated_growth_and_workspace_billing.sql');
     const mamSql = fs.readFileSync(mamSqlPath, 'utf8');
+    const activeSql = mamSql.replace(/--.*$/gm, '');
     assert.ok(mamSql.includes('ROLLBACK SQL'), 'Migration must document rollback SQL');
     assert.ok(mamSql.includes('DROP FUNCTION IF EXISTS record_workspace_monthly_active_member('), 'Must drop old 9-arg overload to prevent 42725 ambiguity');
     assert.ok(mamSql.includes("ON CONFLICT (workspace_id, month_key, identity_key, COALESCE(scope_key, '')) DO UPDATE"), 'ON CONFLICT target must match idx_mam_ledger_scoped_unique');
     assert.ok(mamSql.includes("COUNT(DISTINCT COALESCE('user:' || user_id, identity_key))"), 'Must count distinct members across scopes');
     assert.ok(mamSql.includes('FROM PUBLIC, anon, authenticated;'), 'Must revoke EXECUTE from PUBLIC/anon/authenticated');
     assert.ok(mamSql.includes('TO service_role;'), 'Must grant EXECUTE to service_role');
-    assert.ok(!/DROP\s+TABLE/i.test(mamSql), 'Migration must be non-destructive (no DROP TABLE)');
-    pass('MAM SQL Migration 20261221 Static Verification', 'Conflict target, COUNT(DISTINCT), overload drop, grants, rollback comments');
+    assert.ok(!/DROP\s+TABLE/i.test(activeSql), 'Migration must be non-destructive (no executable DROP TABLE)');
+    pass('MAM SQL Migration 20261224 Static Verification', 'Conflict target, COUNT(DISTINCT), overload drop, grants, rollback comments');
 
     // -----------------------------------------------------------------------
     // 4. Identity Challenge Sanitization

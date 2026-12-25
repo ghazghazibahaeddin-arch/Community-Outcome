@@ -631,9 +631,14 @@ export interface PublicWeeklyRecapData {
     badgesEarned: number;
     personalGoalsCompleted: number;
     activeCommunitiesCount: number;
+    openProjectsProgressed?: number;
+    skillProofsSubmitted?: number;
+    relaySubmissions?: number;
+    skillExchangesCompleted?: number;
+    focusSprintsCompleted?: number;
   };
   highlights: {
-    kind: 'contribution' | 'task' | 'badge' | 'goal';
+    kind: 'contribution' | 'task' | 'badge' | 'goal' | 'project' | 'proof' | 'relay' | 'exchange' | 'sprint';
     title: string;
     date: string;
     href?: string;
@@ -680,6 +685,38 @@ export function buildPublicWeeklyRecapData(
     (g) => g.userId === user.id && g.status === 'completed' && inWeek(g.completedAt || g.updatedAt)
   );
 
+  // Growth engine real weekly counts (strict privacy: non-self only sees public/non-private records)
+  const weekProjects = (db.openProjects || []).filter(
+    (p) =>
+      p.ownerId === user.id &&
+      (isSelf || p.scope === 'public') &&
+      inWeek(p.updatedAt || p.createdAt)
+  );
+  const weekProofs = (db.skillProofs || []).filter(
+    (sp) =>
+      sp.userId === user.id &&
+      (isSelf || sp.isPublic) &&
+      inWeek(sp.updatedAt || sp.createdAt)
+  );
+  const weekRelaySubs = (db.relayChallenges || []).flatMap((ch) =>
+    (ch.submissions || [])
+      .filter((s) => s.userId === user.id && (isSelf || ch.scope === 'public') && inWeek(s.createdAt))
+      .map((s) => ({ challengeId: ch.id, title: ch.title, summary: s.summary, date: s.createdAt }))
+  );
+  const weekExchangesDone = (db.skillExchangeMatches || []).filter(
+    (m) =>
+      (m.initiatorId === user.id || m.recipientId === user.id) &&
+      m.status === 'completed' &&
+      inWeek(m.completedAt || m.updatedAt)
+  );
+  const weekFocusSprints = (db.focusSprints || []).filter(
+    (fs) =>
+      (fs.hostUserId === user.id || fs.participantIds.includes(user.id)) &&
+      fs.status === 'completed' &&
+      (isSelf || fs.scope === 'public') &&
+      inWeek(fs.outcomesByUser?.[user.id]?.completedAt || fs.startedAt)
+  );
+
   const activeCommIds = new Set<string>();
   weekContribs.forEach((c) => activeCommIds.add(c.communityId));
   weekTasks.forEach((t) => activeCommIds.add(t.communityId));
@@ -705,6 +742,29 @@ export function buildPublicWeeklyRecapData(
       title: b.badgeKey.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()),
       date: b.awardedAt || ''
     })),
+    ...weekProjects.slice(0, 3).map((p) => ({
+      kind: 'project' as const,
+      title: p.title,
+      date: p.updatedAt || p.createdAt || '',
+      href: p.scope === 'public' ? `/project/${encodeURIComponent(p.id)}` : undefined
+    })),
+    ...weekProofs.slice(0, 3).map((sp) => ({
+      kind: 'proof' as const,
+      title: sp.title,
+      date: sp.updatedAt || sp.createdAt || '',
+      href: sp.isPublic ? `/proof/${encodeURIComponent(sp.id)}` : undefined
+    })),
+    ...weekRelaySubs.slice(0, 2).map((rs) => ({
+      kind: 'relay' as const,
+      title: rs.title,
+      date: rs.date || '',
+      href: `/relay/${encodeURIComponent(rs.challengeId)}`
+    })),
+    ...weekFocusSprints.slice(0, 2).map((fs) => ({
+      kind: 'sprint' as const,
+      title: fs.title,
+      date: fs.outcomesByUser?.[user.id]?.completedAt || fs.startedAt || ''
+    })),
     ...(isSelf
       ? weekGoalsDone.slice(0, 3).map((g) => ({
           kind: 'goal' as const,
@@ -714,7 +774,7 @@ export function buildPublicWeeklyRecapData(
       : [])
   ]
     .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
-    .slice(0, 8);
+    .slice(0, 12);
 
   const totalActions =
     weekTasks.length +
@@ -724,6 +784,11 @@ export function buildPublicWeeklyRecapData(
     weekQotd.length +
     weekKudos.length +
     weekBadges.length +
+    weekProjects.length +
+    weekProofs.length +
+    weekRelaySubs.length +
+    weekExchangesDone.length +
+    weekFocusSprints.length +
     (isSelf ? weekGoalsDone.length : 0);
 
   return {
@@ -742,7 +807,12 @@ export function buildPublicWeeklyRecapData(
       kudosReceived: weekKudos.length,
       badgesEarned: weekBadges.length,
       personalGoalsCompleted: isSelf ? weekGoalsDone.length : 0,
-      activeCommunitiesCount: showCommunities ? activeCommIds.size : 0
+      activeCommunitiesCount: showCommunities ? activeCommIds.size : 0,
+      openProjectsProgressed: weekProjects.length,
+      skillProofsSubmitted: weekProofs.length,
+      relaySubmissions: weekRelaySubs.length,
+      skillExchangesCompleted: weekExchangesDone.length,
+      focusSprintsCompleted: weekFocusSprints.length
     },
     highlights,
     hasActivity: totalActions > 0,

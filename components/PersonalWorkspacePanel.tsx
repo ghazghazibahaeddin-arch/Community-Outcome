@@ -17,6 +17,7 @@ import {
   User
 } from '@/lib/types';
 import { PersonalActionHubSections } from './PersonalActionHubSections';
+import { GrowthEngineHub } from './GrowthEngineHub';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import {
   CheckCircle2,
@@ -310,6 +311,13 @@ export const PersonalWorkspacePanel: React.FC<PersonalWorkspacePanelProps> = ({
           <button type="button" onClick={() => setFeedback(null)} className="px-2">✕</button>
         </div>
       )}
+
+      {/* PERSONAL VALUE & ORGANIC GROWTH ENGINE */}
+      <GrowthEngineHub
+        currentUser={currentUser}
+        lang={lang}
+        onRefreshParent={onRefresh}
+      />
 
       {/* SECTION 1: PERSONAL GOALS */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">

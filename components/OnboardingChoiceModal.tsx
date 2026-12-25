@@ -239,9 +239,7 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
   const showTelegramList = persona === 'telegram_only' || (persona === 'both' && platformTab === 'telegram');
 
   const isProPlan = ownerDiscovery?.workspaceTier === 'pro';
-  const maxTgLimit = ownerDiscovery?.limits?.maxTelegramGroups ?? (isProPlan ? 5 : 1);
-  const maxDcLimit = ownerDiscovery?.limits?.maxDiscordServers ?? (isProPlan ? 5 : 1);
-  const maxCommLimit = ownerDiscovery?.limits?.maxCommunities ?? (isProPlan ? 10 : 1);
+  const maxSelectionSafetyCap = 100;
 
   const visibleSelectedTg = persona === 'discord_only' ? [] : selectedTgIds;
   const visibleSelectedDc = persona === 'telegram_only' ? [] : selectedDcIds;
@@ -267,11 +265,11 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
     setError(null);
     setSelectedTgIds((prev) => {
       if (prev.includes(groupId)) return prev.filter((id) => id !== groupId);
-      if (prev.length >= maxTgLimit) {
+      if (prev.length + selectedDcIds.length >= maxSelectionSafetyCap) {
         setError(
           isRtl
-            ? `حد خطتك الحالية هو ${maxTgLimit} ${maxTgLimit > 1 ? 'مجموعات تيلغرام' : 'مجموعة تيلغرام فقط'}.`
-            : `Your current plan allows selecting up to ${maxTgLimit} Telegram group${maxTgLimit > 1 ? 's' : ''}.`
+            ? `يمكن ربط ما يصل إلى ${maxSelectionSafetyCap} مساحة عمل في الطلب الواحد.`
+            : `You can connect up to ${maxSelectionSafetyCap} workspaces in a single request.`
         );
         return prev;
       }
@@ -283,11 +281,11 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
     setError(null);
     setSelectedDcIds((prev) => {
       if (prev.includes(serverId)) return prev.filter((id) => id !== serverId);
-      if (prev.length >= maxDcLimit) {
+      if (prev.length + selectedTgIds.length >= maxSelectionSafetyCap) {
         setError(
           isRtl
-            ? `حد خطتك الحالية هو ${maxDcLimit} ${maxDcLimit > 1 ? 'خوادم ديسكورد' : 'خادم ديسكورد فقط'}.`
-            : `Your current plan allows selecting up to ${maxDcLimit} Discord server${maxDcLimit > 1 ? 's' : ''}.`
+            ? `يمكن ربط ما يصل إلى ${maxSelectionSafetyCap} مساحة عمل في الطلب الواحد.`
+            : `You can connect up to ${maxSelectionSafetyCap} workspaces in a single request.`
         );
         return prev;
       }
@@ -305,11 +303,11 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
       );
       return;
     }
-    if (selectedCommunityMode === 'separate' && totalSelectedCount > maxCommLimit) {
+    if (totalSelectedCount > maxSelectionSafetyCap) {
       setError(
         isRtl
-          ? `الوضع المنفصل لأكثر من مجتمع يتطلب باقة Community Pro (الحد المجاني مجتمع واحد فقط). اختر التوحيد في مجتمع واحد أو قم بالترقية.`
-          : `Separate communities for multiple targets requires Community Pro (Free plan allows 1 community). Use Unified Mode or upgrade to Pro.`
+          ? `يمكن ربط ما يصل إلى ${maxSelectionSafetyCap} مساحة عمل في الطلب الواحد.`
+          : `You can connect up to ${maxSelectionSafetyCap} workspaces in a single request.`
       );
       return;
     }
@@ -619,8 +617,8 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                   </span>
                   <span>
                     {isRtl
-                      ? `المحدد: ${visibleSelectedTg.length}/${maxTgLimit} تيلغرام · ${visibleSelectedDc.length}/${maxDcLimit} ديسكورد`
-                      : `Selected: ${visibleSelectedTg.length}/${maxTgLimit} TG · ${visibleSelectedDc.length}/${maxDcLimit} DC · Max ${maxCommLimit} comm`}
+                      ? `المحدد: ${visibleSelectedTg.length} تيلغرام · ${visibleSelectedDc.length} ديسكورد (مساحة مجانية مستقلة لكل هدف)`
+                      : `Selected: ${visibleSelectedTg.length} TG · ${visibleSelectedDc.length} DC (independent Free workspace each)`}
                   </span>
                 </div>
                 <button
@@ -685,11 +683,9 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                   >
                     <div className="text-xs font-bold flex items-center justify-between gap-1">
                       <span>{isRtl ? 'مجتمع مستقل لكل مجموعة/خادم' : 'Separate Communities'}</span>
-                      {!isProPlan && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-mono text-amber-300">
-                          PRO &gt;1
-                        </span>
-                      )}
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
+                        {isRtl ? 'مجاني' : 'FREE'}
+                      </span>
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       {isRtl

@@ -859,9 +859,9 @@ async function runTests() {
   assert(
     proSubData.subscription.tier === 'pro' &&
     proSubData.subscription.status === 'active' &&
-    proSubData.entitlements.maxDiscordServers === 5 &&
+    proSubData.entitlements.maxDiscordServers === 1 &&
     proSubData.entitlements.maxMonthlyActiveMembers === 1000,
-    'Entitlements: Upgraded community reflects Pro status with 5 servers and 1,000 member capacity'
+    'Entitlements: Upgraded workspace reflects Pro status with 1 scoped server and 1,000 member capacity'
   );
 
   // 30. Idempotent Payment Event Processing: Duplicate event rejected safely

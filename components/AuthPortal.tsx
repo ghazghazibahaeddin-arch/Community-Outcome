@@ -62,6 +62,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   // Step 1: Account Role Intent ('member' | 'owner')
   const [selectedIntent, setSelectedIntent] = useState<'member' | 'owner'>('member');
 
+  React.useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const onboarding = new URLSearchParams(window.location.search).get('onboarding');
+      if (onboarding === 'owner') {
+        setSelectedIntent('owner');
+      }
+    }
+  }, []);
+
   // Step 2: Entry Platform Method ('telegram' | 'discord' | 'email')
   const [entryMethod, setEntryMethod] = useState<'telegram' | 'discord' | 'email'>('telegram');
 
@@ -204,6 +213,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
     setLoading(true);
     try {
+      const qs = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const roomParam = qs?.get('room')?.trim() || undefined;
+      const refParam = qs?.get('ref')?.trim() || undefined;
       const res = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -213,7 +225,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           email: email.trim(),
           password,
           bio: bio.trim() || undefined,
-          acceptedPolicies: true
+          acceptedPolicies: true,
+          roomId: roomParam,
+          ref: refParam
         })
       });
       const data = await res.json();

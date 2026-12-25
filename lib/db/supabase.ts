@@ -480,7 +480,7 @@ export async function recordMonthlyActiveMemberInSupabase(
     });
     // Rolling-migration compatibility: retry 9-arg signature ONLY if the 10-arg RPC is not yet deployed
     if (error && error.code === 'PGRST202') {
-      console.warn('[MAM RPC] 10-arg record_workspace_monthly_active_member not found (PGRST202); retrying legacy 9-arg signature. Apply migration 20261221_fix_mam_rpc_distinct_and_conflict.sql.');
+      console.warn('[MAM RPC] 10-arg record_workspace_monthly_active_member not found (PGRST202); retrying legacy 9-arg signature. Apply migration 20261224_consolidated_growth_and_workspace_billing.sql.');
       const legacyRes = await client.rpc('record_workspace_monthly_active_member', baseArgs);
       data = legacyRes.data;
       error = legacyRes.error;
@@ -570,6 +570,17 @@ const FULL_SNAPSHOT_DOMAIN_KEYS = [
   'personalGoals',
   'savedItems',
   'supportTickets',
+  'openProjects',
+  'openRooms',
+  'skillProofs',
+  'skillExchangeListings',
+  'skillExchangeMatches',
+  'relayChallenges',
+  'feedbackRequests',
+  'ideaEntries',
+  'focusSprints',
+  'ownerIntegrationProposals',
+  'growthEvents',
   'knowledge',
   'sourceCards',
   'links',
@@ -2555,6 +2566,17 @@ export async function hydrateDatabaseFromSupabase(
         personalGoals: Array.isArray(snap.personalGoals) ? snap.personalGoals : [],
         savedItems: Array.isArray(snap.savedItems) ? snap.savedItems : [],
         supportTickets: Array.isArray(snap.supportTickets) ? snap.supportTickets : [],
+        openProjects: Array.isArray(snap.openProjects) ? snap.openProjects : [],
+        openRooms: Array.isArray(snap.openRooms) ? snap.openRooms : [],
+        skillProofs: Array.isArray(snap.skillProofs) ? snap.skillProofs : [],
+        skillExchangeListings: Array.isArray(snap.skillExchangeListings) ? snap.skillExchangeListings : [],
+        skillExchangeMatches: Array.isArray(snap.skillExchangeMatches) ? snap.skillExchangeMatches : [],
+        relayChallenges: Array.isArray(snap.relayChallenges) ? snap.relayChallenges : [],
+        feedbackRequests: Array.isArray(snap.feedbackRequests) ? snap.feedbackRequests : [],
+        ideaEntries: Array.isArray(snap.ideaEntries) ? snap.ideaEntries : [],
+        focusSprints: Array.isArray(snap.focusSprints) ? snap.focusSprints : [],
+        ownerIntegrationProposals: Array.isArray(snap.ownerIntegrationProposals) ? snap.ownerIntegrationProposals : [],
+        growthEvents: Array.isArray(snap.growthEvents) ? snap.growthEvents : [],
         knowledge: Array.isArray(snap.knowledge) ? snap.knowledge : [],
         sourceCards: Array.isArray(snap.sourceCards) ? snap.sourceCards : [],
         links: Array.isArray(snap.links) ? snap.links : [],

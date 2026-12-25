@@ -1,0 +1,454 @@
+// Community OS — Personal Value & Organic Growth Engine Type Definitions
+// Enforces explicit scope separation: personal | public | community
+
+export type ResourceScope = 'personal' | 'public' | 'community';
+
+export type PersonalIntentMode = 'build' | 'learn' | 'help' | 'discover' | 'connect' | 'play';
+
+export type TimeBudgetMinutes = 5 | 15 | 30;
+
+export type DiscoveryCategory =
+  | 'people'
+  | 'projects'
+  | 'rooms'
+  | 'challenges'
+  | 'exchange'
+  | 'ideas'
+  | 'feedback'
+  | 'skills'
+  | 'resources';
+
+export interface PersonalPreferences {
+  intents: PersonalIntentMode[];
+  interests: string[];
+  targetSkills: string[];
+  timeBudget: TimeBudgetMinutes;
+  hiddenDiscoveryCategories: DiscoveryCategory[];
+  onboardingCompletedAt?: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 1. OPEN PROJECTS (with Fork/Remix & Attribution)
+// ---------------------------------------------------------------------------
+export interface ProjectStep {
+  id: string;
+  title: string;
+  done: boolean;
+  milestone?: string;
+  completedAt?: string;
+}
+
+export interface ProjectLink {
+  id: string;
+  label: string;
+  url: string;
+  kind?: 'repo' | 'demo' | 'doc' | 'design' | 'file' | 'other';
+}
+
+export interface ProjectProgressEntry {
+  id: string;
+  authorId: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface OpenProject {
+  id: string;
+  ownerId: string;
+  scope: ResourceScope; // 'personal' | 'public' | 'community'
+  communityId?: string;
+  title: string;
+  summary: string;
+  goal: string;
+  tags: string[];
+  status: 'active' | 'seeking_help' | 'completed' | 'archived';
+  steps: ProjectStep[];
+  links: ProjectLink[];
+  progressLog: ProjectProgressEntry[];
+  collaboratorIds: string[];
+  helpRequestNote?: string;
+  // Fork / Remix lineage with credit
+  parentProjectId?: string;
+  rootProjectId?: string;
+  originalAuthorId?: string;
+  forkCount: number;
+  // Cross-module links
+  sourceIdeaId?: string;
+  sourceRoomId?: string;
+  promotedToPortfolioId?: string;
+  promotedToChallengeId?: string;
+  viewCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 2. OPEN ROOMS (Priority #1 Organic Growth Engine)
+// ---------------------------------------------------------------------------
+export type OpenRoomType =
+  | 'help_decide'
+  | 'review_work'
+  | 'improve_idea'
+  | 'quick_vote'
+  | 'brainstorm';
+
+export interface OpenRoomOption {
+  id: string;
+  label: string;
+  description?: string;
+  url?: string;
+  voteCount: number;
+}
+
+export interface OpenRoomVote {
+  id: string;
+  voterKey: string; // 'user:<id>' or 'guest:<sha256(token)>'
+  userId?: string;
+  optionId: string;
+  reason?: string;
+  createdAt: string;
+}
+
+export interface OpenRoomResponse {
+  id: string;
+  authorId?: string;
+  authorName: string;
+  body: string;
+  kind: 'feedback' | 'suggestion' | 'step' | 'idea' | 'collab_offer' | 'vote_note';
+  resourceUrl?: string;
+  isHighlighted?: boolean;
+  createdAt: string;
+}
+
+export interface OpenRoom {
+  id: string;
+  ownerId: string;
+  scope: ResourceScope; // 'public' | 'personal' | 'community'
+  communityId?: string;
+  type: OpenRoomType;
+  title: string;
+  question: string;
+  description?: string;
+  materialUrl?: string;
+  options: OpenRoomOption[];
+  votes: OpenRoomVote[];
+  responses: OpenRoomResponse[];
+  allowGuestVote: boolean;
+  allowGuestComment: boolean;
+  status: 'open' | 'closed' | 'archived';
+  expiresAt?: string;
+  viewCount: number;
+  shareClicks: number;
+  referredUserIds: string[];
+  promotedToProjectId?: string;
+  promotedToIdeaId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 3. SKILL PROOF LAB (4-level honest verification)
+// ---------------------------------------------------------------------------
+export type SkillProofStatus =
+  | 'self_declared'
+  | 'evidence_submitted'
+  | 'peer_reviewed'
+  | 'verified';
+
+export type SkillDomain =
+  | 'design'
+  | 'coding'
+  | 'writing'
+  | 'research'
+  | 'marketing'
+  | 'problem_analysis'
+  | 'translation'
+  | 'project_management';
+
+export interface SkillLabPrompt {
+  id: string;
+  domain: SkillDomain;
+  titleEn: string;
+  titleAr: string;
+  briefEn: string;
+  briefAr: string;
+  difficulty: 'beginner' | 'intermediate' | 'advanced';
+  estimatedMinutes: number;
+  deliverableHintEn: string;
+  deliverableHintAr: string;
+}
+
+export interface SkillProofReview {
+  id: string;
+  reviewerId: string;
+  reviewerName: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  feedback: string;
+  recommendsVerify: boolean;
+  createdAt: string;
+}
+
+export interface SkillProofSubmission {
+  id: string;
+  userId: string;
+  promptId?: string;
+  sourceRelayChallengeId?: string;
+  domain: SkillDomain;
+  skillName: string;
+  title: string;
+  evidenceUrl?: string;
+  explanation: string;
+  status: SkillProofStatus;
+  reviews: SkillProofReview[];
+  isPublic: boolean;
+  promotedToPortfolioId?: string;
+  verifiedByUserId?: string;
+  verifiedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 4. SKILL EXCHANGE (Non-monetary Offer <-> Need matching & collaboration)
+// ---------------------------------------------------------------------------
+export type ExchangeKind = 'offer' | 'need';
+
+export interface SkillExchangeListing {
+  id: string;
+  userId: string;
+  scope: ResourceScope; // 'public' | 'community'
+  communityId?: string;
+  kind: ExchangeKind;
+  title: string;
+  description: string;
+  skills: string[];
+  interests: string[];
+  helpType: 'skill' | 'review' | 'mentoring' | 'consultation' | 'partner' | 'knowledge';
+  availability: string;
+  locationMode: 'remote' | 'local' | 'hybrid';
+  location?: string;
+  status: 'open' | 'matched' | 'in_progress' | 'completed' | 'closed';
+  viewCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillExchangeMatch {
+  id: string;
+  offerListingId: string;
+  needListingId?: string;
+  initiatorId: string;
+  recipientId: string;
+  message: string;
+  status: 'pending' | 'accepted' | 'declined' | 'completed';
+  mutualConsentAt?: string;
+  outcomeSummary?: string;
+  outcomeUrl?: string;
+  completedAt?: string;
+  initiatorPortfolioItemId?: string;
+  recipientPortfolioItemId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 5. CHALLENGE RELAY (Public user-launched challenges + Fork/Remix & Pass)
+// ---------------------------------------------------------------------------
+export type RelayChallengeCategory =
+  | 'creative'
+  | 'skill'
+  | 'educational'
+  | 'scientific'
+  | 'fun'
+  | 'project'
+  | 'group';
+
+export interface RelaySubmission {
+  id: string;
+  userId: string;
+  userName: string;
+  summary: string;
+  evidenceUrl?: string;
+  promotedToProofId?: string;
+  createdAt: string;
+}
+
+export interface RelayChallenge {
+  id: string;
+  creatorId: string;
+  scope: ResourceScope; // 'public' | 'community'
+  communityId?: string;
+  title: string;
+  description: string;
+  rules: string;
+  category: RelayChallengeCategory;
+  difficulty: 'easy' | 'medium' | 'hard';
+  skillTags: string[];
+  durationDays?: number;
+  submissionGuide: string;
+  participantIds: string[];
+  submissions: RelaySubmission[];
+  // Fork / Remix & Pass lineage
+  parentChallengeId?: string;
+  rootChallengeId?: string;
+  originalAuthorId?: string;
+  sourceProjectId?: string;
+  forkCount: number;
+  invitePassCount: number;
+  viewCount: number;
+  status: 'active' | 'closed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 6. FEEDBACK LINK (Structured work reviews & clarifications)
+// ---------------------------------------------------------------------------
+export interface FeedbackResponseItem {
+  id: string;
+  authorId: string;
+  authorName: string;
+  body: string;
+  rating?: 1 | 2 | 3 | 4 | 5;
+  isBest?: boolean;
+  clarificationRequest?: string;
+  clarificationReply?: string;
+  createdAt: string;
+}
+
+export interface FeedbackRequest {
+  id: string;
+  ownerId: string;
+  scope: ResourceScope; // 'public' | 'community'
+  communityId?: string;
+  title: string;
+  workUrl?: string;
+  contextSummary: string;
+  question: string;
+  responseGuidelines?: string;
+  linkedProjectId?: string;
+  linkedRoomId?: string;
+  linkedProofId?: string;
+  status: 'open' | 'closed';
+  responses: FeedbackResponseItem[];
+  viewCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 7. IDEA GARDEN (Contribution Lineage + Fork/Remix + Convert to Project)
+// ---------------------------------------------------------------------------
+export type IdeaEntryKind = 'idea' | 'question' | 'solution';
+
+export interface IdeaContributionLine {
+  id: string;
+  authorId: string;
+  authorName: string;
+  kind: 'refinement' | 'solution' | 'question' | 'collab_offer' | 'fork';
+  body: string;
+  createdAt: string;
+}
+
+export interface IdeaEntry {
+  id: string;
+  authorId: string;
+  scope: ResourceScope; // 'public' | 'community'
+  communityId?: string;
+  kind: IdeaEntryKind;
+  title: string;
+  body: string;
+  interests: string[];
+  seekingCollaborators: boolean;
+  lineage: IdeaContributionLine[];
+  parentIdeaId?: string;
+  rootIdeaId?: string;
+  originalAuthorId?: string;
+  forkCount: number;
+  convertedToProjectId?: string;
+  sourceRoomId?: string;
+  viewCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 8. FOCUS SPRINTS (Solo or public 10 / 25 / 45 min sessions — zero tracking)
+// ---------------------------------------------------------------------------
+export type FocusDuration = 10 | 25 | 45;
+
+export interface FocusSprint {
+  id: string;
+  hostUserId: string;
+  hostName: string;
+  scope: 'personal' | 'public';
+  title: string;
+  taskNote: string;
+  durationMinutes: FocusDuration;
+  participantIds: string[];
+  status: 'active' | 'completed' | 'cancelled';
+  startedAt: string;
+  endsAt: string;
+  outcomesByUser: Record<string, { summary: string; completedAt: string }>;
+}
+
+// ---------------------------------------------------------------------------
+// 9. MEMBER-TO-OWNER INTEGRATION PROPOSAL (Non-spam, Owner must verify)
+// ---------------------------------------------------------------------------
+export interface OwnerIntegrationProposal {
+  id: string;
+  proposerUserId: string;
+  proposerName: string;
+  groupName: string;
+  platform: 'telegram' | 'discord';
+  note?: string;
+  proposalCode: string;
+  status: 'shared' | 'viewed' | 'accepted';
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// 10. ORGANIC GROWTH & NEXT MOVE VIEW MODELS
+// ---------------------------------------------------------------------------
+export interface NextMoveItem {
+  id: string;
+  kind: 'project_step' | 'goal_step' | 'challenge' | 'help_request' | 'exchange_match' | 'feedback' | 'idea' | 'focus_sprint' | 'skill_proof';
+  title: string;
+  subtitle: string;
+  reason: string; // Explicit "Why this appeared"
+  estimatedMinutes: 5 | 15 | 30;
+  href?: string;
+  actionTab?: string;
+  targetId?: string;
+}
+
+export interface GrowthFunnelEvent {
+  id: string;
+  userId?: string;
+  event:
+    | 'first_meaningful_action'
+    | 'room_created'
+    | 'room_visit'
+    | 'room_response'
+    | 'project_created'
+    | 'project_progressed'
+    | 'project_forked'
+    | 'challenge_created'
+    | 'challenge_forked'
+    | 'challenge_submitted'
+    | 'proof_submitted'
+    | 'feedback_created'
+    | 'feedback_replied'
+    | 'exchange_listed'
+    | 'exchange_completed'
+    | 'idea_created'
+    | 'idea_forked'
+    | 'focus_completed'
+    | 'share_clicked'
+    | 'referral_signup';
+  entityType?: string;
+  entityId?: string;
+  referrerUserId?: string;
+  createdAt: string;
+}

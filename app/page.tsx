@@ -2075,6 +2075,10 @@ export default function HomePage() {
                 <span>·</span>
               </>
             )}
+            <Link href="/discover" className="text-sky-300 hover:text-sky-200 font-semibold transition-colors">
+              {lang === 'ar' ? 'استكشف المنصة العامة' : 'Discover Public'}
+            </Link>
+            <span>·</span>
             <button
               type="button"
               onClick={() => setWorkspaceMode('privacy')}

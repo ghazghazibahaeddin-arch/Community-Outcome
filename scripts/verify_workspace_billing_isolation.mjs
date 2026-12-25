@@ -360,17 +360,19 @@ try {
   assert.equal(getCommunitySubscription(commId, scopeTgB).status, 'pending_payment');
   pass('15. Creating checkout sets pending_payment without granting Pro');
 
-  // Static SQL migration check
-  const sql20261221 = fs.readFileSync('supabase/migrations/20261221_fix_mam_rpc_distinct_and_conflict.sql', 'utf8');
-  const sql20261222 = fs.readFileSync('supabase/migrations/20261222_workspace_scoped_billing_states.sql', 'utf8');
-  assert.ok(sql20261221.includes('COUNT(DISTINCT') && sql20261221.includes('service_role'));
+  // Static SQL migration check (consolidated migration)
+  const sqlConsolidated = fs.readFileSync('supabase/migrations/20261224_consolidated_growth_and_workspace_billing.sql', 'utf8');
+  assert.ok(sqlConsolidated.includes('COUNT(DISTINCT') && sqlConsolidated.includes('service_role'));
   assert.ok(
-    sql20261222.includes('pending_payment') &&
-      sql20261222.includes('payment_verification') &&
-      sql20261222.includes('suspended') &&
-      sql20261222.includes('scope_key')
+    sqlConsolidated.includes('pending_payment') &&
+      sqlConsolidated.includes('payment_verification') &&
+      sqlConsolidated.includes('suspended') &&
+      sqlConsolidated.includes('scope_key') &&
+      sqlConsolidated.includes('ORDER BY connected_at ASC, id ASC') &&
+      sqlConsolidated.includes('REVOKE ALL ON TABLE public.%I FROM anon, authenticated') &&
+      !/DROP\s+TABLE\s+(?!IF\s+EXISTS\s+public\.workspace_migration_review)/i.test(sqlConsolidated.replace(/--.*$/gm, ''))
   );
-  pass('16. Additive reversible SQL migrations 20261221 & 20261222 verified statically');
+  pass('16. Additive reversible consolidated SQL migration 20261224 verified statically');
 
   // Test 17: Scoped Pro Studio / Experience isolation + cross-community scopeKey hijack rejection
   const proFeatures = [

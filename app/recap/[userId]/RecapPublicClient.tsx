@@ -125,7 +125,12 @@ export function RecapPublicClient({
     { label: isRtl ? 'إجابات QOTD' : 'QOTD Answered', value: data.metrics.qotdAnswered, color: 'text-cyan-300' },
     { label: isRtl ? 'تقديرات Kudos' : 'Kudos Received', value: data.metrics.kudosReceived, color: 'text-rose-300' },
     { label: isRtl ? 'شارات جديدة' : 'Badges Earned', value: data.metrics.badgesEarned, color: 'text-yellow-300' },
-    { label: isRtl ? 'مجتمعات نشطة' : 'Active Communities', value: data.metrics.activeCommunitiesCount, color: 'text-violet-300' }
+    { label: isRtl ? 'مجتمعات نشطة' : 'Active Communities', value: data.metrics.activeCommunitiesCount, color: 'text-violet-300' },
+    { label: isRtl ? 'مشاريع مفتوحة' : 'Open Projects', value: data.metrics.openProjectsProgressed ?? 0, color: 'text-sky-300' },
+    { label: isRtl ? 'إثباتات مهارة' : 'Skill Proofs', value: data.metrics.skillProofsSubmitted ?? 0, color: 'text-teal-300' },
+    { label: isRtl ? 'مشاركات تحدي' : 'Relay Entries', value: data.metrics.relaySubmissions ?? 0, color: 'text-orange-300' },
+    { label: isRtl ? 'تبادلات مكتملة' : 'Skill Exchanges', value: data.metrics.skillExchangesCompleted ?? 0, color: 'text-fuchsia-300' },
+    { label: isRtl ? 'جلسات تركيز' : 'Focus Sprints', value: data.metrics.focusSprintsCompleted ?? 0, color: 'text-lime-300' }
   ];
 
   const shareText = isRtl

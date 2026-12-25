@@ -374,11 +374,11 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const membersUsed = activeWorkspaceSummary?.mamUsed ?? activeEntitlements?.currentUsage?.membersCount ?? selectedTarget?.mamUsed ?? 0;
   const membersMax = activeWorkspaceSummary?.mamLimit ?? activeEntitlements?.maxMonthlyActiveMembers ?? selectedTarget?.mamLimit ?? (isPro ? 1000 : 100);
   const discordUsed = activeWorkspaceSummary?.discordServersUsed ?? activeEntitlements?.currentUsage?.discordServersCount ?? (community.discordConfig?.connected ? 1 : 0);
-  const discordMax = activeWorkspaceSummary?.discordServersLimit ?? activeEntitlements?.maxDiscordServers ?? (isPro ? 5 : 1);
+  const discordMax = activeWorkspaceSummary?.discordServersLimit ?? activeEntitlements?.maxDiscordServers ?? 1;
   const telegramUsed = activeWorkspaceSummary?.telegramGroupsUsed ?? activeEntitlements?.currentUsage?.telegramGroupsCount ?? (community.telegramConfig?.connected ? 1 : 0);
-  const telegramMax = activeWorkspaceSummary?.telegramGroupsLimit ?? activeEntitlements?.maxTelegramGroups ?? (isPro ? 5 : 1);
+  const telegramMax = activeWorkspaceSummary?.telegramGroupsLimit ?? activeEntitlements?.maxTelegramGroups ?? 1;
   const communitiesUsed = activeWorkspaceSummary?.communitiesUsed ?? activeEntitlements?.currentUsage?.communitiesCount ?? (ownedCommunities.length || 1);
-  const communitiesMax = activeWorkspaceSummary?.communitiesLimit ?? activeEntitlements?.maxCommunities ?? (isPro ? 10 : 1);
+  const communitiesMax = activeWorkspaceSummary?.communitiesLimit ?? activeEntitlements?.maxCommunities ?? 1;
 
   const proPriceLabel =
     livePricing.priceSource === 'whop_live'
@@ -1175,28 +1175,14 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     <button
                       type="button"
                       disabled={isSavingMode}
-                      onClick={() => {
-                        if (!isPro) {
-                          setBillingStatusNote(
-                            isRtl
-                              ? 'تعدد المجتمعات المنفصلة يتطلب باقة Community Pro. قم بالترقية أدناه أو أبقِ الأهداف في مجتمع موحد.'
-                              : 'Multiple separate communities require Community Pro. Upgrade below or use Unified Community mode.'
-                          );
-                          return;
-                        }
-                        void handleToggleCommunityMode('separate');
-                      }}
+                      onClick={() => void handleToggleCommunityMode('separate')}
                       className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold ${
                         effectiveWorkspace?.communityMode === 'separate'
                           ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                          : !isPro
-                            ? 'border-slate-800 bg-slate-900/60 text-slate-400'
-                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                          : 'border-slate-700 bg-slate-900 text-slate-300'
                       }`}
                     >
-                      {isRtl
-                        ? `مجتمعات منفصلة${isPro ? '' : ' (Pro)'}`
-                        : `Separate Communities${isPro ? '' : ' (Pro)'}`}
+                      {isRtl ? 'مجتمعات منفصلة (اشتراك مستقل لكل مساحة)' : 'Separate Workspaces (Independent Billing)'}
                     </button>
                   </div>
                 </div>
@@ -1220,8 +1206,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     </div>
                     <p className="text-[11px] text-slate-400">
                       {isRtl
-                        ? `اختر مجموعات تيلغرام (الحد ${telegramMax}) وخوادم ديسكورد (الحد ${discordMax}) التي تبقى نشطة؛ الاتصالات الإضافية تتوقف مؤقتاً دون حذف أي بيانات.`
-                        : `Select which Telegram groups (max ${telegramMax}) and Discord servers (max ${discordMax}) remain active; extras stay paused without deleting data.`}
+                        ? 'كل مجموعة تيلغرام وكل خادم ديسكورد يمتلك مساحة عمل مجانية مستقلة واشتراكاً مستقلاً بالكامل؛ ترقية مساحة لا تفتح مساحة أخرى أبداً.'
+                        : 'Each Telegram group and Discord server runs as its own independent workspace with its own Free/Pro subscription; upgrading one workspace never unlocks another.'}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {ownedTelegramGroups.map((g) => {
