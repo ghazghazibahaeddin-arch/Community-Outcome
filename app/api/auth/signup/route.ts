@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { registerUser, createSession, setSessionCookie } from '@/lib/services/auth';
 import { dbOperations, ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
@@ -6,6 +7,7 @@ import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
 import { safeParseJsonBody } from '@/lib/services/validation';
 import { recordRoomReferralSignup } from '@/lib/services/growthEngineService';
+import { attributeReferralSignup } from '@/lib/services/personalEconomyService';
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
@@ -32,7 +34,10 @@ export async function POST(req: NextRequest, _context?: any) {
       return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
     }
     const { email, password, name, bio, acceptedPolicies, roomId, ref } = parsedBody.data;
-    const hasRoomAttribution = Boolean(typeof roomId === 'string' && roomId.trim().length > 0);
+    const hasRoomAttribution = Boolean(
+      (typeof roomId === 'string' && roomId.trim().length > 0) ||
+      (typeof ref === 'string' && ref.trim().length > 0)
+    );
     await ensureDatabaseHydrated(env, hasRoomAttribution ? undefined : { scope: 'auth' });
 
     if (acceptedPolicies === false) {
@@ -70,6 +75,20 @@ export async function POST(req: NextRequest, _context?: any) {
         recordRoomReferralSignup(roomId.trim(), regResult.user.id, typeof ref === 'string' ? ref.trim() : undefined);
       } catch {
         // non-fatal attribution tracking
+      }
+    }
+    if ((typeof ref === 'string' && ref.trim()) || (typeof roomId === 'string' && roomId.trim())) {
+      try {
+        const ua = req.headers.get('user-agent') || '';
+        const deviceSignalHash = crypto.createHash('sha256').update(`${clientIp}|${ua}`).digest('hex').slice(0, 24);
+        attributeReferralSignup({
+          referrerUserId: typeof ref === 'string' ? ref.trim() : undefined,
+          referredUserId: regResult.user.id,
+          roomId: typeof roomId === 'string' ? roomId.trim() : undefined,
+          deviceSignalHash
+        });
+      } catch {
+        // non-fatal referral attribution
       }
     }
 

@@ -673,6 +673,123 @@ CREATE INDEX IF NOT EXISTS idx_growth_events_event_created ON public.growth_even
 CREATE INDEX IF NOT EXISTS idx_growth_events_user ON public.growth_events (user_id) WHERE user_id IS NOT NULL;
 
 -- =============================================================================
+-- SECTION 3B: PERSONAL LIMITS, CREDITS WALLET, BOOST, REFERRALS & STORAGE
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.personal_limits_configs (
+  id TEXT PRIMARY KEY DEFAULT 'default' CHECK (id = 'default'),
+  active_open_projects INTEGER NOT NULL DEFAULT 3 CHECK (active_open_projects >= 0),
+  new_open_rooms_per_month INTEGER NOT NULL DEFAULT 2 CHECK (new_open_rooms_per_month >= 0),
+  active_open_rooms INTEGER NOT NULL DEFAULT 2 CHECK (active_open_rooms >= 0),
+  max_responses_per_room INTEGER NOT NULL DEFAULT 30 CHECK (max_responses_per_room >= 1),
+  challenges_created_per_month INTEGER NOT NULL DEFAULT 2 CHECK (challenges_created_per_month >= 0),
+  challenge_participations_per_month INTEGER NOT NULL DEFAULT 10 CHECK (challenge_participations_per_month >= 0),
+  active_exchange_offers INTEGER NOT NULL DEFAULT 1 CHECK (active_exchange_offers >= 0),
+  active_exchange_needs INTEGER NOT NULL DEFAULT 1 CHECK (active_exchange_needs >= 0),
+  new_exchange_proposals_per_month INTEGER NOT NULL DEFAULT 5 CHECK (new_exchange_proposals_per_month >= 0),
+  skill_proof_submissions_per_month INTEGER NOT NULL DEFAULT 2 CHECK (skill_proof_submissions_per_month >= 0),
+  weekly_story_per_week INTEGER NOT NULL DEFAULT 1 CHECK (weekly_story_per_week >= 0),
+  personal_storage_bytes BIGINT NOT NULL DEFAULT 104857600 CHECK (personal_storage_bytes >= 0),
+  max_file_size_bytes BIGINT NOT NULL DEFAULT 10485760 CHECK (max_file_size_bytes >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS public.credit_pricing_configs (
+  id TEXT PRIMARY KEY DEFAULT 'default' CHECK (id = 'default'),
+  tiers JSONB NOT NULL DEFAULT '{"light":1,"medium":5,"heavy":10}'::jsonb,
+  operations JSONB NOT NULL DEFAULT '{"project_deep_analytics":"light","skill_proof_readiness_audit":"medium","weekly_story_full_export":"heavy"}'::jsonb,
+  boost_daily_spend_limit INTEGER NOT NULL DEFAULT 20 CHECK (boost_daily_spend_limit >= 1),
+  referral_reward_credits INTEGER NOT NULL DEFAULT 100 CHECK (referral_reward_credits >= 0),
+  referral_reward_boost_days INTEGER NOT NULL DEFAULT 7 CHECK (referral_reward_boost_days >= 1),
+  referral_cooldown_days INTEGER NOT NULL DEFAULT 60 CHECK (referral_cooldown_days >= 1),
+  qualified_referrals_required INTEGER NOT NULL DEFAULT 5 CHECK (qualified_referrals_required >= 1),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS public.personal_usage_ledger (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  metric TEXT NOT NULL,
+  period_key TEXT NOT NULL,
+  entity_id TEXT,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  bytes BIGINT CHECK (bytes IS NULL OR bytes >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_personal_usage_user_metric_period ON public.personal_usage_ledger (user_id, metric, period_key);
+
+CREATE TABLE IF NOT EXISTS public.credit_transactions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('grant', 'reserve', 'commit', 'refund', 'expire')),
+  status TEXT NOT NULL CHECK (status IN ('granted', 'reserved', 'committed', 'refunded', 'expired')),
+  source TEXT NOT NULL,
+  related_action TEXT,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  meta JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS idx_credit_transactions_user_created ON public.credit_transactions (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_credit_transactions_expiry ON public.credit_transactions (expires_at) WHERE expires_at IS NOT NULL AND status = 'granted';
+
+CREATE TABLE IF NOT EXISTS public.personal_boosts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('referral_reward', 'admin')),
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  credits_granted INTEGER NOT NULL DEFAULT 0 CHECK (credits_granted >= 0),
+  daily_credit_limit INTEGER NOT NULL DEFAULT 20 CHECK (daily_credit_limit >= 1),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired')),
+  reward_cycle_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_personal_boosts_user_status ON public.personal_boosts (user_id, status, expires_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.qualified_referrals (
+  id TEXT PRIMARY KEY,
+  referrer_user_id TEXT NOT NULL,
+  referred_user_id TEXT NOT NULL UNIQUE, -- Immutable 1:1 attribution
+  room_id TEXT,
+  email_normalized TEXT,
+  identity_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE,
+  meaningful_action_completed BOOLEAN NOT NULL DEFAULT FALSE,
+  meaningful_action_type TEXT,
+  device_signal_hash TEXT,
+  duplicate_flag BOOLEAN NOT NULL DEFAULT FALSE,
+  self_referral_flag BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'qualified', 'disqualified')),
+  disqualification_reason TEXT,
+  reward_cycle_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  qualified_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_qualified_referrals_referrer_status ON public.qualified_referrals (referrer_user_id, status);
+
+CREATE TABLE IF NOT EXISTS public.personal_storage_files (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  project_id TEXT,
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size_bytes BIGINT NOT NULL CHECK (size_bytes > 0),
+  url TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_personal_storage_files_user ON public.personal_storage_files (user_id, created_at DESC);
+
+-- =============================================================================
 -- SECTION 4: WORKSPACE BINDING UNIQUENESS & DUPLICATE QUARANTINE TABLE
 -- =============================================================================
 
@@ -759,6 +876,13 @@ BEGIN
     'focus_sprints',
     'owner_integration_proposals',
     'growth_events',
+    'personal_limits_configs',
+    'credit_pricing_configs',
+    'personal_usage_ledger',
+    'credit_transactions',
+    'personal_boosts',
+    'qualified_referrals',
+    'personal_storage_files',
     'workspace_migration_review'
   ]
   LOOP

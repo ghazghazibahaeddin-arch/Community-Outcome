@@ -26,6 +26,7 @@ import {
   getWhopProPlanId,
   MAX_COMMUNITIES_FREE,
   MAX_COMMUNITIES_PRO,
+  MAX_FREE_WORKSPACES_PER_OWNER,
   PLAN_DEFINITIONS,
   PRO_PLAN_PRICE_USD,
   WHOP_PRO_CHECKOUT_URL,
@@ -37,8 +38,36 @@ export {
   PRO_PLAN_PRICE_USD,
   PLAN_DEFINITIONS,
   MAX_COMMUNITIES_FREE,
-  MAX_COMMUNITIES_PRO
+  MAX_COMMUNITIES_PRO,
+  MAX_FREE_WORKSPACES_PER_OWNER
 };
+
+export function countOwnerFreeWorkspaces(ownerUserId: string): {
+  freeCount: number;
+  proCount: number;
+  targets: BillingTargetSummary[];
+  freeScopeKeys: string[];
+} {
+  const allTargets = getBillingTargetsForOwner(ownerUserId).filter((t) => !t.paused);
+  const commIdsWithPlatformTarget = new Set(
+    allTargets
+      .filter((t) => t.platform === 'telegram' || t.platform === 'discord')
+      .map((t) => t.communityId)
+  );
+  // Count each active platform workspace (Telegram group / Discord server) once,
+  // plus standalone communities that have zero active platform targets.
+  const effectiveTargets = allTargets.filter(
+    (t) => t.platform !== 'community' || !commIdsWithPlatformTarget.has(t.communityId)
+  );
+  const proTargets = effectiveTargets.filter((t) => t.tier === 'pro' && t.status === 'active');
+  const freeTargets = effectiveTargets.filter((t) => !(t.tier === 'pro' && t.status === 'active'));
+  return {
+    freeCount: freeTargets.length,
+    proCount: proTargets.length,
+    targets: effectiveTargets,
+    freeScopeKeys: freeTargets.map((t) => t.scopeKey)
+  };
+}
 
 function appendUrlParams(baseUrl: string, params: Record<string, string | undefined>): string {
   try {
@@ -1282,7 +1311,24 @@ export function verifyCommunityEntitlement(
     case 'discord_server_connect':
     case 'telegram_group_connect':
     case 'create_community': {
-      // Every Telegram group, Discord server, and community operates as its own independent workspace & subscription.
+      // Strict Policy: Max 1 Free Community Workspace per owner account.
+      // Additional Telegram groups, Discord servers, or separate communities require their own
+      // independent paid Community Pro subscription (never borrowed from another workspace).
+      if (ownerUserId) {
+        const requestedScope = options?.scopeKey?.trim();
+        const { freeCount, targets } = countOwnerFreeWorkspaces(ownerUserId);
+        const alreadyExists = requestedScope
+          ? targets.some((t) => t.scopeKey === requestedScope)
+          : false;
+        if (!alreadyExists && !isPro && freeCount >= MAX_FREE_WORKSPACES_PER_OWNER) {
+          return {
+            allowed: false,
+            currentTier: effectiveTier,
+            upgradeUrl,
+            reason: `Free workspace limit reached (${MAX_FREE_WORKSPACES_PER_OWNER} Free Community Workspace per owner account). Additional workspaces require their own independent Community Pro subscription.`
+          };
+        }
+      }
       return { allowed: true, currentTier: effectiveTier };
     }
 

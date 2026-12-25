@@ -452,3 +452,139 @@ export interface GrowthFunnelEvent {
   referrerUserId?: string;
   createdAt: string;
 }
+
+// ---------------------------------------------------------------------------
+// 11. PERSONAL FREE LIMITS, USAGE LEDGER, CREDITS & REFERRAL BOOST ENGINE
+// Strict 4-scope separation: Personal Space | Public Platform | Community Workspace | Credits & Rewards
+// ---------------------------------------------------------------------------
+export type CreditPricingTier = 'light' | 'medium' | 'heavy';
+
+export type PaidPersonalOperationKey =
+  | 'project_deep_analytics'
+  | 'skill_proof_readiness_audit'
+  | 'weekly_story_full_export';
+
+export type PersonalUsageMetricKey =
+  | 'active_open_projects'
+  | 'new_open_rooms_monthly'
+  | 'active_open_rooms'
+  | 'room_valid_responses'
+  | 'challenges_created_monthly'
+  | 'challenge_participations_monthly'
+  | 'active_exchange_offers'
+  | 'active_exchange_needs'
+  | 'new_exchange_proposals_monthly'
+  | 'skill_proof_submissions_monthly'
+  | 'weekly_story_weekly'
+  | 'personal_storage_bytes';
+
+export interface PersonalLimitsConfig {
+  id: 'default';
+  activeOpenProjects: number;
+  newOpenRoomsPerMonth: number;
+  activeOpenRooms: number;
+  maxResponsesPerRoom: number;
+  challengesCreatedPerMonth: number;
+  challengeParticipationsPerMonth: number;
+  activeExchangeOffers: number;
+  activeExchangeNeeds: number;
+  newExchangeProposalsPerMonth: number;
+  skillProofSubmissionsPerMonth: number;
+  weeklyStoryPerWeek: number;
+  personalStorageBytes: number;
+  maxFileSizeBytes: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface CreditPricingConfig {
+  id: 'default';
+  tiers: Record<CreditPricingTier, number>;
+  operations: Record<PaidPersonalOperationKey, CreditPricingTier>;
+  boostDailySpendLimit: number;
+  referralRewardCredits: number;
+  referralRewardBoostDays: number;
+  referralCooldownDays: number;
+  qualifiedReferralsRequired: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface PersonalUsageLedgerEntry {
+  id: string;
+  userId: string;
+  metric: PersonalUsageMetricKey;
+  periodKey: string; // 'YYYY-MM', 'YYYY-Www', or 'lifetime' / roomId for room_valid_responses
+  entityId?: string;
+  idempotencyKey: string;
+  bytes?: number;
+  createdAt: string;
+}
+
+export interface CreditTransaction {
+  id: string;
+  userId: string;
+  amount: number; // positive integer for grant/refund/expire(released), negative for reserve/commit delta tracking
+  type: 'grant' | 'reserve' | 'commit' | 'refund' | 'expire';
+  status: 'granted' | 'reserved' | 'committed' | 'refunded' | 'expired';
+  source: string;
+  relatedAction?: string;
+  idempotencyKey: string;
+  expiresAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  meta?: Record<string, any>;
+}
+
+export interface PersonalBoostRecord {
+  id: string;
+  userId: string;
+  source: 'referral_reward' | 'admin';
+  startedAt: string;
+  expiresAt: string;
+  creditsGranted: number;
+  dailyCreditLimit: number;
+  status: 'active' | 'expired';
+  rewardCycleId?: string;
+}
+
+export interface QualifiedReferralRecord {
+  id: string;
+  referrerUserId: string;
+  referredUserId: string; // Immutable 1:1 attribution
+  roomId?: string;
+  emailNormalized?: string;
+  identityVerified: boolean;
+  onboardingCompleted: boolean;
+  meaningfulActionCompleted: boolean;
+  meaningfulActionType?: string;
+  deviceSignalHash?: string;
+  duplicateFlag: boolean;
+  selfReferralFlag: boolean;
+  status: 'pending' | 'qualified' | 'disqualified';
+  disqualificationReason?: string;
+  rewardCycleId?: string;
+  createdAt: string;
+  qualifiedAt?: string;
+  updatedAt: string;
+}
+
+export interface PersonalStorageFileMeta {
+  id: string;
+  userId: string;
+  projectId?: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  url?: string;
+  createdAt: string;
+}
+
+export interface QuotaMetricSummary {
+  used: number;
+  limit: number;
+  remaining: number;
+  period: 'active' | 'monthly' | 'weekly' | 'bytes';
+  resetAt: string | null;
+}
+

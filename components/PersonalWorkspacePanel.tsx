@@ -18,6 +18,7 @@ import {
 } from '@/lib/types';
 import { PersonalActionHubSections } from './PersonalActionHubSections';
 import { GrowthEngineHub } from './GrowthEngineHub';
+import { PersonalEconomyPanel } from './PersonalEconomyPanel';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import {
   CheckCircle2,
@@ -317,6 +318,12 @@ export const PersonalWorkspacePanel: React.FC<PersonalWorkspacePanelProps> = ({
         currentUser={currentUser}
         lang={lang}
         onRefreshParent={onRefresh}
+      />
+
+      {/* PERSONAL LIMITS, CREDITS WALLET & REFERRAL REWARDS */}
+      <PersonalEconomyPanel
+        lang={lang}
+        currentUserId={currentUser.id}
       />
 
       {/* SECTION 1: PERSONAL GOALS */}

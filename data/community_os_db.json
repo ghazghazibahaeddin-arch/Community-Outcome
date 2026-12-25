@@ -9647,6 +9647,24 @@
       "billingInterval": "month",
       "createdAt": "2026-12-23T13:40:33.348Z",
       "updatedAt": "2026-12-23T13:40:33.348Z"
+    },
+    {
+      "id": "sub_free_comm_b1",
+      "communityId": "comm_b1",
+      "scopeKey": "community:comm_b1",
+      "scopePlatform": "community",
+      "scopeLabel": "Owner B TG Group",
+      "tier": "free",
+      "status": "active",
+      "provider": "manual",
+      "currentPeriodStart": "2026-12-25T04:08:52.754Z",
+      "currentPeriodEnd": "2027-12-25T04:08:52.754Z",
+      "cancelAtPeriodEnd": false,
+      "amountUsd": 0,
+      "currency": "USD",
+      "billingInterval": "month",
+      "createdAt": "2026-12-25T04:08:52.754Z",
+      "updatedAt": "2026-12-25T04:08:52.754Z"
     }
   ],
   "webhookEvents": [
@@ -10104,6 +10122,19 @@
       "connectedBy": "usr_disc_1795294096905",
       "connectedAt": "2026-11-21T20:48:16.905Z",
       "lastVerifiedAt": "2026-11-21T20:48:16.905Z"
+    },
+    {
+      "id": "cc_tg_-100555111",
+      "communityId": "comm_b1",
+      "platform": "telegram",
+      "externalChatId": "-100555111",
+      "externalChatName": "Owner B TG",
+      "connectionStatus": "connected_and_verified",
+      "botInstalled": true,
+      "permissionsVerified": true,
+      "connectedBy": "u_owner_b",
+      "connectedAt": "2026-12-24T12:00:00.000Z",
+      "lastVerifiedAt": "2026-12-24T12:00:00.000Z"
     }
   ],
   "externalMemberships": [
@@ -12621,5 +12652,264 @@
   "customBadges": [],
   "earnedBadges": [],
   "memberExperiencePrefs": [],
-  "meetMatches": []
+  "meetMatches": [],
+  "personalLimitsConfigs": [],
+  "creditPricingConfigs": [],
+  "personalUsageLedger": [],
+  "creditTransactions": [],
+  "personalBoosts": [],
+  "qualifiedReferrals": [],
+  "personalStorageFiles": [],
+  "openProjects": [],
+  "openRooms": [],
+  "skillProofs": [],
+  "skillExchangeListings": [],
+  "skillExchangeMatches": [],
+  "relayChallenges": [],
+  "feedbackRequests": [],
+  "ideaEntries": [],
+  "focusSprints": [],
+  "ownerIntegrationProposals": [],
+  "growthEvents": [
+    {
+      "id": "gev_1798171732438_4f9bbd",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.438Z"
+    },
+    {
+      "id": "gev_1798171732432_55bb12",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.432Z"
+    },
+    {
+      "id": "gev_1798171732427_2c0729",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.427Z"
+    },
+    {
+      "id": "gev_1798171732422_1c1d5f",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.422Z"
+    },
+    {
+      "id": "gev_1798171732416_604df6",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.416Z"
+    },
+    {
+      "id": "gev_1798171732408_53a803",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.408Z"
+    },
+    {
+      "id": "gev_1798171732403_c1e834",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.403Z"
+    },
+    {
+      "id": "gev_1798171732398_b4c8e9",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.398Z"
+    },
+    {
+      "id": "gev_1798171732393_d8c05b",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.393Z"
+    },
+    {
+      "id": "gev_1798171732388_435529",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.388Z"
+    },
+    {
+      "id": "gev_1798171732384_b5d8e3",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.384Z"
+    },
+    {
+      "id": "gev_1798171732379_4677e2",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.379Z"
+    },
+    {
+      "id": "gev_1798171732375_a58e35",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.375Z"
+    },
+    {
+      "id": "gev_1798171732369_4d5b5e",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.369Z"
+    },
+    {
+      "id": "gev_1798171732364_ddabbb",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.364Z"
+    },
+    {
+      "id": "gev_1798171732358_d02055",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.358Z"
+    },
+    {
+      "id": "gev_1798171732353_2b58a0",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.353Z"
+    },
+    {
+      "id": "gev_1798171732347_59fc43",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.347Z"
+    },
+    {
+      "id": "gev_1798171732342_b618b0",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.342Z"
+    },
+    {
+      "id": "gev_1798171732336_cbf2f4",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.336Z"
+    },
+    {
+      "id": "gev_1798171732331_da4ceb",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.331Z"
+    },
+    {
+      "id": "gev_1798171732326_255df4",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.326Z"
+    },
+    {
+      "id": "gev_1798171732322_ffb5fa",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.322Z"
+    },
+    {
+      "id": "gev_1798171732313_8df7a8",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.313Z"
+    },
+    {
+      "id": "gev_1798171732309_ea7226",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.309Z"
+    },
+    {
+      "id": "gev_1798171732304_aca948",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.304Z"
+    },
+    {
+      "id": "gev_1798171732300_a81455",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.300Z"
+    },
+    {
+      "id": "gev_1798171732295_18e046",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.295Z"
+    },
+    {
+      "id": "gev_1798171732290_a1ab8d",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.290Z"
+    },
+    {
+      "id": "gev_1798171732286_011bee",
+      "event": "room_response",
+      "entityType": "room",
+      "entityId": "rm_1798171732271_81e695",
+      "referrerUserId": "u_a",
+      "createdAt": "2026-12-25T04:08:52.286Z"
+    }
+  ]
 }

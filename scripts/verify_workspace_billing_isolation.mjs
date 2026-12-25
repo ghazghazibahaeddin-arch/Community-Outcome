@@ -319,11 +319,17 @@ try {
   assert.ok(!histTgB.some((h) => h.eventId === 'evt_iso_tga_paid_1'));
   pass('12. Scoped payment history isolates events strictly per workspace');
 
-  // Test 13: Connecting additional TG/DC workspaces allowed independently
-  assert.equal(verifyCommunityEntitlement(commId, 'telegram_group_connect', '-1009911099').allowed, true);
-  assert.equal(verifyCommunityEntitlement(commId, 'discord_server_connect', '991122334455667788').allowed, true);
-  assert.equal(verifyCommunityEntitlement(commId, 'create_community').allowed, true);
-  pass('13. Additional TG groups, DC servers & communities allowed as independent Free workspaces');
+  // Test 13: Max 1 Free Community Workspace per owner account (extra unsubscribed workspaces require their own independent Pro plan)
+  // At this point in the suite, scopeTgA and scopeDcA are Pro, and scopeTgB is the owner's 1 Free workspace.
+  assert.equal(verifyCommunityEntitlement(commId, 'telegram_group_connect', undefined, { scopeKey: scopeTgA }).allowed, true);
+  assert.equal(verifyCommunityEntitlement(commId, 'discord_server_connect', undefined, { scopeKey: scopeDcA }).allowed, true);
+  assert.equal(verifyCommunityEntitlement(commId, 'telegram_group_connect', undefined, { scopeKey: scopeTgB }).allowed, true);
+  const secondFreeCheck = verifyCommunityEntitlement(commId, 'telegram_group_connect', undefined, { scopeKey: 'telegram:-1009911099' });
+  assert.equal(secondFreeCheck.allowed, false);
+  assert.ok(secondFreeCheck.upgradeUrl && secondFreeCheck.upgradeUrl.includes('custom_scope_key='));
+  const secondFreeDcCheck = verifyCommunityEntitlement(commId, 'discord_server_connect', undefined, { scopeKey: 'discord:991122334455667788' });
+  assert.equal(secondFreeDcCheck.allowed, false);
+  pass('13. Max 1 Free workspace per owner enforced; Pro workspaces do NOT grant free extra slots');
 
   // Test 14: MAM quota strictly isolated per workspace
   const mamDc = await trackWorkspaceMonthlyActiveMember({

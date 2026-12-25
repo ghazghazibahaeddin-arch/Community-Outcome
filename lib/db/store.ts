@@ -113,7 +113,14 @@ import {
   IdeaEntry,
   FocusSprint,
   OwnerIntegrationProposal,
-  GrowthFunnelEvent
+  GrowthFunnelEvent,
+  PersonalLimitsConfig,
+  CreditPricingConfig,
+  PersonalUsageLedgerEntry,
+  CreditTransaction,
+  PersonalBoostRecord,
+  QualifiedReferralRecord,
+  PersonalStorageFileMeta
 } from '../types';
 
 export interface DatabaseSchema {
@@ -156,6 +163,13 @@ export interface DatabaseSchema {
   focusSprints?: FocusSprint[];
   ownerIntegrationProposals?: OwnerIntegrationProposal[];
   growthEvents?: GrowthFunnelEvent[];
+  personalLimitsConfigs?: PersonalLimitsConfig[];
+  creditPricingConfigs?: CreditPricingConfig[];
+  personalUsageLedger?: PersonalUsageLedgerEntry[];
+  creditTransactions?: CreditTransaction[];
+  personalBoosts?: PersonalBoostRecord[];
+  qualifiedReferrals?: QualifiedReferralRecord[];
+  personalStorageFiles?: PersonalStorageFileMeta[];
   knowledge: KnowledgeArticle[];
   sourceCards: TrustedSourceCard[];
   links: CommunityLink[];
@@ -1503,6 +1517,13 @@ function getInitialSeedData(): DatabaseSchema {
     focusSprints: [],
     ownerIntegrationProposals: [],
     growthEvents: [],
+    personalLimitsConfigs: [],
+    creditPricingConfigs: [],
+    personalUsageLedger: [],
+    creditTransactions: [],
+    personalBoosts: [],
+    qualifiedReferrals: [],
+    personalStorageFiles: [],
     knowledge,
     sourceCards,
     links,
@@ -1604,6 +1625,13 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     focusSprints: [],
     ownerIntegrationProposals: [],
     growthEvents: [],
+    personalLimitsConfigs: [],
+    creditPricingConfigs: [],
+    personalUsageLedger: [],
+    creditTransactions: [],
+    personalBoosts: [],
+    qualifiedReferrals: [],
+    personalStorageFiles: [],
     knowledge: [],
     sourceCards: [],
     links: [],
@@ -1954,6 +1982,13 @@ export async function ensureDatabaseHydrated(
         if (remote.focusSprints?.length) db.focusSprints = mergeById(db.focusSprints || [], remote.focusSprints, 'id');
         if (remote.ownerIntegrationProposals?.length) db.ownerIntegrationProposals = mergeById(db.ownerIntegrationProposals || [], remote.ownerIntegrationProposals, 'id');
         if (remote.growthEvents?.length) db.growthEvents = mergeById(db.growthEvents || [], remote.growthEvents, 'id');
+        if (remote.personalLimitsConfigs?.length) db.personalLimitsConfigs = mergeById(db.personalLimitsConfigs || [], remote.personalLimitsConfigs, 'id');
+        if (remote.creditPricingConfigs?.length) db.creditPricingConfigs = mergeById(db.creditPricingConfigs || [], remote.creditPricingConfigs, 'id');
+        if (remote.personalUsageLedger?.length) db.personalUsageLedger = mergeById(db.personalUsageLedger || [], remote.personalUsageLedger, 'id');
+        if (remote.creditTransactions?.length) db.creditTransactions = mergeById(db.creditTransactions || [], remote.creditTransactions, 'id');
+        if (remote.personalBoosts?.length) db.personalBoosts = mergeById(db.personalBoosts || [], remote.personalBoosts, 'id');
+        if (remote.qualifiedReferrals?.length) db.qualifiedReferrals = mergeById(db.qualifiedReferrals || [], remote.qualifiedReferrals, 'id');
+        if (remote.personalStorageFiles?.length) db.personalStorageFiles = mergeById(db.personalStorageFiles || [], remote.personalStorageFiles, 'id');
         if (remote.knowledge?.length) db.knowledge = mergeById(db.knowledge, remote.knowledge, 'id');
         if (remote.sourceCards?.length) db.sourceCards = mergeById(db.sourceCards, remote.sourceCards, 'id');
         if (remote.links?.length) db.links = mergeById(db.links, remote.links, 'id');
@@ -2528,6 +2563,10 @@ export const dbOperations = {
       feedbackRequests: (db.feedbackRequests || []).filter(f => f.ownerId === userId),
       ideaEntries: (db.ideaEntries || []).filter(i => i.authorId === userId),
       focusSprints: (db.focusSprints || []).filter(s => s.participantIds.includes(userId)),
+      personalUsageLedger: (db.personalUsageLedger || []).filter(e => e.userId === userId),
+      creditTransactions: (db.creditTransactions || []).filter(t => t.userId === userId),
+      personalBoosts: (db.personalBoosts || []).filter(b => b.userId === userId),
+      personalStorageFiles: (db.personalStorageFiles || []).filter(f => f.userId === userId),
       disputes: db.disputes.filter(d => d.filedById === userId),
       notifications: db.notifications.filter(n => n.userId === userId)
     };

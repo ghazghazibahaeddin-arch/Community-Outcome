@@ -365,6 +365,12 @@ try {
     assert.equal(forked.ok, true);
     assert.equal(forked.idea.originalAuthorId, u1);
 
+    const u1Active = (getDatabase().openProjects || []).find(
+      (p) => p.ownerId === u1 && (p.status === 'active' || p.status === 'seeking_help')
+    );
+    if (u1Active) {
+      updateOpenProject(u1, u1Active.id, { status: 'archived' });
+    }
     const conv = convertIdeaToProject(u1, idea.idea.id);
     assert.equal(conv.ok, true);
     assert.equal(conv.project.sourceIdeaId, idea.idea.id);

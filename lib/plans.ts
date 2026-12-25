@@ -34,6 +34,7 @@ export const WHOP_PRO_PRODUCT_URL =
 /** Unverified fallback price used only when live Whop API credentials are absent. Never claimed as verified live Whop pricing. */
 export const PRO_PLAN_PRICE_USD = 15;
 export const MAX_COMMUNITIES_FREE = 1;
+export const MAX_FREE_WORKSPACES_PER_OWNER = 1;
 export const MAX_COMMUNITIES_PRO = 10;
 
 /**

@@ -22,6 +22,8 @@ import {
   trackMonthlyActiveMemberForCommunity,
   verifyCommunityEntitlement,
   trackReferralEvent,
+  countOwnerFreeWorkspaces,
+  MAX_FREE_WORKSPACES_PER_OWNER,
   MEMBER_CAPACITY_MESSAGE,
   WHOP_PRO_CHECKOUT_URL
 } from '@/lib/services/subscriptionService';
@@ -1394,8 +1396,23 @@ export async function POST(req: NextRequest, _context?: any) {
               newNeeded += 1;
             }
           }
-          // Independent workspaces are always allowed on Free; each workspace has its own
-          // independent subscription and MAM cap (never inherited from another workspace).
+          // Strict Policy: Max 1 Free Community Workspace per owner account.
+          // Additional separate workspaces require their own independent paid subscription
+          // (never borrowed from another workspace's Pro plan).
+          if (newNeeded > 0) {
+            const { freeCount } = countOwnerFreeWorkspaces(actorId);
+            if (freeCount + newNeeded > MAX_FREE_WORKSPACES_PER_OWNER) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  code: 'free_workspace_limit_reached',
+                  error: `Free accounts can run at most ${MAX_FREE_WORKSPACES_PER_OWNER} Free Community Workspace. Each additional Telegram group, Discord server, or separate community requires its own independent Community Pro subscription.`,
+                  upgradeUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`
+                },
+                { status: 402 }
+              );
+            }
+          }
         }
 
         const defaultCategories = [
@@ -3309,15 +3326,16 @@ export async function POST(req: NextRequest, _context?: any) {
         const mode = payload.communityMode === 'separate' ? 'separate' : 'unified';
         const owned = db.communities.filter((c) => c.ownerId === actorId);
         if (mode === 'separate' && owned.length > 1) {
-          const summary = getBillingWorkspaceSummary(actorId);
-          if (summary.effectiveTier !== 'pro') {
+          const { freeCount } = countOwnerFreeWorkspaces(actorId);
+          if (freeCount > MAX_FREE_WORKSPACES_PER_OWNER) {
             return NextResponse.json(
               {
                 success: false,
-                error: 'Multiple separate communities require Community Pro.',
+                code: 'free_workspace_limit_reached',
+                error: `Free accounts can run at most ${MAX_FREE_WORKSPACES_PER_OWNER} Free Community Workspace. Each additional separate community requires its own independent Community Pro subscription.`,
                 upgradeUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`
               },
-              { status: 403 }
+              { status: 402 }
             );
           }
         }

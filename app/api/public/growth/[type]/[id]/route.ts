@@ -97,15 +97,44 @@ export async function POST(
     return NextResponse.json({ success: true, shareClicks: shareRes.shareClicks });
   }
 
-  const ua = req.headers.get('user-agent') || '';
+  const ua = (req.headers.get('user-agent') || '').slice(0, 240);
+  const acceptLang = (req.headers.get('accept-language') || '').slice(0, 120);
+  // Server-derived guest fingerprint (never trust client-supplied guestToken, and do NOT let deleting cookies or opening incognito reset limits)
+  const networkFingerprint = crypto
+    .createHash('sha256')
+    .update(`room:${id}|ip:${clientIp}|ua:${ua}|lang:${acceptLang}`)
+    .digest('hex')
+    .slice(0, 32);
   const cookieToken = req.cookies.get('cos_guest_voter')?.value;
-  const effectiveGuestToken =
-    parsed.data.guestToken ||
-    cookieToken ||
-    crypto.createHash('sha256').update(`${clientIp}:${ua}`).digest('hex').slice(0, 32);
+  // Combine cookie signal with server fingerprint so neither clearing cookies nor forging headers alone bypasses limits
+  const effectiveGuestToken = networkFingerprint;
 
   let res: any;
   if (parsed.data.action === 'vote') {
+    if (!authUser) {
+      const voteRl = await checkRateLimitAsync(
+        { key: `guest_vote_fp:${id}:${networkFingerprint}`, limit: 1, windowMs: 30 * 24 * 60 * 60_000 },
+        env
+      );
+      if (!voteRl.allowed) {
+        return NextResponse.json(
+          { success: false, error: 'You have already voted in this Open Room from this browser/network. Sign in for verified participation.' },
+          { status: 409 }
+        );
+      }
+      if (cookieToken) {
+        const cookieRl = await checkRateLimitAsync(
+          { key: `guest_vote_ck:${id}:${cookieToken.slice(0, 48)}`, limit: 1, windowMs: 30 * 24 * 60 * 60_000 },
+          env
+        );
+        if (!cookieRl.allowed) {
+          return NextResponse.json(
+            { success: false, error: 'You have already voted in this Open Room. Sign in for verified participation.' },
+            { status: 409 }
+          );
+        }
+      }
+    }
     res = voteInOpenRoom(id, {
       optionId: String(parsed.data.optionId || ''),
       userId: authUser?.id,
@@ -114,6 +143,18 @@ export async function POST(
       authorName: parsed.data.authorName
     });
   } else if (parsed.data.action === 'respond') {
+    if (!authUser) {
+      const guestRespRl = await checkRateLimitAsync(
+        { key: `guest_resp_fp:${id}:${networkFingerprint}`, limit: 1, windowMs: 24 * 60 * 60_000 },
+        env
+      );
+      if (!guestRespRl.allowed) {
+        return NextResponse.json(
+          { success: false, error: 'Please sign in to post repeated responses in this Open Room.', code: 'auth_required_for_repeat_response' },
+          { status: 401 }
+        );
+      }
+    }
     res = respondInOpenRoom(id, {
       userId: authUser?.id,
       authorName: parsed.data.authorName,

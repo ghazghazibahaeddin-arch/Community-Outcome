@@ -617,8 +617,8 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                   </span>
                   <span>
                     {isRtl
-                      ? `المحدد: ${visibleSelectedTg.length} تيلغرام · ${visibleSelectedDc.length} ديسكورد (مساحة مجانية مستقلة لكل هدف)`
-                      : `Selected: ${visibleSelectedTg.length} TG · ${visibleSelectedDc.length} DC (independent Free workspace each)`}
+                      ? `المحدد: ${visibleSelectedTg.length} تيلغرام · ${visibleSelectedDc.length} ديسكورد (مساحة مجانية واحدة كحد أقصى؛ كل مساحة إضافية تحتاج خطتها المستقلة)`
+                      : `Selected: ${visibleSelectedTg.length} TG · ${visibleSelectedDc.length} DC (max 1 Free workspace; each extra needs its own plan)`}
                   </span>
                 </div>
                 <button
@@ -683,14 +683,14 @@ export const OnboardingChoiceModal: React.FC<OnboardingChoiceModalProps> = ({
                   >
                     <div className="text-xs font-bold flex items-center justify-between gap-1">
                       <span>{isRtl ? 'مجتمع مستقل لكل مجموعة/خادم' : 'Separate Communities'}</span>
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
-                        {isRtl ? 'مجاني' : 'FREE'}
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-mono text-amber-300">
+                        {isRtl ? '1 مجاني · الباقي مستقل' : '1 FREE · EXTRA PAID'}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       {isRtl
-                        ? 'لكل خادم أو مجموعة بياناته وأعضاؤه وإعداداته المنفصلة.'
-                        : 'Each selected group/server gets its own isolated community.'}
+                        ? 'لكل خادم أو مجموعة بياناته واشتراكه المستقل؛ مساحة مجانية واحدة فقط لكل مالك.'
+                        : 'Each workspace is isolated with its own subscription; max 1 Free workspace per owner.'}
                     </div>
                   </button>
                 </div>

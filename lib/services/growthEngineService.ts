@@ -5,6 +5,11 @@
 import crypto from 'crypto';
 import { getDatabase, saveDatabase } from '@/lib/db/store';
 import { isValidHttpUrl } from '@/lib/services/validation';
+import {
+  checkPersonalQuota,
+  recordPersonalUsage,
+  refreshReferralQualification
+} from '@/lib/services/personalEconomyService';
 import type {
   DiscoveryCategory,
   FeedbackRequest,
@@ -309,6 +314,9 @@ export function savePersonalPreferences(
   };
   user.personalPreferences = next;
   saveDatabase(db);
+  if (next.onboardingCompletedAt) {
+    refreshReferralQualification(userId);
+  }
   return next;
 }
 
@@ -339,6 +347,10 @@ export function createOpenProject(
   const scope: ResourceScope =
     input.scope === 'public' || input.scope === 'community' ? input.scope : 'personal';
   const communityId = scope === 'community' ? cleanStr(input.communityId, 100) || undefined : undefined;
+  if (scope !== 'community') {
+    const quota = checkPersonalQuota(ownerId, 'active_open_projects');
+    if (!quota.ok) return { ok: false, error: quota.error };
+  }
   const now = new Date().toISOString();
 
   const steps: ProjectStep[] = [];
@@ -386,6 +398,7 @@ export function createOpenProject(
   db.openProjects!.unshift(project);
   trackGrowthEvent('project_created', { userId: ownerId, entityType: 'project', entityId: project.id });
   saveDatabase(db);
+  refreshReferralQualification(ownerId, { meaningfulActionType: 'project_created' });
   return { ok: true, project };
 }
 
@@ -426,6 +439,14 @@ export function updateOpenProject(
     if (patch.goal !== undefined) project.goal = cleanStr(patch.goal, 400);
     if (patch.scope === 'personal' || patch.scope === 'public') project.scope = patch.scope;
     if (patch.status && ['active', 'seeking_help', 'completed', 'archived'].includes(patch.status)) {
+      const wasActive = project.status === 'active' || project.status === 'seeking_help';
+      const willBeActive = patch.status === 'active' || patch.status === 'seeking_help';
+      if (!wasActive && willBeActive && project.scope !== 'community') {
+        const quota = checkPersonalQuota(project.ownerId, 'active_open_projects');
+        if (!quota.ok) {
+          return { ok: false, error: quota.error, status: 429 };
+        }
+      }
       project.status = patch.status;
     }
     if (patch.tags !== undefined) project.tags = cleanTagList(patch.tags, 10);
@@ -640,6 +661,10 @@ export function createOpenRoom(
   if (title.length < 3 || question.length < 5) {
     return { ok: false, error: 'Room title (min 3 chars) and question (min 5 chars) are required.' };
   }
+  const activeQuota = checkPersonalQuota(ownerId, 'active_open_rooms');
+  if (!activeQuota.ok) return { ok: false, error: activeQuota.error };
+  const monthlyQuota = checkPersonalQuota(ownerId, 'new_open_rooms_monthly');
+  if (!monthlyQuota.ok) return { ok: false, error: monthlyQuota.error };
 
   const options: OpenRoomOption[] = [];
   for (const o of (Array.isArray(input.options) ? input.options : []).slice(0, 10)) {
@@ -690,6 +715,8 @@ export function createOpenRoom(
   db.openRooms!.unshift(room);
   trackGrowthEvent('room_created', { userId: ownerId, entityType: 'room', entityId: room.id });
   saveDatabase(db);
+  recordPersonalUsage(ownerId, 'new_open_rooms_monthly', { entityId: room.id, idempotencyKey: `room_create:${room.id}` });
+  refreshReferralQualification(ownerId, { meaningfulActionType: 'room_created' });
   return { ok: true, room };
 }
 
@@ -786,6 +813,8 @@ export function respondInOpenRoom(
   }
   const body = cleanStr(input.body, 1000);
   if (body.length < 3) return { ok: false, error: 'Response must be at least 3 characters.', status: 400 };
+  const roomRespQuota = checkPersonalQuota(room.ownerId, 'room_valid_responses', { roomId: room.id });
+  if (!roomRespQuota.ok) return { ok: false, error: roomRespQuota.error, status: 429 };
 
   const kind: OpenRoomResponse['kind'] =
     input.kind && ['feedback', 'suggestion', 'step', 'idea', 'collab_offer', 'vote_note'].includes(input.kind)
@@ -814,6 +843,7 @@ export function respondInOpenRoom(
     addUserNotification(room.ownerId, 'New Open Room Response', `${authorName} responded to "${room.title}".`, `/room/${room.id}`);
   }
   saveDatabase(db);
+  if (input.userId) refreshReferralQualification(input.userId, { meaningfulActionType: 'room_response' });
   return { ok: true, response: resp, room };
 }
 
@@ -892,6 +922,8 @@ export function submitSkillProof(
   if (!skillName || title.length < 3 || explanation.length < 15) {
     return { ok: false, error: 'Skill name, title (min 3 chars), and explanation (min 15 chars) are required.' };
   }
+  const proofQuota = checkPersonalQuota(userId, 'skill_proof_submissions_monthly');
+  if (!proofQuota.ok) return { ok: false, error: proofQuota.error };
   const now = new Date().toISOString();
   // STRICT HONESTY: self-declared without evidence stays self_declared; with evidence becomes evidence_submitted. Never auto-verified!
   const status = evidenceUrl ? 'evidence_submitted' : 'self_declared';
@@ -914,6 +946,8 @@ export function submitSkillProof(
   db.skillProofs!.unshift(proof);
   trackGrowthEvent('proof_submitted', { userId, entityType: 'proof', entityId: proof.id });
   saveDatabase(db);
+  recordPersonalUsage(userId, 'skill_proof_submissions_monthly', { entityId: proof.id, idempotencyKey: `proof_submit:${proof.id}` });
+  refreshReferralQualification(userId, { meaningfulActionType: 'skill_proof' });
   return { ok: true, proof };
 }
 
@@ -1039,6 +1073,9 @@ export function createSkillExchangeListing(
   if (title.length < 3 || description.length < 10) {
     return { ok: false, error: 'Title (min 3 chars) and description (min 10 chars) are required.' };
   }
+  const exMetric = input.kind === 'need' ? 'active_exchange_needs' : 'active_exchange_offers';
+  const exQuota = checkPersonalQuota(userId, exMetric);
+  if (!exQuota.ok) return { ok: false, error: exQuota.error };
   const now = new Date().toISOString();
   const listing: SkillExchangeListing = {
     id: makeId('exc'),
@@ -1061,6 +1098,7 @@ export function createSkillExchangeListing(
   db.skillExchangeListings!.unshift(listing);
   trackGrowthEvent('exchange_listed', { userId, entityType: 'exchange', entityId: listing.id });
   saveDatabase(db);
+  refreshReferralQualification(userId, { meaningfulActionType: 'exchange_listing' });
   return { ok: true, listing };
 }
 
@@ -1114,6 +1152,8 @@ export function proposeSkillExchange(
       (m.status === 'pending' || m.status === 'accepted')
   );
   if (duplicate) return { ok: false, error: 'You already have an active proposal for this listing.', status: 409 };
+  const propQuota = checkPersonalQuota(initiatorId, 'new_exchange_proposals_monthly');
+  if (!propQuota.ok) return { ok: false, error: propQuota.error, status: 429 };
 
   const now = new Date().toISOString();
   const match: SkillExchangeMatch = {
@@ -1130,6 +1170,8 @@ export function proposeSkillExchange(
   db.skillExchangeMatches!.unshift(match);
   addUserNotification(target.userId, 'Skill Exchange Proposal', `New exchange proposal on "${target.title}".`, `/exchange/${target.id}`);
   saveDatabase(db);
+  recordPersonalUsage(initiatorId, 'new_exchange_proposals_monthly', { entityId: match.id, idempotencyKey: `exchange_prop:${match.id}` });
+  refreshReferralQualification(initiatorId, { meaningfulActionType: 'exchange_proposal' });
   return { ok: true, match };
 }
 
@@ -1256,6 +1298,8 @@ export function createRelayChallenge(
   if (title.length < 3 || description.length < 10) {
     return { ok: false, error: 'Title (min 3 chars) and description (min 10 chars) are required.' };
   }
+  const chQuota = checkPersonalQuota(creatorId, 'challenges_created_monthly');
+  if (!chQuota.ok) return { ok: false, error: chQuota.error };
   const now = new Date().toISOString();
   const challenge: RelayChallenge = {
     id: makeId('rly'),
@@ -1288,6 +1332,8 @@ export function createRelayChallenge(
   }
   trackGrowthEvent('challenge_created', { userId: creatorId, entityType: 'relay', entityId: challenge.id });
   saveDatabase(db);
+  recordPersonalUsage(creatorId, 'challenges_created_monthly', { entityId: challenge.id, idempotencyKey: `challenge_create:${challenge.id}` });
+  refreshReferralQualification(creatorId, { meaningfulActionType: 'challenge_created' });
   return { ok: true, challenge };
 }
 
@@ -1300,9 +1346,13 @@ export function joinRelayChallenge(
   const ch = db.relayChallenges!.find((c) => c.id === challengeId);
   if (!ch) return { ok: false, error: 'Challenge not found.', status: 404 };
   if (!ch.participantIds.includes(userId)) {
+    const partQuota = checkPersonalQuota(userId, 'challenge_participations_monthly');
+    if (!partQuota.ok) return { ok: false, error: partQuota.error, status: 429 };
     ch.participantIds.push(userId);
     ch.updatedAt = new Date().toISOString();
     saveDatabase(db);
+    recordPersonalUsage(userId, 'challenge_participations_monthly', { entityId: ch.id, idempotencyKey: `challenge_join:${userId}:${ch.id}` });
+    refreshReferralQualification(userId, { meaningfulActionType: 'challenge_joined' });
   }
   return { ok: true, challenge: ch };
 }
