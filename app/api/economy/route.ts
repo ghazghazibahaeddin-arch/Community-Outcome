@@ -111,11 +111,12 @@ export async function POST(req: NextRequest, _context?: any) {
       mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
       sizeBytes: Number(body.sizeBytes),
       url: typeof body.url === 'string' ? body.url : undefined,
-      projectId: typeof body.projectId === 'string' ? body.projectId : undefined
+      projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+      kind: body.kind === 'external_link' ? 'external_link' : body.kind === 'uploaded_file' ? 'uploaded_file' : undefined
     });
     if (!res.ok) {
       status = res.status;
-      payload = { success: false, error: res.error };
+      payload = { success: false, error: res.error, code: res.code };
     } else {
       payload = { success: true, file: res.file, storage: res.storage };
     }
@@ -180,8 +181,8 @@ export async function POST(req: NextRequest, _context?: any) {
       isPromo: Boolean(body.isPromo)
     });
     if (!res.ok) {
-      status = 400;
-      payload = { success: false, error: res.error };
+      status = res.code === 'idempotency_conflict' ? 409 : 400;
+      payload = { success: false, code: res.code, error: res.error };
     } else {
       payload = { success: true, transaction: res.transaction, duplicate: res.duplicate };
     }

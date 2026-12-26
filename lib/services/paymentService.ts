@@ -2,9 +2,14 @@
 // Strict Standard Webhooks v1,<b64> Signature Checks, Owner/Plan Correlation & Paid-Through Lifecycle
 import crypto from 'crypto';
 import { PaymentProvider, PaymentStatus, PlanTier, SubscriptionStatus } from '@/lib/types';
-import { applySubscriptionUpdate, downgradeToFree, getCommunitySubscription } from './subscriptionService';
+import {
+  applySubscriptionUpdate,
+  downgradeToFree,
+  getCommunitySubscription,
+  isSubscriptionProEffective
+} from './subscriptionService';
 import { dbOperations, getDatabase, saveDatabase } from '@/lib/db/store';
-import { getWhopProPlanId } from '@/lib/plans';
+import { getCurrencyDecimals, getWhopProPlanId, PAST_DUE_GRACE_PERIOD_DAYS } from '@/lib/plans';
 import { getRuntimeEnv, CloudflareEnv } from '../env';
 
 export interface WebhookVerificationResult {
@@ -23,10 +28,18 @@ export interface WebhookVerificationResult {
   cancelAtPeriodEnd?: boolean;
   providerSubscriptionId?: string;
   providerCustomerId?: string;
+  providerPaymentId?: string;
+  providerInvoiceId?: string;
+  providerRefundId?: string;
+  providerDisputeId?: string;
+  providerCheckoutConfigId?: string;
   periodStart?: string;
   periodEnd?: string;
   amountUsd?: number;
+  amountMinorUnits?: number;
   currency?: string;
+  currencyDecimals?: number;
+  billingType?: 'renewal' | 'one_time' | 'unknown';
   eventTimestamp?: string;
   paymentStatus?: PaymentStatus;
   error?: string;
@@ -140,13 +153,13 @@ export function verifyWhopWebhook(
     return { valid: false, provider: 'whop', statusCode: 400, error: 'Invalid JSON payload' };
   }
 
-  // Fail closed in production whenever WHOP_WEBHOOK_SECRET is not configured
-  if (env.NODE_ENV === 'production' && !secret) {
+  // Fail closed whenever WHOP_WEBHOOK_SECRET is not configured (except explicit automated test runs)
+  if (!secret && env.NODE_ENV !== 'test') {
     return {
       valid: false,
       provider: 'whop',
       statusCode: 503,
-      error: 'WHOP_WEBHOOK_SECRET is not configured in production environment'
+      error: 'WHOP_WEBHOOK_SECRET is not configured'
     };
   }
 
@@ -171,6 +184,8 @@ export function verifyWhopWebhook(
       .filter(Boolean);
 
     let verified = false;
+    // Standard Webhooks strictly binds signature to `${webhookId}.${timestamp}.${rawBody}` whenever webhookId is present.
+    // Never fall back to dropping webhookId, and only allow legacy sha256= hex when no webhook-id header was supplied.
     const stdSignedPayload = webhookId ? `${webhookId}.${timestamp}.${rawBody}` : `${timestamp}.${rawBody}`;
 
     for (const token of tokens) {
@@ -188,19 +203,14 @@ export function verifyWhopWebhook(
             verified = true;
             break;
           }
-          if (webhookId) {
-            const altBuf = crypto.createHmac('sha256', keyBuf).update(`${timestamp}.${rawBody}`).digest();
-            if (timingSafeCompareBuffers(providedBuf, altBuf)) {
-              verified = true;
-              break;
-            }
-          }
         }
         if (verified) break;
       }
     }
 
-    if (!verified) {
+    const allowLegacySignature =
+      String(env.WHOP_ALLOW_LEGACY_WEBHOOK_SIGNATURE || '').toLowerCase() === 'true';
+    if (!verified && !webhookId && allowLegacySignature) {
       const legacyPayload = `${timestamp}.${rawBody}`;
       for (const token of tokens) {
         const cleanHex = token.replace(/^sha256=/i, '').trim();
@@ -341,9 +351,30 @@ export function verifyWhopWebhook(
     payload.data?.checkout_id ||
     undefined;
 
-  const providerSubscriptionId = payload.data?.membership_id || payload.data?.id || payload.id;
+  const isMembershipOrSubAction = action.startsWith('membership.') || action.startsWith('subscription.');
+  const isPaymentAction = action.startsWith('payment.');
+  const isInvoiceAction = action.startsWith('invoice.');
+  const isRefundAction = action.startsWith('refund.') || action === 'payment.refunded';
+  const isDisputeAction = action.startsWith('dispute.') || action === 'charge.disputed';
+
+  const providerSubscriptionId: string | undefined =
+    payload.data?.membership_id ||
+    payload.data?.subscription_id ||
+    (isMembershipOrSubAction ? payload.data?.id : undefined);
+  const providerPaymentId: string | undefined =
+    payload.data?.payment_id || (isPaymentAction ? payload.data?.id : undefined);
+  const providerInvoiceId: string | undefined =
+    payload.data?.invoice_id || (isInvoiceAction ? payload.data?.id : undefined);
+  const providerRefundId: string | undefined =
+    payload.data?.refund_id || (isRefundAction && action.startsWith('refund.') ? payload.data?.id : undefined);
+  const providerDisputeId: string | undefined =
+    payload.data?.dispute_id || (isDisputeAction ? payload.data?.id : undefined);
   const providerCustomerId = payload.data?.user_id || payload.data?.user?.id || payload.user_id;
   const buyerEmail = payload.data?.user?.email || payload.data?.email || payload.email;
+
+  const rawBillingType = String(payload.data?.plan?.billing_type || payload.data?.billing_type || '').trim().toLowerCase();
+  const billingType: 'renewal' | 'one_time' | 'unknown' =
+    rawBillingType === 'renewal' ? 'renewal' : rawBillingType === 'one_time' ? 'one_time' : 'unknown';
 
   const db = getDatabase();
   let resolvedCommunityId = explicitCommunityId;
@@ -364,7 +395,7 @@ export function verifyWhopWebhook(
       const buyer = db.users.find((u) => u.email.toLowerCase() === String(buyerEmail).toLowerCase());
       matchedUserId = buyer?.id;
     }
-    const pending = dbOperations.findPendingCheckoutForWebhook({
+    const pendingRes = dbOperations.findPendingCheckoutForWebhookDetailed({
       checkoutId: explicitCheckoutId,
       whopCheckoutConfigId,
       billingWorkspaceId: resolvedWorkspaceId,
@@ -373,6 +404,23 @@ export function verifyWhopWebhook(
       userId: matchedUserId,
       planId: payloadPlanId || expectedPlanId
     });
+    if (pendingRes.ambiguous) {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 409,
+        error: pendingRes.conflict || 'Ambiguous pending checkout match for webhook payload'
+      };
+    }
+    if (pendingRes.conflict && !resolvedCommunityId) {
+      return {
+        valid: false,
+        provider: 'whop',
+        statusCode: 409,
+        error: pendingRes.conflict
+      };
+    }
+    const pending = pendingRes.checkout;
     if (pending) {
       matchedPendingCheckout = pending;
       resolvedCommunityId = resolvedCommunityId || pending.communityId;
@@ -485,6 +533,33 @@ export function verifyWhopWebhook(
     .digest('hex')
     .slice(0, 24)}`;
 
+  const parsedCurrencyRaw =
+    payload.data?.amount_due?.currency ||
+    payload.data?.money?.currency ||
+    payload.data?.currency ||
+    payload.data?.plan?.currency ||
+    payload.currency ||
+    undefined;
+  const parsedCurrency =
+    typeof parsedCurrencyRaw === 'string' && /^[A-Za-z]{3}$/.test(parsedCurrencyRaw.trim())
+      ? parsedCurrencyRaw.trim().toUpperCase()
+      : undefined;
+  const currencyDecimals = parsedCurrency ? getCurrencyDecimals(parsedCurrency) : 2;
+  const scale = Math.pow(10, currencyDecimals);
+
+  // Explicit minor-unit / major-unit amount parsing — no >= 500 guessing!
+  // Precedence:
+  // 1) Explicit cents fields (*_cents)
+  // 2) Structured Money objects ({ amount, currency, decimals })
+  // 3) Explicit amount_in_cents flag (true => minor units, false => major units)
+  // 4) Plan prices (initial_price / renewal_price) => major units per verified Whop Plan schema
+  // 5) Payment/invoice numeric amounts: minor units ONLY when matching plan price confirms scale; otherwise major units
+  const explicitCentsField =
+    payload.data?.final_amount_cents ??
+    payload.data?.amount_paid_cents ??
+    payload.data?.amount_cents ??
+    payload.data?.total_cents;
+  const moneyObj = payload.data?.amount_due ?? payload.data?.money;
   const paymentAmountField =
     payload.data?.final_amount ??
     payload.data?.amount_paid ??
@@ -492,40 +567,58 @@ export function verifyWhopWebhook(
     payload.data?.amount;
   const planPriceField =
     payload.data?.plan?.renewal_price ?? payload.data?.plan?.initial_price;
-  const rawAmount = paymentAmountField ?? planPriceField ?? undefined;
-  const fromPlanPrice = paymentAmountField === undefined && planPriceField !== undefined;
-  let parsedAmountUsd: number | undefined;
-  if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount >= 0) {
-    const explicitCentsFlag = payload.data?.amount_in_cents;
-    const isPaymentEvent = action.startsWith('payment.') || action.startsWith('invoice.');
-    let isCents = false;
-    if (explicitCentsFlag === true) {
-      isCents = true;
-    } else if (explicitCentsFlag === false || fromPlanPrice) {
-      isCents = false;
-    } else if (
-      typeof planPriceField === 'number' &&
-      Number.isFinite(planPriceField) &&
-      planPriceField > 0 &&
-      Number.isInteger(rawAmount)
-    ) {
-      // Disambiguate cents vs dollars accurately using the plan price when provided
-      const diffDollars = Math.abs(rawAmount - planPriceField);
-      const diffCents = Math.abs(rawAmount / 100 - planPriceField);
-      isCents = diffCents < diffDollars;
-    } else if (isPaymentEvent && Number.isInteger(rawAmount) && rawAmount >= 500) {
-      isCents = true;
+
+  let amountMinorUnits: number | undefined;
+  if (explicitCentsField !== undefined && explicitCentsField !== null) {
+    const n = Number(explicitCentsField);
+    if (Number.isFinite(n) && n >= 0 && Number.isInteger(n)) {
+      amountMinorUnits = n;
     }
-    parsedAmountUsd = isCents ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
-  } else if (typeof rawAmount === 'string' && rawAmount.trim() !== '') {
-    const n = Number(rawAmount);
-    if (Number.isFinite(n) && n >= 0) parsedAmountUsd = Number(n.toFixed(2));
+  } else if (moneyObj && typeof moneyObj === 'object' && moneyObj.amount !== undefined) {
+    const n = Number(moneyObj.amount);
+    if (Number.isFinite(n) && n >= 0) {
+      amountMinorUnits = Math.round(n * scale);
+    }
+  } else {
+    const rawAmount = paymentAmountField ?? planPriceField ?? undefined;
+    const fromPlanPrice = paymentAmountField === undefined && planPriceField !== undefined;
+    const explicitCentsFlag = payload.data?.amount_in_cents;
+    if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount >= 0) {
+      let isMinorUnits = false;
+      if (explicitCentsFlag === true) {
+        isMinorUnits = true;
+      } else if (explicitCentsFlag === false || fromPlanPrice) {
+        isMinorUnits = false;
+      } else if (
+        typeof planPriceField === 'number' &&
+        Number.isFinite(planPriceField) &&
+        planPriceField > 0 &&
+        Number.isInteger(rawAmount) &&
+        currencyDecimals > 0
+      ) {
+        const diffMajor = Math.abs(rawAmount - planPriceField);
+        const diffMinor = Math.abs(rawAmount / scale - planPriceField);
+        if (diffMinor < 0.01 && diffMajor >= 0.01) {
+          isMinorUnits = true;
+        }
+      }
+      amountMinorUnits = isMinorUnits ? Math.round(rawAmount) : Math.round(rawAmount * scale);
+    } else if (typeof rawAmount === 'string' && rawAmount.trim() !== '') {
+      const cleaned = rawAmount.trim();
+      const n = Number(cleaned);
+      if (Number.isFinite(n) && n >= 0) {
+        if (explicitCentsFlag === true && /^\d+$/.test(cleaned)) {
+          amountMinorUnits = Math.round(n);
+        } else {
+          amountMinorUnits = Math.round(n * scale);
+        }
+      }
+    }
   }
-  const parsedCurrencyRaw =
-    payload.data?.currency || payload.data?.plan?.currency || payload.currency || undefined;
-  const parsedCurrency =
-    typeof parsedCurrencyRaw === 'string' && /^[A-Za-z]{3}$/.test(parsedCurrencyRaw.trim())
-      ? parsedCurrencyRaw.trim().toUpperCase()
+
+  const parsedAmountUsd =
+    amountMinorUnits !== undefined && parsedCurrency === 'USD'
+      ? Number((amountMinorUnits / scale).toFixed(currencyDecimals))
       : undefined;
 
   const eventTimestamp =
@@ -563,10 +656,18 @@ export function verifyWhopWebhook(
     cancelAtPeriodEnd,
     providerSubscriptionId,
     providerCustomerId,
+    providerPaymentId,
+    providerInvoiceId,
+    providerRefundId,
+    providerDisputeId,
+    providerCheckoutConfigId: whopCheckoutConfigId,
     periodStart,
     periodEnd,
     amountUsd: parsedAmountUsd,
+    amountMinorUnits,
     currency: parsedCurrency,
+    currencyDecimals,
+    billingType,
     eventTimestamp,
     paymentStatus,
     rawPayload: payload
@@ -605,7 +706,6 @@ export function processVerifiedPaymentEvent(
   }
 
   const now = new Date();
-  const nextMonth = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
   const incomingEventIso = verification.eventTimestamp || now.toISOString();
   const incomingEventMs = Date.parse(incomingEventIso) || 0;
 
@@ -614,13 +714,9 @@ export function processVerifiedPaymentEvent(
   const storedEventMs = existingSub?.lastPaymentEventAt ? Date.parse(existingSub.lastPaymentEventAt) || 0 : 0;
   const isRefundOrDispute =
     verification.paymentStatus === 'refunded' || verification.paymentStatus === 'disputed';
-  if (
-    storedEventMs > 0 &&
-    incomingEventMs > 0 &&
-    incomingEventMs < storedEventMs &&
-    !isRefundOrDispute
-  ) {
-    db.webhookEvents.push({
+
+  const recordEvent = (extra?: { error?: string }) => {
+    db.webhookEvents!.push({
       id: `ev_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       provider: verification.provider,
       eventId: verification.eventId || `evt_${Date.now()}`,
@@ -628,14 +724,31 @@ export function processVerifiedPaymentEvent(
       communityId: targetCommId,
       scopeKey: canonicalEventScopeKey,
       amountUsd: verification.amountUsd,
+      amountMinorUnits: verification.amountMinorUnits,
       currency: verification.currency,
+      currencyDecimals: verification.currencyDecimals,
       paymentStatus: verification.paymentStatus,
+      providerSubscriptionId: verification.providerSubscriptionId,
+      providerPaymentId: verification.providerPaymentId,
+      providerInvoiceId: verification.providerInvoiceId,
+      providerRefundId: verification.providerRefundId,
+      providerDisputeId: verification.providerDisputeId,
+      providerCheckoutConfigId: verification.providerCheckoutConfigId,
       payload: { ...(verification.rawPayload || {}), scope_key: canonicalEventScopeKey },
       processed: true,
       processedAt: now.toISOString(),
-      error: 'ignored_out_of_order',
+      error: extra?.error,
       receivedAt: now.toISOString()
     });
+  };
+
+  if (
+    storedEventMs > 0 &&
+    incomingEventMs > 0 &&
+    incomingEventMs < storedEventMs &&
+    !isRefundOrDispute
+  ) {
+    recordEvent({ error: 'ignored_out_of_order' });
     saveDatabase(db);
     return {
       success: true,
@@ -644,12 +757,42 @@ export function processVerifiedPaymentEvent(
     };
   }
 
+  // Guard refunds/disputes on older payments so they never revoke a newer renewal period
+  if (
+    isRefundOrDispute &&
+    existingSub.providerPaymentId &&
+    verification.providerPaymentId &&
+    existingSub.providerPaymentId !== verification.providerPaymentId &&
+    storedEventMs > 0 &&
+    incomingEventMs > 0 &&
+    incomingEventMs < storedEventMs
+  ) {
+    recordEvent({ error: 'ignored_stale_payment_refund' });
+    saveDatabase(db);
+    return {
+      success: true,
+      ignoredOutOfOrder: true,
+      message: `Recorded historical ${verification.eventType} for prior payment ${verification.providerPaymentId} without revoking current renewal ${existingSub.providerPaymentId}.`
+    };
+  }
+
   if (verification.status === 'past_due') {
-    // On failed payment: keep existing Pro if already active (grace period), NEVER upgrade Free to Pro!
-    const keptTier: PlanTier =
-      existingSub.tier === 'pro' && existingSub.status !== 'pending_payment' && existingSub.status !== 'draft'
-        ? 'pro'
-        : 'free';
+    // On failed payment: keep existing Pro ONLY if already active/grace-eligible, with explicit bounded grace period.
+    // NEVER upgrade Free/draft/pending workspaces to Pro!
+    const wasEffectivePro =
+      existingSub.tier === 'pro' &&
+      existingSub.status !== 'pending_payment' &&
+      existingSub.status !== 'draft' &&
+      isSubscriptionProEffective(existingSub, now);
+    const keptTier: PlanTier = wasEffectivePro ? 'pro' : 'free';
+    const gracePeriodStart = wasEffectivePro
+      ? existingSub.gracePeriodStart || now.toISOString()
+      : undefined;
+    const gracePeriodEnd = wasEffectivePro
+      ? existingSub.gracePeriodEnd ||
+        new Date(now.getTime() + PAST_DUE_GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000).toISOString()
+      : undefined;
+
     applySubscriptionUpdate({
       communityId: targetCommId,
       scopeKey: verification.scopeKey,
@@ -659,13 +802,22 @@ export function processVerifiedPaymentEvent(
       status: 'past_due',
       providerSubscriptionId: verification.providerSubscriptionId,
       providerCustomerId: verification.providerCustomerId,
+      providerPaymentId: verification.providerPaymentId,
+      providerInvoiceId: verification.providerInvoiceId,
+      providerCheckoutConfigId: verification.providerCheckoutConfigId,
       providerPlanId: verification.planId,
       eventId: verification.eventId,
-      currentPeriodStart: verification.periodStart || existingSub.currentPeriodStart || now.toISOString(),
-      currentPeriodEnd: verification.periodEnd || existingSub.currentPeriodEnd || nextMonth.toISOString(),
+      lastVerifiedProviderState: verification.eventType,
+      currentPeriodStart: verification.periodStart || existingSub.currentPeriodStart,
+      currentPeriodEnd: verification.periodEnd || existingSub.currentPeriodEnd,
+      gracePeriodStart,
+      gracePeriodEnd,
       cancelAtPeriodEnd: false,
       amountUsd: verification.amountUsd,
+      paidAmountMinorUnits: verification.amountMinorUnits,
+      paidCurrency: verification.currency,
       currency: verification.currency,
+      billingType: verification.billingType,
       eventTimestamp: incomingEventIso,
       paymentStatus: 'failed'
     });
@@ -677,7 +829,9 @@ export function processVerifiedPaymentEvent(
       scopeKey: verification.scopeKey,
       eventId: verification.eventId,
       eventTimestamp: incomingEventIso,
-      paymentStatus: verification.paymentStatus
+      paymentStatus: verification.paymentStatus,
+      providerCanceledAt:
+        verification.status === 'canceled' && !verification.cancelAtPeriodEnd ? incomingEventIso : undefined
     });
   } else {
     applySubscriptionUpdate({
@@ -689,13 +843,23 @@ export function processVerifiedPaymentEvent(
       status: verification.status || 'active',
       providerSubscriptionId: verification.providerSubscriptionId,
       providerCustomerId: verification.providerCustomerId,
+      providerPaymentId: verification.providerPaymentId,
+      providerInvoiceId: verification.providerInvoiceId,
+      providerCheckoutConfigId: verification.providerCheckoutConfigId,
       providerPlanId: verification.planId,
       eventId: verification.eventId,
+      lastVerifiedProviderState: verification.eventType,
       currentPeriodStart: verification.periodStart || now.toISOString(),
-      currentPeriodEnd: verification.periodEnd || nextMonth.toISOString(),
+      // Never invent a 31-day period end when omitted by the provider (especially for one_time plans)
+      currentPeriodEnd: verification.periodEnd,
+      gracePeriodStart: undefined,
+      gracePeriodEnd: undefined,
       cancelAtPeriodEnd: verification.cancelAtPeriodEnd ?? false,
       amountUsd: verification.amountUsd,
+      paidAmountMinorUnits: verification.amountMinorUnits,
+      paidCurrency: verification.currency,
       currency: verification.currency,
+      billingType: verification.billingType,
       eventTimestamp: incomingEventIso,
       paymentStatus: verification.paymentStatus
     });
@@ -707,22 +871,7 @@ export function processVerifiedPaymentEvent(
     );
   }
 
-  db.webhookEvents.push({
-    id: `ev_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    provider: verification.provider,
-    eventId: verification.eventId || `evt_${Date.now()}`,
-    eventType: verification.eventType || 'unknown',
-    communityId: targetCommId,
-    scopeKey: canonicalEventScopeKey,
-    amountUsd: verification.amountUsd,
-    currency: verification.currency,
-    paymentStatus: verification.paymentStatus,
-    payload: { ...(verification.rawPayload || {}), scope_key: canonicalEventScopeKey },
-    processed: true,
-    processedAt: now.toISOString(),
-    receivedAt: now.toISOString()
-  });
-
+  recordEvent();
   saveDatabase(db);
   return { success: true, message: `Successfully processed ${verification.eventType} for ${targetCommId}` };
 }

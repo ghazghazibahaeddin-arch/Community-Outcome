@@ -244,28 +244,37 @@ export async function GET(req: NextRequest, _context?: any) {
       }
 
       const mamBlocked = new Map<string, string>();
-      const ownerMamCache = new Map<string, { allowed: boolean; memberMessage?: string }>();
+      const scopeMamCache = new Map<string, { allowed: boolean; memberMessage?: string }>();
       const guildIdSet = new Set(userGuilds.map((g) => String(g.id || '').trim()).filter(Boolean));
       for (const comm of db.communities) {
         if (comm.ownerId === existingUser.id) continue;
-        const hasGuildMatch =
-          (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) ||
-          (comm.connectedDiscordServers || []).some((s) => s.serverId && guildIdSet.has(s.serverId));
-        if (!hasGuildMatch) continue;
-        const ownerKey = comm.ownerId || comm.id;
-        let mamRes = ownerMamCache.get(ownerKey);
-        if (!mamRes) {
-          mamRes = await trackMonthlyActiveMemberForCommunity({
-            communityId: comm.id,
-            userId: existingUser.id,
-            platform: 'discord',
-            externalUserId: discordUser.id,
-            explicitEnv: env
-          });
-          ownerMamCache.set(ownerKey, mamRes);
+        const matchedGuildIds = new Set<string>();
+        if (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) {
+          matchedGuildIds.add(comm.discordConfig.serverId);
         }
-        if (!mamRes.allowed) {
-          mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
+        for (const s of comm.connectedDiscordServers || []) {
+          if (s.serverId && guildIdSet.has(s.serverId)) matchedGuildIds.add(s.serverId);
+        }
+        if (matchedGuildIds.size === 0) continue;
+        for (const matchedGuildId of matchedGuildIds) {
+          const scopeKey = `discord:${matchedGuildId}`;
+          const cacheKey = `${comm.id}::${scopeKey}`;
+          let mamRes = scopeMamCache.get(cacheKey);
+          if (!mamRes) {
+            mamRes = await trackMonthlyActiveMemberForCommunity({
+              communityId: comm.id,
+              scopeKey,
+              userId: existingUser.id,
+              platform: 'discord',
+              externalUserId: discordUser.id,
+              explicitEnv: env
+            });
+            scopeMamCache.set(cacheKey, mamRes);
+          }
+          if (!mamRes.allowed) {
+            mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
+            break;
+          }
         }
       }
 
@@ -385,28 +394,37 @@ export async function GET(req: NextRequest, _context?: any) {
 
     // Reconcile verified guild memberships against active Community OS Discord servers with atomic MAM check
     const mamBlocked = new Map<string, string>();
-    const ownerMamCache = new Map<string, { allowed: boolean; memberMessage?: string }>();
+    const scopeMamCache = new Map<string, { allowed: boolean; memberMessage?: string }>();
     const guildIdSet = new Set(userGuilds.map((g) => String(g.id || '').trim()).filter(Boolean));
     for (const comm of db.communities) {
       if (comm.ownerId === user.id) continue;
-      const hasGuildMatch =
-        (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) ||
-        (comm.connectedDiscordServers || []).some((s) => s.serverId && guildIdSet.has(s.serverId));
-      if (!hasGuildMatch) continue;
-      const ownerKey = comm.ownerId || comm.id;
-      let mamRes = ownerMamCache.get(ownerKey);
-      if (!mamRes) {
-        mamRes = await trackMonthlyActiveMemberForCommunity({
-          communityId: comm.id,
-          userId: user.id,
-          platform: 'discord',
-          externalUserId: discordUser.id,
-          explicitEnv: env
-        });
-        ownerMamCache.set(ownerKey, mamRes);
+      const matchedGuildIds = new Set<string>();
+      if (comm.discordConfig?.connected && comm.discordConfig.serverId && guildIdSet.has(comm.discordConfig.serverId)) {
+        matchedGuildIds.add(comm.discordConfig.serverId);
       }
-      if (!mamRes.allowed) {
-        mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
+      for (const s of comm.connectedDiscordServers || []) {
+        if (s.serverId && guildIdSet.has(s.serverId)) matchedGuildIds.add(s.serverId);
+      }
+      if (matchedGuildIds.size === 0) continue;
+      for (const matchedGuildId of matchedGuildIds) {
+        const scopeKey = `discord:${matchedGuildId}`;
+        const cacheKey = `${comm.id}::${scopeKey}`;
+        let mamRes = scopeMamCache.get(cacheKey);
+        if (!mamRes) {
+          mamRes = await trackMonthlyActiveMemberForCommunity({
+            communityId: comm.id,
+            scopeKey,
+            userId: user.id,
+            platform: 'discord',
+            externalUserId: discordUser.id,
+            explicitEnv: env
+          });
+          scopeMamCache.set(cacheKey, mamRes);
+        }
+        if (!mamRes.allowed) {
+          mamBlocked.set(comm.id, mamRes.memberMessage || MEMBER_CAPACITY_MESSAGE);
+          break;
+        }
       }
     }
     const sync = dbOperations.syncDiscordUserGuildMemberships(user.id, discordUser.id, userGuilds, {

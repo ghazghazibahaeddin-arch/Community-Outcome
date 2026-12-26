@@ -24,8 +24,7 @@ import {
   trackReferralEvent,
   countOwnerFreeWorkspaces,
   MAX_FREE_WORKSPACES_PER_OWNER,
-  MEMBER_CAPACITY_MESSAGE,
-  WHOP_PRO_CHECKOUT_URL
+  MEMBER_CAPACITY_MESSAGE
 } from '@/lib/services/subscriptionService';
 import {
   claimTaskAtomicInSupabase,
@@ -599,7 +598,12 @@ export async function GET(req: NextRequest, _context?: any) {
         workspaceSummary: isAdminOrOwner
           ? getBillingWorkspaceSummary(currentCommunity?.ownerId || authUser.id, currentCommunity ? { communityId: currentCommunity.id, scopeKey: activeScopeKey } : undefined)
           : null,
-        billingTargets: hasAnyOwnedCommunity && pricing ? getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency) : [],
+        billingTargets: hasAnyOwnedCommunity && pricing
+          ? getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency ?? undefined, {
+              billingInterval: pricing.billingInterval,
+              billingType: pricing.billingType
+            })
+          : [],
         ownedCommunities,
         referrals,
         scheduledPosts,
@@ -1402,13 +1406,20 @@ export async function POST(req: NextRequest, _context?: any) {
           // (never borrowed from another workspace's Pro plan).
           if (newNeeded > 0) {
             const { freeCount } = countOwnerFreeWorkspaces(actorId);
-            if (freeCount + newNeeded > MAX_FREE_WORKSPACES_PER_OWNER) {
+            const createAsDraft = Boolean(payload?.createAsDraft || payload?.asDraft);
+            if (!createAsDraft && freeCount + newNeeded > MAX_FREE_WORKSPACES_PER_OWNER) {
+              const targetParam = requestedTgIds[0]
+                ? `&scopeKey=${encodeURIComponent(`telegram:${requestedTgIds[0]}`)}`
+                : requestedDcIds[0]
+                  ? `&scopeKey=${encodeURIComponent(`discord:${requestedDcIds[0]}`)}`
+                  : '';
               return NextResponse.json(
                 {
                   success: false,
                   code: 'free_workspace_limit_reached',
-                  error: `Free accounts can run at most ${MAX_FREE_WORKSPACES_PER_OWNER} Free Community Workspace. Each additional Telegram group, Discord server, or separate community requires its own independent Community Pro subscription.`,
-                  upgradeUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`
+                  error: `Free accounts can run at most ${MAX_FREE_WORKSPACES_PER_OWNER} Free Community Workspace. Each additional Telegram group, Discord server, or separate community requires its own independent Community Pro subscription. Pass createAsDraft: true to save as pending_payment first.`,
+                  canCreateAsDraft: true,
+                  upgradeUrl: `/?tab=owner&section=pricing${targetParam}`
                 },
                 { status: 402 }
               );
@@ -1433,10 +1444,12 @@ export async function POST(req: NextRequest, _context?: any) {
           }
         ];
 
+        const createAsDraft = Boolean(payload?.createAsDraft || payload?.asDraft);
         const makeFreshCommunity = (name: string, seedPrefix: string) => {
           const cleanName = name.trim() || 'Community Workspace';
           const slugBase = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || seedPrefix;
-          return dbOperations.createCommunity({
+          const willExceedFreeLimit = createAsDraft && countOwnerFreeWorkspaces(actorId).freeCount >= MAX_FREE_WORKSPACES_PER_OWNER;
+          const created = dbOperations.createCommunity({
             name: cleanName,
             slug: `${slugBase}-${Date.now().toString(36).slice(-4)}`,
             description: `${cleanName} community workspace`,
@@ -1449,6 +1462,30 @@ export async function POST(req: NextRequest, _context?: any) {
             telegramConfig: { connected: false, status: 'not_configured' },
             contributionCategories: defaultCategories
           });
+          if (willExceedFreeLimit) {
+            const nowIso = new Date().toISOString();
+            if (!db.subscriptions) db.subscriptions = [];
+            db.subscriptions.push({
+              id: `sub_draft_${created.id}`,
+              communityId: created.id,
+              scopeKey: `community:${created.id}`,
+              scopePlatform: 'community',
+              scopeLabel: created.name,
+              tier: 'free',
+              status: 'pending_payment',
+              provider: 'whop',
+              currentPeriodStart: nowIso,
+              currentPeriodEnd: nowIso,
+              cancelAtPeriodEnd: false,
+              amountUsd: 0,
+              currency: '',
+              billingInterval: 'unknown',
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+            saveDatabase(db);
+          }
+          return created;
         };
 
         let primaryCommunity: Community | null = null;
@@ -2775,7 +2812,26 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        result = dbOperations.executeAgentKit(payload.agentKitId, payload.outcomeDesc);
+        if (kit.status === 'paused') {
+          return NextResponse.json(
+            { success: false, error: 'This Agent Kit is paused and cannot be executed.' },
+            { status: 409 }
+          );
+        }
+        if (kit.requiresHumanApproval && payload.approvedByHuman !== true) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'human_approval_required',
+              error: 'This Agent Kit requires explicit human approval (approvedByHuman: true) before executing.'
+            },
+            { status: 409 }
+          );
+        }
+        result = dbOperations.executeAgentKit(payload.agentKitId, payload.outcomeDesc, {
+          approvedByHuman: payload.approvedByHuman === true,
+          actorId
+        });
         break;
       }
 
@@ -3367,7 +3423,7 @@ export async function POST(req: NextRequest, _context?: any) {
                 success: false,
                 code: 'free_workspace_limit_reached',
                 error: `Free accounts can run at most ${MAX_FREE_WORKSPACES_PER_OWNER} Free Community Workspace. Each additional separate community requires its own independent Community Pro subscription.`,
-                upgradeUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_owner_id=${encodeURIComponent(actorId)}`
+                upgradeUrl: `/?tab=owner&section=pricing&communityId=${encodeURIComponent(owned[0]?.id || '')}`
               },
               { status: 402 }
             );

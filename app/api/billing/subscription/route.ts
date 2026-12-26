@@ -6,7 +6,9 @@ import {
   getBillingTargetsForOwner,
   getScopedPaymentHistory,
   cancelScopedSubscription,
-  parseBillingScopeKey,
+  InvalidBillingScopeError,
+  parseBillingScopeKeyStrict,
+  resolveAuthoritativeConnection,
   getWhopPlanPricing,
   createWhopCheckoutSession,
   verifyCommunityEntitlement,
@@ -14,7 +16,6 @@ import {
 } from '@/lib/services/subscriptionService';
 import {
   getWhopApiKey,
-  getWhopCheckoutUrl,
   getWhopProPlanId,
   WHOP_PRO_PRODUCT_URL
 } from '@/lib/plans';
@@ -61,7 +62,7 @@ export async function GET(req: NextRequest, _context?: any) {
     await ensureDatabaseHydrated(env);
     const authUser = await getAuthenticatedUserFromRequest(req, env);
     const pricing = await getWhopPlanPricing(env);
-    const baseCheckoutUrl = pricing.checkoutUrl || getWhopCheckoutUrl(env);
+    const baseCheckoutUrl = pricing.status === 'unavailable' ? '' : (pricing.checkoutUrl || '');
     const providerConfigured = Boolean(getWhopApiKey(env) || env.WHOP_WEBHOOK_SECRET);
 
     const dynamicPlans = {
@@ -70,6 +71,8 @@ export async function GET(req: NextRequest, _context?: any) {
         ...PLAN_DEFINITIONS.pro,
         priceMonthlyUsd: pricing.priceMonthlyUsd,
         currency: pricing.currency,
+        billingInterval: pricing.billingInterval,
+        billingType: pricing.billingType,
         priceSource: pricing.priceSource
       }
     };
@@ -94,10 +97,13 @@ export async function GET(req: NextRequest, _context?: any) {
           priceMonthlyUsd: pricing.priceMonthlyUsd,
           currency: pricing.currency,
           formattedPrice: pricing.formattedPrice,
+          billingInterval: pricing.billingInterval,
+          billingType: pricing.billingType,
           priceSource: pricing.priceSource,
+          pricingStatus: pricing.status,
           productName: 'Community OS Pro',
           productUrl: WHOP_PRO_PRODUCT_URL,
-          checkoutUrl: baseCheckoutUrl,
+          checkoutUrl: pricing.status === 'unavailable' ? '' : baseCheckoutUrl,
           providerConfigured
         }
       });
@@ -141,7 +147,10 @@ export async function GET(req: NextRequest, _context?: any) {
       }
 
       const workspaceSummary = getBillingWorkspaceSummary(authUser.id);
-      const targets = getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency);
+      const targets = getBillingTargetsForOwner(authUser.id, pricing.priceMonthlyUsd, pricing.currency ?? undefined, {
+        billingInterval: pricing.billingInterval,
+        billingType: pricing.billingType
+      });
       return jsonNoStore({
         success: true,
         communityId: null,
@@ -198,30 +207,32 @@ export async function GET(req: NextRequest, _context?: any) {
       });
     }
 
-    const parsedScope = parseBillingScopeKey(resolvedCommunityId, requestedScopeKey || undefined);
-    if (parsedScope.scopeKey) {
-      const extId = parsedScope.externalId || '';
-      const validOnCommunity =
-        parsedScope.platform === 'discord'
-          ? community.discordConfig?.serverId === extId ||
-            Boolean(community.connectedDiscordServers?.some((s) => s.serverId === extId)) ||
-            Boolean(
-              (db.communityConnections || []).some(
-                (cc) => cc.communityId === resolvedCommunityId && cc.platform === 'discord' && cc.externalChatId === extId
-              )
-            )
-          : community.telegramConfig?.groupId === extId ||
-            Boolean(community.connectedTelegramGroups?.some((g) => g.groupId === extId)) ||
-            Boolean(
-              (db.communityConnections || []).some(
-                (cc) => cc.communityId === resolvedCommunityId && cc.platform === 'telegram' && cc.externalChatId === extId
-              )
-            );
-      if (!validOnCommunity) {
+    const parsedScopeRes = parseBillingScopeKeyStrict(resolvedCommunityId, requestedScopeKey || undefined);
+    if (!parsedScopeRes.ok) {
+      return jsonNoStore({ success: false, error: parsedScopeRes.error }, { status: 400 });
+    }
+    const parsedScope = parsedScopeRes.target;
+
+    let connectionReady = true;
+    let connectionReadyReason: string | undefined;
+    if (parsedScope.scopeKey && parsedScope.platform !== 'community' && parsedScope.externalId) {
+      const resolvedConn = resolveAuthoritativeConnection(
+        community,
+        parsedScope.platform,
+        parsedScope.externalId
+      );
+      if (!resolvedConn.belongsToCommunity) {
         return jsonNoStore(
           { success: false, error: 'Selected Discord server or Telegram group does not belong to this community' },
           { status: 403 }
         );
+      }
+      if (!resolvedConn.isConnected) {
+        connectionReady = false;
+        connectionReadyReason =
+          parsedScope.platform === 'discord'
+            ? 'Discord server must be connected and verified before purchasing Pro for this workspace.'
+            : 'Telegram group must be connected and verified before purchasing Pro for this workspace.';
       }
     }
 
@@ -231,47 +242,21 @@ export async function GET(req: NextRequest, _context?: any) {
     const entitlements = {
       ...rawEntitlements,
       priceMonthlyUsd: rawEntitlements.tier === 'pro' ? pricing.priceMonthlyUsd : 0,
-      currency: pricing.currency,
+      currency: rawEntitlements.tier === 'pro' ? (pricing.currency || '') : 'USD',
+      billingInterval: pricing.billingInterval,
+      billingType: pricing.billingType,
       priceSource: rawEntitlements.tier === 'pro' ? pricing.priceSource : ('fixed_free' as const)
     };
     const workspaceSummary = getBillingWorkspaceSummary(ownerId, {
       communityId: resolvedCommunityId,
       scopeKey: parsedScope.scopeKey
     });
-    const targets = getBillingTargetsForOwner(ownerId, pricing.priceMonthlyUsd, pricing.currency);
+    const targets = getBillingTargetsForOwner(ownerId, pricing.priceMonthlyUsd, pricing.currency ?? undefined, {
+      billingInterval: pricing.billingInterval,
+      billingType: pricing.billingType
+    });
     const paymentHistory = getScopedPaymentHistory(resolvedCommunityId, parsedScope.scopeKey);
     const ownerCommunities = (db.communities || []).filter((c) => c.ownerId === ownerId);
-
-    // Stage 1 readiness verification for checkout
-    let connectionReady = true;
-    let connectionReadyReason: string | undefined;
-    if (parsedScope.platform === 'discord' && parsedScope.externalId) {
-      const extId = parsedScope.externalId;
-      const connectedMatch =
-        (community.discordConfig?.serverId === extId && community.discordConfig.connected) ||
-        Boolean(
-          community.connectedDiscordServers?.some(
-            (s) => s.serverId === extId && s.status !== 'disconnected'
-          )
-        );
-      if (!connectedMatch) {
-        connectionReady = false;
-        connectionReadyReason = 'Discord server must be connected and verified before purchasing Pro for this workspace.';
-      }
-    } else if (parsedScope.platform === 'telegram' && parsedScope.externalId) {
-      const extId = parsedScope.externalId;
-      const connectedMatch =
-        (community.telegramConfig?.groupId === extId && community.telegramConfig.connected) ||
-        Boolean(
-          community.connectedTelegramGroups?.some(
-            (g) => g.groupId === extId && g.status !== 'disconnected'
-          )
-        );
-      if (!connectedMatch) {
-        connectionReady = false;
-        connectionReadyReason = 'Telegram group must be connected and verified before purchasing Pro for this workspace.';
-      }
-    }
 
     const checkoutUrl = isOwner
       ? appendCheckoutParams(baseCheckoutUrl, {
@@ -305,10 +290,13 @@ export async function GET(req: NextRequest, _context?: any) {
             priceMonthlyUsd: pricing.priceMonthlyUsd,
             currency: pricing.currency,
             formattedPrice: pricing.formattedPrice,
+            billingInterval: pricing.billingInterval,
+            billingType: pricing.billingType,
             priceSource: pricing.priceSource,
+            pricingStatus: pricing.status,
             productName: 'Community OS Pro',
             productUrl: WHOP_PRO_PRODUCT_URL,
-            checkoutUrl,
+            checkoutUrl: pricing.status === 'unavailable' ? '' : checkoutUrl,
             providerConfigured
           }
         : null
@@ -421,7 +409,11 @@ export async function POST(req: NextRequest, _context?: any) {
           { status: 403 }
         );
       }
-      const parsedScope = parseBillingScopeKey(communityId, body.scopeKey ? String(body.scopeKey).trim() : undefined);
+      const parsedScopeRes = parseBillingScopeKeyStrict(communityId, body.scopeKey ? String(body.scopeKey).trim() : undefined);
+      if (!parsedScopeRes.ok) {
+        return jsonNoStore({ success: false, error: parsedScopeRes.error }, { status: 400 });
+      }
+      const parsedScope = parsedScopeRes.target;
       const cancelRes = await cancelScopedSubscription({
         communityId,
         scopeKey: parsedScope.scopeKey,
@@ -435,18 +427,29 @@ export async function POST(req: NextRequest, _context?: any) {
           { status: 503 }
         );
       }
-      return jsonNoStore({
-        success: true,
-        scopeKey: parsedScope.canonicalKey,
-        subscription: cancelRes.subscription,
-        whopCanceledRemotely: cancelRes.whopCanceledRemotely,
-        message: cancelRes.message,
-        workspaceSummary: getBillingWorkspaceSummary(community.ownerId || authUser.id, {
-          communityId,
-          scopeKey: parsedScope.scopeKey
-        }),
-        paymentHistory: getScopedPaymentHistory(communityId, parsedScope.scopeKey)
-      });
+      const cancelHttpStatus =
+        cancelRes.cancelOutcome === 'provider_failed'
+          ? 502
+          : cancelRes.cancelOutcome === 'no_api_key_pending_reconciliation'
+            ? 409
+            : 200;
+      return jsonNoStore(
+        {
+          success: cancelRes.success,
+          cancelOutcome: cancelRes.cancelOutcome,
+          scopeKey: parsedScope.canonicalKey,
+          subscription: cancelRes.subscription,
+          whopCanceledRemotely: cancelRes.whopCanceledRemotely,
+          message: cancelRes.message,
+          error: cancelRes.error,
+          workspaceSummary: getBillingWorkspaceSummary(community.ownerId || authUser.id, {
+            communityId,
+            scopeKey: parsedScope.scopeKey
+          }),
+          paymentHistory: getScopedPaymentHistory(communityId, parsedScope.scopeKey)
+        },
+        { status: cancelHttpStatus }
+      );
     }
 
     // Default action: 'create_checkout' — Owner-only
@@ -468,40 +471,25 @@ export async function POST(req: NextRequest, _context?: any) {
       );
     }
 
-    const parsedScope = parseBillingScopeKey(communityId, body.scopeKey ? String(body.scopeKey).trim() : undefined);
-    if (parsedScope.scopeKey) {
-      const db = getDatabase();
-      const extId = parsedScope.externalId || '';
-      const validOnCommunity =
-        parsedScope.platform === 'discord'
-          ? community.discordConfig?.serverId === extId ||
-            Boolean(community.connectedDiscordServers?.some((s) => s.serverId === extId)) ||
-            Boolean(
-              (db.communityConnections || []).some(
-                (cc) => cc.communityId === communityId && cc.platform === 'discord' && cc.externalChatId === extId
-              )
-            )
-          : community.telegramConfig?.groupId === extId ||
-            Boolean(community.connectedTelegramGroups?.some((g) => g.groupId === extId)) ||
-            Boolean(
-              (db.communityConnections || []).some(
-                (cc) => cc.communityId === communityId && cc.platform === 'telegram' && cc.externalChatId === extId
-              )
-            );
-      if (!validOnCommunity) {
+    const parsedScopeRes = parseBillingScopeKeyStrict(communityId, body.scopeKey ? String(body.scopeKey).trim() : undefined);
+    if (!parsedScopeRes.ok) {
+      return jsonNoStore({ success: false, error: parsedScopeRes.error }, { status: 400 });
+    }
+    const parsedScope = parsedScopeRes.target;
+    if (parsedScope.scopeKey && parsedScope.platform !== 'community' && parsedScope.externalId) {
+      const resolvedConn = resolveAuthoritativeConnection(
+        community,
+        parsedScope.platform,
+        parsedScope.externalId
+      );
+      if (!resolvedConn.belongsToCommunity) {
         return jsonNoStore(
           { success: false, error: 'Selected Discord server or Telegram group does not belong to this community' },
           { status: 403 }
         );
       }
       // Stage 1 Readiness Gate: never allow checkout before bot connection is verified!
-      const isConnected =
-        parsedScope.platform === 'discord'
-          ? (community.discordConfig?.serverId === extId && community.discordConfig.connected) ||
-            Boolean(community.connectedDiscordServers?.some((s) => s.serverId === extId && s.status !== 'disconnected'))
-          : (community.telegramConfig?.groupId === extId && community.telegramConfig.connected) ||
-            Boolean(community.connectedTelegramGroups?.some((g) => g.groupId === extId && g.status !== 'disconnected'));
-      if (!isConnected) {
+      if (!resolvedConn.isConnected) {
         return jsonNoStore(
           {
             success: false,

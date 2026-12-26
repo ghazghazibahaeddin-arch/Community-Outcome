@@ -903,6 +903,51 @@ export type SubscriptionStatus =
 
 export type PaymentProvider = 'whop' | 'gumroad' | 'manual';
 export type PaymentStatus = 'paid' | 'failed' | 'refunded' | 'disputed' | 'pending' | 'free';
+export type BillingInterval = 'month' | 'year' | 'one_time' | 'unknown';
+export type BillingType = 'renewal' | 'one_time' | 'unknown';
+export type PriceSource = 'whop_live' | 'fallback_unverified' | 'unavailable' | 'fixed_free';
+
+export interface MoneyAmount {
+  /** Integer minor units (e.g. cents for USD, yen for JPY, fils for KWD) */
+  minorUnits: number;
+  /** Uppercase ISO 4217 currency code */
+  currency: string;
+  /** Decimal precision for this currency */
+  decimals: number;
+  /** Exact major-unit numeric representation for display/reporting */
+  decimalAmount: number;
+  /** Locale-independent formatted string */
+  formatted: string;
+}
+
+export interface CanonicalBillingTarget {
+  communityId: string;
+  scopeKey?: string;
+  canonicalKey: string;
+  platform: 'community' | 'discord' | 'telegram';
+  externalId?: string;
+}
+
+export interface PlanPricingModel {
+  planId: string;
+  status: 'live' | 'fallback_configured' | 'unavailable';
+  priceSource: PriceSource;
+  billingType: BillingType;
+  billingInterval: BillingInterval;
+  billingPeriodDays: number | null;
+  amount: number | null;
+  minorUnits: number | null;
+  currency: string | null;
+  decimals: number | null;
+  /** Legacy numeric field retained strictly when currency is USD and amount is known; null otherwise. */
+  priceMonthlyUsd: number | null;
+  formattedPrice: string;
+  checkoutUrl: string;
+  productUrl: string;
+  fetchedAt?: string;
+  lastKnownAt?: string;
+  error?: string;
+}
 
 export interface CommunitySubscription {
   id: string;
@@ -916,14 +961,28 @@ export interface CommunitySubscription {
   provider: PaymentProvider;
   providerCustomerId?: string;
   providerSubscriptionId?: string;
+  providerPaymentId?: string;
+  providerInvoiceId?: string;
+  providerCheckoutConfigId?: string;
   providerPlanId?: string;
+  lastVerifiedProviderState?: string;
   currentPeriodStart: string;
   currentPeriodEnd: string;
+  gracePeriodStart?: string;
+  gracePeriodEnd?: string;
   cancelAtPeriodEnd: boolean;
+  cancelRequestedAt?: string;
+  providerCanceledAt?: string;
   canceledAt?: string;
+  /** Historical paid amount in major units (never overwritten by advertised plan price) */
   amountUsd: number;
+  /** Historical paid amount in integer minor units */
+  paidAmountMinorUnits?: number;
+  /** Historical paid currency (uppercase ISO 4217) */
+  paidCurrency?: string;
   currency: string;
-  billingInterval: 'month';
+  billingInterval: BillingInterval;
+  billingType?: BillingType;
   lastPaymentEventId?: string;
   lastPaymentAt?: string;
   lastPaymentEventAt?: string;
@@ -941,26 +1000,32 @@ export interface BillingTargetSummary {
   label: string;
   tier: PlanTier;
   status: SubscriptionStatus;
-  priceMonthlyUsd: number;
+  priceMonthlyUsd: number | null;
+  advertisedAmount?: number | null;
   currency: string;
+  billingInterval?: BillingInterval;
+  billingType?: BillingType;
   mamUsed: number;
   mamLimit: number;
   cancelAtPeriodEnd: boolean;
   currentPeriodEnd: string;
   providerSubscriptionId?: string;
   paused?: boolean;
+  connected?: boolean;
   lastPaymentStatus?: PaymentStatus;
-  lastPaymentAmountUsd?: number;
+  lastPaymentAmountUsd?: number | null;
+  lastPaymentMinorUnits?: number;
+  lastPaymentCurrency?: string;
 }
-
-export type PriceSource = 'whop_live' | 'fallback_unverified';
 
 export interface PlanEntitlements {
   tier: PlanTier;
   name: string;
-  priceMonthlyUsd: number;
+  priceMonthlyUsd: number | null;
   priceSource?: PriceSource;
   currency?: string;
+  billingInterval?: BillingInterval;
+  billingType?: BillingType;
   maxMonthlyActiveMembers: number;
   maxDiscordServers: number;
   maxTelegramGroups: number;
@@ -990,11 +1055,13 @@ export interface BillingWorkspace {
   providerPlanId?: string;
   amountUsd: number;
   currency: string;
-  billingInterval: 'month';
+  billingInterval: BillingInterval;
   currentPeriodStart: string;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
   canceledAt?: string;
+  gracePeriodStart?: string;
+  gracePeriodEnd?: string;
   lastPaymentEventId?: string;
   lastPaymentAt?: string;
   lastPaymentEventAt?: string;
@@ -1062,8 +1129,16 @@ export interface PaymentWebhookEvent {
   eventType: string;
   communityId?: string;
   scopeKey?: string;
+  providerSubscriptionId?: string;
+  providerPaymentId?: string;
+  providerInvoiceId?: string;
+  providerCheckoutConfigId?: string;
+  providerRefundId?: string;
+  providerDisputeId?: string;
   amountUsd?: number;
+  amountMinorUnits?: number;
   currency?: string;
+  currencyDecimals?: number;
   paymentStatus?: PaymentStatus;
   payload: any;
   processed: boolean;
@@ -1076,12 +1151,18 @@ export interface PaymentHistoryItem {
   id: string;
   eventId: string;
   eventType: string;
+  category?: 'payment' | 'refund' | 'dispute' | 'subscription' | 'failed' | 'pending';
   provider: PaymentProvider;
   communityId: string;
   scopeKey: string;
   status: PaymentStatus;
-  amountUsd: number;
+  amountUsd: number | null;
+  amountMinorUnits?: number | null;
+  decimalAmount?: number | null;
+  formattedAmount?: string;
   currency: string;
+  providerPaymentId?: string;
+  providerSubscriptionId?: string;
   occurredAt: string;
   note?: string;
 }
@@ -1150,6 +1231,8 @@ export interface ModerationAction {
   createdAt: string;
 }
 
+export type PendingCheckoutStatus = 'pending' | 'completed' | 'expired' | 'canceled' | 'invalidated';
+
 export interface PendingCheckout {
   id: string;
   communityId: string;
@@ -1163,7 +1246,8 @@ export interface PendingCheckout {
   provider: PaymentProvider;
   checkoutUrl: string;
   whopCheckoutConfigId?: string;
-  status: 'pending' | 'completed' | 'expired' | 'canceled';
+  status: PendingCheckoutStatus;
+  invalidatedReason?: string;
   createdAt: string;
   expiresAt: string;
   completedAt?: string;
@@ -1182,7 +1266,19 @@ export interface ScheduledPost {
     telegram: boolean;
   };
   scheduledFor: string;
-  status: 'scheduled' | 'published' | 'failed' | 'canceled';
+  status: 'scheduled' | 'processing' | 'published' | 'partially_published' | 'retry_scheduled' | 'failed' | 'canceled';
+  processingStartedAt?: string;
+  claimId?: string;
+  attempts?: number;
+  maxAttempts?: number;
+  nextRetryAt?: string;
+  deliveryStatus?: {
+    inApp?: 'sent' | 'skipped_not_configured' | 'error';
+    discord?: 'sent' | 'skipped_not_configured' | 'error';
+    telegram?: 'sent' | 'skipped_not_configured' | 'error';
+    discordError?: string;
+    telegramError?: string;
+  };
   publishedAt?: string;
   error?: string;
   createdAt: string;

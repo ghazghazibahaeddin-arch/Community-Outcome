@@ -10,7 +10,9 @@ import {
   PriceSource,
   WorkspaceSummary,
   BillingTargetSummary,
-  PaymentHistoryItem
+  PaymentHistoryItem,
+  BillingInterval,
+  BillingType
 } from '@/lib/types';
 import {
   ShieldCheck,
@@ -33,7 +35,7 @@ import {
   Bot,
   Send
 } from 'lucide-react';
-import { WHOP_PRO_CHECKOUT_URL, PRO_PLAN_PRICE_USD } from '@/lib/plans';
+import { formatMoney, getCurrencyDecimals } from '@/lib/plans';
 import { GrowthKitCard } from './GrowthKitCard';
 
 interface PricingPlansSectionProps {
@@ -96,6 +98,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const [isCancelingSub, setIsCancelingSub] = useState(false);
   const [showOrderSummary, setShowOrderSummary] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
+  const [isLoadingScoped, setIsLoadingScoped] = useState(false);
+  const [scopedLoadError, setScopedLoadError] = useState<string | null>(null);
+  const [scopedRefreshNonce, setScopedRefreshNonce] = useState(0);
   const [billingStatusNote, setBillingStatusNote] = useState<string | null>(null);
   const [localSelection, setLocalSelection] = useState<{ communityId: string; scopeKey: string } | null>(null);
   const [scopedBillingData, setScopedBillingData] = useState<{
@@ -109,93 +114,12 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     connectionReadyReason?: string | null;
   } | null>(null);
 
+  // Strictly use authoritative server-provided billing targets; never fabricate TG/DC rows inheriting parent tier/MAM.
   const availableTargets = React.useMemo<BillingTargetSummary[]>(() => {
-    const raw = scopedBillingData?.targets && scopedBillingData.targets.length > 0 ? scopedBillingData.targets : billingTargets;
-    if (raw.length > 0) return raw;
-    // Construct minimal local targets if parent did not pass billingTargets
-    const fallback: BillingTargetSummary[] = [];
-    const seen = new Set<string>();
-    const list = ownedCommunities.length > 0 ? ownedCommunities : [community];
-    const effectiveFallbackTier = subscription?.tier === 'pro' ? 'pro' : 'free';
-    for (const c of list) {
-      if (c.discordConfig?.connected && c.discordConfig.serverId) {
-        const sk = `discord:${c.discordConfig.serverId}`;
-        if (!seen.has(sk)) {
-          seen.add(sk);
-          fallback.push({
-            scopeKey: sk,
-            platform: 'discord',
-            externalId: c.discordConfig.serverId,
-            label: c.discordConfig.serverName || c.discordConfig.serverId,
-            communityId: c.id,
-            communityName: c.name,
-            tier: effectiveFallbackTier,
-            status: subscription?.status || 'active',
-            priceMonthlyUsd: effectiveFallbackTier === 'pro' ? PRO_PLAN_PRICE_USD : 0,
-            currency: 'USD',
-            mamUsed: entitlements?.currentUsage?.membersCount ?? 0,
-            mamLimit: entitlements?.maxMonthlyActiveMembers ?? (effectiveFallbackTier === 'pro' ? 1000 : 100),
-            cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
-            currentPeriodEnd: subscription?.currentPeriodEnd || ''
-          });
-        }
-      }
-      if (c.telegramConfig?.connected && c.telegramConfig.groupId) {
-        const sk = `telegram:${c.telegramConfig.groupId}`;
-        if (!seen.has(sk)) {
-          seen.add(sk);
-          fallback.push({
-            scopeKey: sk,
-            platform: 'telegram',
-            externalId: c.telegramConfig.groupId,
-            label: c.telegramConfig.groupTitle || c.telegramConfig.groupId,
-            communityId: c.id,
-            communityName: c.name,
-            tier: effectiveFallbackTier,
-            status: subscription?.status || 'active',
-            priceMonthlyUsd: effectiveFallbackTier === 'pro' ? PRO_PLAN_PRICE_USD : 0,
-            currency: 'USD',
-            mamUsed: entitlements?.currentUsage?.membersCount ?? 0,
-            mamLimit: entitlements?.maxMonthlyActiveMembers ?? (effectiveFallbackTier === 'pro' ? 1000 : 100),
-            cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
-            currentPeriodEnd: subscription?.currentPeriodEnd || ''
-          });
-        }
-      }
-      const csk = `community:${c.id}`;
-      if (!seen.has(csk)) {
-        seen.add(csk);
-        fallback.push({
-          scopeKey: csk,
-          platform: 'community',
-          externalId: c.id,
-          label: c.name,
-          communityId: c.id,
-          communityName: c.name,
-          tier: effectiveFallbackTier,
-          status: subscription?.status || 'active',
-          priceMonthlyUsd: effectiveFallbackTier === 'pro' ? PRO_PLAN_PRICE_USD : 0,
-          currency: 'USD',
-          mamUsed: entitlements?.currentUsage?.membersCount ?? 0,
-          mamLimit: entitlements?.maxMonthlyActiveMembers ?? (effectiveFallbackTier === 'pro' ? 1000 : 100),
-          cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
-          currentPeriodEnd: subscription?.currentPeriodEnd || ''
-        });
-      }
-    }
-    return fallback;
-  }, [
-    scopedBillingData?.targets,
-    billingTargets,
-    ownedCommunities,
-    community,
-    subscription?.tier,
-    subscription?.status,
-    subscription?.cancelAtPeriodEnd,
-    subscription?.currentPeriodEnd,
-    entitlements?.currentUsage?.membersCount,
-    entitlements?.maxMonthlyActiveMembers
-  ]);
+    if (scopedBillingData?.targets && scopedBillingData.targets.length > 0) return scopedBillingData.targets;
+    if (billingTargets.length > 0) return billingTargets;
+    return [];
+  }, [scopedBillingData?.targets, billingTargets]);
 
   const selectedTarget = React.useMemo<BillingTargetSummary | null>(() => {
     if (activeScopeKey) {
@@ -216,28 +140,33 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
     );
   }, [activeScopeKey, localSelection, availableTargets, community.id]);
 
-  const selectedCommId = selectedTarget?.communityId || community.id;
-  const selectedScopeKey = selectedTarget?.scopeKey || activeScopeKey || `community:${community.id}`;
+  const selectedCommId = selectedTarget?.communityId || localSelection?.communityId || community.id;
+  const selectedScopeKey = selectedTarget?.scopeKey || localSelection?.scopeKey || activeScopeKey || `community:${community.id}`;
   const selectedMatchKey = `${selectedCommId}::${selectedScopeKey}`;
 
+  // Never show stale data from a previously selected scope while the new scope is loading!
   const matchedScoped = scopedBillingData?.matchKey === selectedMatchKey ? scopedBillingData : null;
-  const activeSubscription = matchedScoped?.subscription || (selectedCommId === community.id && (!activeScopeKey || activeScopeKey === selectedScopeKey) ? subscription : undefined);
-  const activeEntitlements = matchedScoped?.entitlements || (selectedCommId === community.id ? entitlements : undefined);
-  const activeWorkspaceSummary = matchedScoped?.workspaceSummary || workspaceSummary;
+  const activeSubscription = matchedScoped?.subscription ?? undefined;
+  const activeEntitlements = matchedScoped?.entitlements ?? undefined;
+  const activeWorkspaceSummary = matchedScoped?.workspaceSummary ?? undefined;
 
   const activePaymentHistory: PaymentHistoryItem[] = matchedScoped?.paymentHistory || [];
-  const connectionReady = matchedScoped?.connectionReady !== false;
+  const connectionReady = matchedScoped ? matchedScoped.connectionReady !== false : false;
   const connectionReadyReason = matchedScoped?.connectionReadyReason || null;
-  const effectiveWorkspace = activeWorkspaceSummary?.workspace || billingWorkspace;
+  const effectiveWorkspace = activeWorkspaceSummary?.workspace;
   const effectiveTier =
     activeWorkspaceSummary?.effectiveTier ||
     (activeSubscription?.tier === 'pro' ? 'pro' : selectedTarget?.tier === 'pro' ? 'pro' : 'free');
   const isPro = effectiveTier === 'pro';
   const cancelAtPeriodEnd = Boolean(effectiveWorkspace?.cancelAtPeriodEnd ?? activeSubscription?.cancelAtPeriodEnd);
-  const subStatus = activeSubscription?.status || effectiveWorkspace?.status || selectedTarget?.status || 'active';
+  const subStatus = activeSubscription?.status || effectiveWorkspace?.status || selectedTarget?.status || 'unknown';
 
   const formatLifecycleStatus = (status: string): { label: string; tone: string } => {
     switch (status) {
+      case 'active':
+        return { label: isRtl ? 'نشط' : 'Active', tone: 'text-emerald-200 border-emerald-500/40 bg-emerald-500/15' };
+      case 'trialing':
+        return { label: isRtl ? 'فترة تجريبية' : 'Trialing', tone: 'text-emerald-200 border-emerald-500/40 bg-emerald-500/15' };
       case 'draft':
         return { label: isRtl ? 'مسودة' : 'Draft', tone: 'text-slate-300 border-slate-700 bg-slate-800/70' };
       case 'pending_payment':
@@ -248,27 +177,53 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
       case 'past_due':
         return { label: isRtl ? 'دفعة متأخرة' : 'Past Due', tone: 'text-rose-200 border-rose-500/40 bg-rose-500/15' };
       case 'canceled':
-        return { label: isRtl ? 'ملغي' : 'Cancelled', tone: 'text-sky-200 border-sky-500/40 bg-sky-500/15' };
+      case 'cancellation_confirmed':
+        return { label: isRtl ? 'تم تأكيد الإلغاء' : 'Cancellation Confirmed', tone: 'text-sky-200 border-sky-500/40 bg-sky-500/15' };
+      case 'cancellation_requested':
+        return { label: isRtl ? 'تم طلب الإلغاء' : 'Cancellation Requested', tone: 'text-amber-200 border-amber-500/40 bg-amber-500/15' };
+      case 'provider_unavailable':
+        return { label: isRtl ? 'المزود غير متاح مؤقتاً' : 'Provider Unavailable', tone: 'text-rose-200 border-rose-500/40 bg-rose-950/50' };
+      case 'plan_unavailable':
+        return { label: isRtl ? 'الخطة غير متاحة' : 'Plan Unavailable', tone: 'text-slate-300 border-slate-600 bg-slate-800/80' };
+      case 'no_billable_target':
+        return { label: isRtl ? 'لا توجد مساحة قابلة للفوترة' : 'No Billable Target', tone: 'text-slate-300 border-slate-600 bg-slate-800/80' };
       case 'expired':
         return { label: isRtl ? 'منتهي' : 'Expired', tone: 'text-slate-300 border-slate-600 bg-slate-800/80' };
       case 'suspended':
         return { label: isRtl ? 'معلّق' : 'Suspended', tone: 'text-rose-300 border-rose-500/40 bg-rose-950/60' };
       default:
-        return { label: isRtl ? 'نشط' : 'Active', tone: 'text-emerald-200 border-emerald-500/40 bg-emerald-500/15' };
+        return { label: isRtl ? 'غير معروف' : 'Unknown', tone: 'text-slate-300 border-slate-700 bg-slate-800/70' };
     }
   };
-  const statusBadge = formatLifecycleStatus(checkoutNotice === 'pending' && !isPro ? 'payment_verification' : subStatus);
+  const effectiveBadgeKey =
+    checkoutNotice === 'pending' && !isPro
+      ? 'payment_verification'
+      : cancelAtPeriodEnd && subStatus !== 'canceled' && activeSubscription?.cancelRequestedAt
+        ? 'cancellation_requested'
+        : availableTargets.length === 0
+          ? 'no_billable_target'
+          : subStatus;
+  const statusBadge = formatLifecycleStatus(effectiveBadgeKey);
 
   const [livePricing, setLivePricing] = useState<{
-    priceMonthlyUsd: number;
+    priceMonthlyUsd: number | null;
+    currency: string;
     formattedPrice: string;
+    billingInterval: BillingInterval;
+    billingType: BillingType;
     priceSource: PriceSource;
+    pricingStatus: 'ok' | 'unavailable';
+    pricingError?: string;
     checkoutUrl: string;
   }>({
-    priceMonthlyUsd: PRO_PLAN_PRICE_USD,
-    formattedPrice: `$${PRO_PLAN_PRICE_USD}/mo`,
-    priceSource: entitlements?.priceSource || 'fallback_unverified',
-    checkoutUrl: `${WHOP_PRO_CHECKOUT_URL}?custom_community_id=${encodeURIComponent(selectedCommId)}&custom_scope_key=${encodeURIComponent(selectedScopeKey)}`
+    priceMonthlyUsd: null,
+    currency: entitlements?.currency || '',
+    formattedPrice: isRtl ? 'جاري تحميل السعر...' : 'Loading price...',
+    billingInterval: entitlements?.billingInterval || 'unknown',
+    billingType: entitlements?.billingType || 'unknown',
+    priceSource: entitlements?.priceSource || 'unavailable',
+    pricingStatus: 'unavailable',
+    checkoutUrl: ''
   });
 
   // Collect all owned Telegram groups & Discord servers for active connection switching
@@ -336,18 +291,45 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   const selectedTgIds = tgSelectionOverride ?? defaultSelectedTgIds;
   const selectedDcIds = dcSelectionOverride ?? defaultSelectedDcIds;
 
+  const applyPricingPayload = (pricing: any, checkout: any) => {
+    if (!pricing) return;
+    const isUnavailable = pricing.status === 'unavailable' || pricing.priceSource === 'unavailable';
+    setLivePricing({
+      priceMonthlyUsd: typeof pricing.priceMonthlyUsd === 'number' ? pricing.priceMonthlyUsd : null,
+      currency: pricing.currency ? String(pricing.currency).toUpperCase() : '',
+      formattedPrice: isUnavailable
+        ? (isRtl ? 'السعر غير متاح مؤقتاً' : 'Price unavailable')
+        : String(pricing.formattedPrice || ''),
+      billingInterval: pricing.billingInterval || 'unknown',
+      billingType: pricing.billingType || 'unknown',
+      priceSource: pricing.priceSource || (isUnavailable ? 'unavailable' : 'fallback_unverified'),
+      pricingStatus: isUnavailable ? 'unavailable' : 'ok',
+      pricingError: pricing.error || undefined,
+      checkoutUrl: isUnavailable ? '' : String(checkout?.checkoutUrl || checkout?.url || pricing.checkoutUrl || '')
+    });
+  };
+
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
+    const targetMatchKey = `${selectedCommId}::${selectedScopeKey}`;
+    setIsLoadingScoped(true);
+    setScopedLoadError(null);
     const scopeParam = selectedScopeKey ? `&scopeKey=${encodeURIComponent(selectedScopeKey)}` : '';
     fetch(`/api/billing/subscription?communityId=${encodeURIComponent(selectedCommId)}${scopeParam}`, {
       credentials: 'include',
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: controller.signal
     })
-      .then((r) => r.json())
-      .then((data) => {
-        if (!active || !data?.success) return;
+      .then(async (r) => {
+        const data = await r.json().catch(() => null);
+        if (!active) return;
+        if (!r.ok || !data?.success) {
+          setScopedLoadError(data?.error || `Failed to load billing state (HTTP ${r.status}).`);
+          return;
+        }
         setScopedBillingData({
-          matchKey: `${selectedCommId}::${selectedScopeKey}`,
+          matchKey: targetMatchKey,
           targets: Array.isArray(data.targets) ? data.targets : undefined,
           subscription: data.subscription || null,
           entitlements: data.entitlements || null,
@@ -356,34 +338,45 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           connectionReady: data.connectionReady !== false,
           connectionReadyReason: data.connectionReadyReason || null
         });
-        if (data.pricing) {
-          setLivePricing({
-            priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
-            formattedPrice: String(data.pricing.formattedPrice || `$${PRO_PLAN_PRICE_USD}/mo`),
-            priceSource: data.pricing.priceSource || 'fallback_unverified',
-            checkoutUrl: String(data.checkout?.checkoutUrl || data.checkout?.url || data.pricing.checkoutUrl || WHOP_PRO_CHECKOUT_URL)
-          });
-        }
+        applyPricingPayload(data.pricing, data.checkout);
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        if (!active || err?.name === 'AbortError') return;
+        setScopedLoadError(err?.message || 'Network error loading workspace billing data.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingScoped(false);
+      });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [selectedCommId, selectedScopeKey]);
+  }, [selectedCommId, selectedScopeKey, scopedRefreshNonce]);
 
   const membersUsed = activeWorkspaceSummary?.mamUsed ?? activeEntitlements?.currentUsage?.membersCount ?? selectedTarget?.mamUsed ?? 0;
   const membersMax = activeWorkspaceSummary?.mamLimit ?? activeEntitlements?.maxMonthlyActiveMembers ?? selectedTarget?.mamLimit ?? (isPro ? 1000 : 100);
-  const discordUsed = activeWorkspaceSummary?.discordServersUsed ?? activeEntitlements?.currentUsage?.discordServersCount ?? (community.discordConfig?.connected ? 1 : 0);
+  const discordUsed = activeWorkspaceSummary?.discordServersUsed ?? activeEntitlements?.currentUsage?.discordServersCount ?? 0;
   const discordMax = activeWorkspaceSummary?.discordServersLimit ?? activeEntitlements?.maxDiscordServers ?? 1;
-  const telegramUsed = activeWorkspaceSummary?.telegramGroupsUsed ?? activeEntitlements?.currentUsage?.telegramGroupsCount ?? (community.telegramConfig?.connected ? 1 : 0);
+  const telegramUsed = activeWorkspaceSummary?.telegramGroupsUsed ?? activeEntitlements?.currentUsage?.telegramGroupsCount ?? 0;
   const telegramMax = activeWorkspaceSummary?.telegramGroupsLimit ?? activeEntitlements?.maxTelegramGroups ?? 1;
-  const communitiesUsed = activeWorkspaceSummary?.communitiesUsed ?? activeEntitlements?.currentUsage?.communitiesCount ?? (ownedCommunities.length || 1);
+  const communitiesUsed = activeWorkspaceSummary?.communitiesUsed ?? activeEntitlements?.currentUsage?.communitiesCount ?? ownedCommunities.length;
   const communitiesMax = activeWorkspaceSummary?.communitiesLimit ?? activeEntitlements?.maxCommunities ?? 1;
 
+  const billingPeriodLabel =
+    livePricing.billingType === 'one_time'
+      ? isRtl ? 'دفعة واحدة' : 'One-time payment'
+      : livePricing.billingInterval === 'year'
+        ? isRtl ? 'سنوي (تجديد تلقائي قابل للإلغاء)' : 'Yearly (auto-renew, cancel anytime)'
+        : livePricing.billingInterval === 'month'
+          ? isRtl ? 'شهري (تجديد تلقائي قابل للإلغاء)' : 'Monthly (auto-renew, cancel anytime)'
+          : isRtl ? 'دورة الفوترة غير محددة' : 'Billing cadence per Whop checkout';
+
   const proPriceLabel =
-    livePricing.priceSource === 'whop_live'
-      ? livePricing.formattedPrice
-      : `${livePricing.formattedPrice} (${isRtl ? 'تقديري' : 'est.'})`;
+    livePricing.pricingStatus === 'unavailable'
+      ? isRtl ? 'السعر غير متاح' : 'Price unavailable'
+      : livePricing.priceSource === 'whop_live'
+        ? livePricing.formattedPrice
+        : `${livePricing.formattedPrice} (${isRtl ? 'غير موثق' : 'unverified'})`;
 
   const handleSelectScopeTarget = (target: BillingTargetSummary) => {
     setLocalSelection({ communityId: target.communityId, scopeKey: target.scopeKey });
@@ -442,14 +435,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           connectionReady: data.connectionReady !== false,
           connectionReadyReason: data.connectionReadyReason || null
         });
-        if (data.pricing) {
-          setLivePricing({
-            priceMonthlyUsd: Number(data.pricing.priceMonthlyUsd || PRO_PLAN_PRICE_USD),
-            formattedPrice: String(data.pricing.formattedPrice || `$${PRO_PLAN_PRICE_USD}/mo`),
-            priceSource: data.pricing.priceSource || 'fallback_unverified',
-            checkoutUrl: String(data.checkout?.checkoutUrl || data.checkout?.url || data.pricing.checkoutUrl || WHOP_PRO_CHECKOUT_URL)
-          });
-        }
+        applyPricingPayload(data.pricing, data.checkout);
         const effectiveT = data.workspaceSummary?.effectiveTier || data.subscription.tier;
         const targetLabel = selectedTarget?.label || community.name;
         const tierLabel = effectiveT === 'pro' ? `Community Pro (${data.pricing?.formattedPrice || livePricing.formattedPrice})` : 'Free Starter ($0)';
@@ -470,6 +456,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
   };
 
   const handleOpenOrderSummary = () => {
+    if (livePricing.pricingStatus === 'unavailable') {
+      setBillingStatusNote(
+        livePricing.pricingError ||
+          (isRtl ? 'تسعير الخطة غير متاح حالياً من Whop.' : 'Live plan pricing is currently unavailable from Whop.')
+      );
+      return;
+    }
     if (!connectionReady) {
       setBillingStatusNote(
         connectionReadyReason ||
@@ -525,9 +518,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           scopeKey: selectedScopeKey
         })
       });
-      const data = await res.json();
-      if (res.ok && data?.success) {
-        setShowCancelModal(false);
+      const data = await res.json().catch(() => ({}));
+      if (data?.subscription || data?.workspaceSummary) {
         setScopedBillingData((prev) => ({
           matchKey: `${selectedCommId}::${selectedScopeKey}`,
           targets: prev?.targets,
@@ -538,6 +530,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
           connectionReady: prev?.connectionReady,
           connectionReadyReason: prev?.connectionReadyReason
         }));
+      }
+      if (res.ok && data?.success) {
+        setShowCancelModal(false);
         setBillingStatusNote(
           data.message ||
             (isRtl
@@ -546,7 +541,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
         );
         onRefresh?.();
       } else {
-        setBillingStatusNote(data?.error || (isRtl ? 'تعذّر إلغاء الاشتراك.' : 'Could not cancel subscription.'));
+        const outcomeNote =
+          data?.cancelOutcome === 'no_api_key_pending_reconciliation'
+            ? (isRtl
+                ? 'تم تسجيل طلب الإلغاء محلياً فقط، ولم يتم إيقاف التجديد التلقائي في Whop لعدم ضبط مفتاح API. يُرجى الإلغاء من لوحة Whop.'
+                : 'Cancellation requested locally, but auto-renewal has NOT been stopped on Whop (missing API key). Cancel in Whop Hub.')
+            : data?.message || data?.error || (isRtl ? 'تعذّر تأكيد الإلغاء مع مزوّد الدفع.' : 'Could not confirm cancellation with payment provider.');
+        setBillingStatusNote(outcomeNote);
       }
     } catch (err: any) {
       setBillingStatusNote(err?.message || 'Network error canceling subscription.');
@@ -651,6 +652,47 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
 
   return (
     <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
+      {/* Scoped Load Error / Stale Data Warning */}
+      {scopedLoadError && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-xs text-rose-100 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                {isRtl
+                  ? 'تعذّر تحديث بيانات الفوترة (قد تكون البيانات المعروضة غير محدثة)'
+                  : 'Unable to Refresh Billing Data (Displayed state may be stale)'}
+              </div>
+              <div className="text-rose-200/80 mt-0.5">{scopedLoadError}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setScopedRefreshNonce((n) => n + 1)}
+            className="shrink-0 rounded-lg border border-rose-500/40 bg-rose-900/40 px-3 py-1.5 text-[11px] font-bold text-rose-100 hover:bg-rose-800/50"
+          >
+            {isRtl ? 'إعادة المحاولة' : 'Retry'}
+          </button>
+        </div>
+      )}
+
+      {/* No Billable Target Explicit State */}
+      {isOwner && !isLoadingScoped && !scopedLoadError && availableTargets.length === 0 && (
+        <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4 text-xs text-slate-300 flex items-start gap-2.5">
+          <Layers className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold text-white">
+              {isRtl ? 'لا توجد مساحة عمل قابلة للفوترة بعد' : 'No Billable Workspace Target Yet'}
+            </div>
+            <div className="text-slate-400 mt-0.5">
+              {isRtl
+                ? 'أنشئ مجتمعاً أو اربط مجموعة Telegram أو خادم Discord لتظهر تفاصيل الفوترة والاشتراك الخاصة به.'
+                : 'Create a community or connect a Telegram group / Discord server to view its independent billing details.'}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Dynamic Billing Lifecycle Banners */}
       {checkoutNotice && (
         <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/40 p-4 text-xs text-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -944,11 +986,9 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </div>
             <div className="text-[11px] font-mono text-slate-400 tabular-nums">
               {isPro
-                ? `${cancelAtPeriodEnd ? (isRtl ? 'ينتهي' : 'Ends') : (isRtl ? 'يتجدد' : 'Renews')} ${
-                    activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd
-                      ? new Date(activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd || '').toLocaleDateString()
-                      : isRtl ? 'شهرياً' : 'Monthly'
-                  }`
+                ? activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd
+                  ? `${cancelAtPeriodEnd ? (isRtl ? 'ينتهي' : 'Ends') : (isRtl ? 'يتجدد' : 'Renews')} ${new Date(activeSubscription?.currentPeriodEnd || effectiveWorkspace?.currentPeriodEnd || '').toLocaleDateString()}`
+                  : billingPeriodLabel
                 : isRtl ? '100 عضو نشط شهرياً لهذه المساحة' : '100 MAM for this workspace'}
             </div>
             {(() => {
@@ -956,12 +996,20 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 activeSubscription?.lastPaymentStatus ||
                 effectiveWorkspace?.lastPaymentStatus ||
                 (subStatus === 'past_due' ? 'failed' : isPro ? 'paid' : 'free');
-              const billedAmount =
-                activeSubscription?.amountUsd ??
-                effectiveWorkspace?.amountUsd ??
-                (isPro ? livePricing.priceMonthlyUsd : 0);
-              const billedCurrency =
-                activeSubscription?.currency || effectiveWorkspace?.currency || 'USD';
+              const histCurrency = (activeSubscription?.paidCurrency || activeSubscription?.currency || effectiveWorkspace?.currency || 'USD').toUpperCase();
+              const formattedHistorical =
+                typeof activeSubscription?.paidAmountMinorUnits === 'number'
+                  ? formatMoney(
+                      activeSubscription.paidAmountMinorUnits / Math.pow(10, getCurrencyDecimals(histCurrency)),
+                      histCurrency
+                    )
+                  : typeof activeSubscription?.amountUsd === 'number'
+                    ? `${activeSubscription.amountUsd.toFixed(2)} ${histCurrency}`
+                    : typeof effectiveWorkspace?.amountUsd === 'number'
+                      ? `${effectiveWorkspace.amountUsd.toFixed(2)} ${histCurrency}`
+                      : isPro
+                        ? livePricing.formattedPrice
+                        : '0.00 USD';
               const payLabel =
                 paymentStatus === 'paid'
                   ? isRtl ? 'مدفوع' : 'Paid'
@@ -985,18 +1033,18 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
               return (
                 <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px] font-mono">
                   <span className="text-slate-500">
-                    {isRtl ? 'حالة الدفع:' : 'Payment:'}{' '}
+                    {isRtl ? 'آخر دفعة:' : 'Last Paid:'}{' '}
                     <span className={payTone}>{payLabel}</span>
                   </span>
                   <span className="text-slate-300 tabular-nums">
-                    ${Number(billedAmount || 0).toFixed(2)} {billedCurrency}
+                    {formattedHistorical}
                   </span>
                 </div>
               );
             })()}
             <div className="text-[10px] font-mono text-slate-500">
               {isRtl ? 'مصدر التسعير:' : 'Pricing Source:'}{' '}
-              <span className={livePricing.priceSource === 'whop_live' ? 'text-emerald-400' : 'text-amber-300'}>
+              <span className={livePricing.priceSource === 'whop_live' ? 'text-emerald-400' : livePricing.priceSource === 'unavailable' ? 'text-rose-400' : 'text-amber-300'}>
                 {livePricing.priceSource === 'whop_live' ? (isRtl ? 'Whop المباشر' : 'whop_live') : livePricing.priceSource}
               </span>
             </div>
@@ -1011,6 +1059,19 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
             </button>
           </div>
         </div>
+
+        {scopedLoadError && (
+          <div className="mt-4 rounded-lg border border-rose-500/40 bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3">
+            <span>{scopedLoadError}</span>
+            <button
+              type="button"
+              onClick={() => setScopedRefreshNonce((n) => n + 1)}
+              className="shrink-0 rounded border border-rose-400/50 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-900/40"
+            >
+              {isRtl ? 'إعادة المحاولة' : 'Retry'}
+            </button>
+          </div>
+        )}
 
         {billingStatusNote && (
           <div className="mt-4 rounded-lg border border-indigo-500/30 bg-indigo-950/30 px-3.5 py-2.5 text-xs text-indigo-200">
@@ -1206,8 +1267,8 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     </div>
                     <p className="text-[11px] text-slate-400">
                       {isRtl
-                        ? 'كل مجموعة تيلغرام وكل خادم ديسكورد يمتلك مساحة عمل مجانية مستقلة واشتراكاً مستقلاً بالكامل؛ ترقية مساحة لا تفتح مساحة أخرى أبداً.'
-                        : 'Each Telegram group and Discord server runs as its own independent workspace with its own Free/Pro subscription; upgrading one workspace never unlocks another.'}
+                        ? 'يملك كل مالك مساحة عمل مجانية واحدة فقط (1). كل مساحة إضافية أو مجموعة/خادم إضافي يحتاج اشتراك Pro خاصاً به، وكل اشتراك يغطي مساحة واحدة فقط.'
+                        : 'Each owner gets 1 Free workspace. Additional workspaces require their own Pro subscription, and each Pro subscription covers 1 workspace only.'}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {ownedTelegramGroups.map((g) => {
@@ -1284,7 +1345,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <ul className="space-y-2.5 text-xs text-slate-300">
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>{isRtl ? 'كل مجموعة Telegram أو خادم Discord يُضاف كمساحة مستقلة مجانية ($0)' : 'Each Telegram group or Discord server connects as its own Free workspace ($0)'}</span>
+                    <span>{isRtl ? 'مساحة عمل مجانية واحدة لكل مالك (المساحات الإضافية تحتاج اشتراك Pro مستقل لكل مساحة)' : '1 Free workspace per owner (additional workspaces require their own Pro subscription)'}</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -1334,7 +1395,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                       <span>Community Pro</span>
                     </h3>
                     <p className="text-xs text-slate-400">
-                      {isRtl ? 'للمجتمعات النامية والأتمتة المتقدمة' : 'For multi-group, multi-server owner workspaces'}
+                      {isRtl ? 'لمساحة عمل واحدة فقط — أتمتة وتحليلات متقدمة' : 'Covers 1 workspace only — advanced automation & analytics'}
                     </p>
                   </div>
                   <span className="text-xs font-mono text-amber-300 font-semibold shrink-0">
@@ -1347,12 +1408,16 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     {livePricing.formattedPrice}
                   </span>
                   <span className="text-xs text-slate-400">
-                    / {isRtl ? 'شهرياً لمساحة العمل' : 'workspace'}
+                    {livePricing.billingType === 'one_time'
+                      ? isRtl ? 'لمساحة العمل' : 'per workspace (one-time)'
+                      : isRtl ? '/ لمساحة العمل' : '/ workspace'}
                   </span>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-700 text-slate-400">
                     {livePricing.priceSource === 'whop_live'
                       ? isRtl ? 'سعر Whop المباشر' : 'Whop Live Price'
-                      : isRtl ? 'سعر تقديري' : 'Estimated Price'}
+                      : livePricing.priceSource === 'unavailable'
+                        ? isRtl ? 'غير متاح' : 'Unavailable'
+                        : isRtl ? 'سعر تقديري' : 'Unverified Fallback'}
                   </span>
                 </div>
 
@@ -1447,7 +1512,7 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                     )}
                     <button
                       type="button"
-                      disabled={isStartingCheckout || !connectionReady}
+                      disabled={isStartingCheckout || isLoadingScoped || !selectedTarget || !connectionReady || livePricing.pricingStatus === 'unavailable'}
                       onClick={handleOpenOrderSummary}
                       className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-colors text-center disabled:opacity-50 px-3"
                     >
@@ -1514,7 +1579,16 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                           <td className="py-2.5 pe-3 text-slate-200 font-mono">{item.eventType}</td>
                           <td className="py-2.5 pe-3 font-mono uppercase">{item.status}</td>
                           <td className="py-2.5 font-mono text-end tabular-nums text-white">
-                            ${Number(item.amountUsd || 0).toFixed(2)} {item.currency}
+                            {item.formattedAmount
+                              ? item.formattedAmount
+                              : typeof item.amountMinorUnits === 'number'
+                                ? formatMoney(
+                                    item.amountMinorUnits / Math.pow(10, getCurrencyDecimals(item.currency || 'USD')),
+                                    item.currency || 'USD'
+                                  )
+                                : typeof item.amountUsd === 'number'
+                                  ? `${item.amountUsd.toFixed(2)} ${item.currency || 'USD'}`
+                                  : '—'}
                           </td>
                         </tr>
                       ))}
@@ -1563,13 +1637,17 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 <span className="font-mono font-bold text-white">
                   {livePricing.formattedPrice}{' '}
                   <span className="text-[10px] text-slate-400">
-                    ({livePricing.priceSource === 'whop_live' ? (isRtl ? 'Whop مباشر' : 'live') : (isRtl ? 'تقديري غير موثق' : 'fallback')})
+                    ({livePricing.priceSource === 'whop_live'
+                      ? (isRtl ? 'Whop مباشر' : 'live')
+                      : livePricing.priceSource === 'unavailable'
+                        ? (isRtl ? 'غير متوفر' : 'unavailable')
+                        : (isRtl ? 'تقديري غير موثق' : 'fallback')})
                   </span>
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">{isRtl ? 'دورة الفوترة' : 'Billing Period'}</span>
-                <span className="text-slate-200">{isRtl ? 'شهري (تجديد تلقائي قابل للإلغاء)' : 'Monthly (auto-renew, cancel anytime)'}</span>
+                <span className="text-slate-200">{billingPeriodLabel}</span>
               </div>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">

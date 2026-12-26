@@ -55,8 +55,7 @@ export async function POST(req: NextRequest, _context?: any) {
 
     const res = NextResponse.json({
       success: true,
-      user: authResult.user,
-      sessionToken: session.rawToken
+      user: authResult.user
     });
 
     setSessionCookie(res, session.rawToken, { req, expiresAt: session.expiresAt });

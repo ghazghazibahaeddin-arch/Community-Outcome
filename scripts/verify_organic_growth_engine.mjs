@@ -230,16 +230,27 @@ try {
     assert.equal(r1.ok, true);
     assert.equal(r1.proof.status, 'peer_reviewed');
 
-    // Add a 3rd distinct reviewer to reach honest verified threshold
+    // Arbitrary peer reviewer #2 MUST NOT auto-verify (anti-collusion rule)
     const u3 = 'usr_growth_test_gamma';
     const dbi = getDatabase();
     dbi.users = dbi.users.filter((u) => u.id !== u3);
-    dbi.users.push({ ...dbi.users.find((u) => u.id === u2), id: u3, name: 'Gamma Verifier', email: 'gamma@growth.test' });
+    dbi.users.push({ ...dbi.users.find((u) => u.id === u2), id: u3, name: 'Gamma Peer', email: 'gamma@growth.test', platformRole: 'user' });
     saveDatabase(dbi);
 
     const r2 = reviewSkillProof(u3, proofId, { rating: 5, feedback: 'Verified RTL spacing', recommendsVerify: true });
     assert.equal(r2.ok, true);
-    assert.equal(r2.proof.status, 'verified');
+    assert.equal(r2.proof.status, 'peer_reviewed');
+
+    // Only platform_admin recommending verification promotes to verified
+    const uAdmin = 'usr_growth_test_admin';
+    const dba = getDatabase();
+    dba.users = dba.users.filter((u) => u.id !== uAdmin);
+    dba.users.push({ ...dba.users.find((u) => u.id === u2), id: uAdmin, name: 'Platform Reviewer', email: 'admin@growth.test', platformRole: 'platform_admin' });
+    saveDatabase(dba);
+
+    const rAdmin = reviewSkillProof(uAdmin, proofId, { rating: 5, feedback: 'Evidence independently verified', recommendsVerify: true });
+    assert.equal(rAdmin.ok, true);
+    assert.equal(rAdmin.proof.status, 'verified');
     assert.ok(getPublicProofView(proofId));
 
     const pf = promoteProofToPortfolio(u1, proofId);
@@ -282,12 +293,15 @@ try {
     assert.equal(accepted.match.status, 'accepted');
     assert.ok(accepted.match.mutualConsentAt);
 
-    const done = respondSkillExchangeMatch(u2, prop.match.id, 'complete', {
+    const doneFirst = respondSkillExchangeMatch(u2, prop.match.id, 'complete', {
       summary: 'Reviewed 3 endpoints and improved validation.',
       outcomeUrl: 'https://example.com/pr/1'
     });
-    assert.equal(done.ok, true);
-    assert.equal(done.match.status, 'completed');
+    assert.equal(doneFirst.ok, true);
+    assert.equal(doneFirst.match.status, 'accepted');
+    const doneBoth = respondSkillExchangeMatch(u1, prop.match.id, 'complete', {});
+    assert.equal(doneBoth.ok, true);
+    assert.equal(doneBoth.match.status, 'completed');
   });
 
   ok('6. Challenge Relay: create, join, submit w/ Skill Proof promotion, fork/remix attribution', () => {

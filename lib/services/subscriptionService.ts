@@ -2,8 +2,11 @@
 import crypto from 'crypto';
 import { WhopClient } from '@whop/sdk';
 import {
+  BillingInterval,
   BillingTargetSummary,
+  BillingType,
   BillingWorkspace,
+  CanonicalBillingTarget,
   Community,
   CommunitySubscription,
   MonthlyActiveMemberEntry,
@@ -11,6 +14,7 @@ import {
   PaymentProvider,
   PaymentStatus,
   PlanEntitlements,
+  PlanPricingModel,
   PlanTier,
   PriceSource,
   ReferralRecord,
@@ -21,12 +25,16 @@ import { getDatabase, isProductionRuntime, normalizeExternalUserId, saveDatabase
 import { isSupabaseConfigured, recordMonthlyActiveMemberInSupabase } from '@/lib/db/supabase';
 import { CloudflareEnv, getRuntimeEnv } from '@/lib/env';
 import {
+  formatBillingIntervalSuffix,
+  formatMoney,
+  getCurrencyDecimals,
   getWhopApiKey,
   getWhopCheckoutUrl,
   getWhopProPlanId,
   MAX_COMMUNITIES_FREE,
   MAX_COMMUNITIES_PRO,
   MAX_FREE_WORKSPACES_PER_OWNER,
+  PAST_DUE_GRACE_PERIOD_DAYS,
   PLAN_DEFINITIONS,
   PRO_PLAN_PRICE_USD,
   WHOP_PRO_CHECKOUT_URL,
@@ -39,8 +47,16 @@ export {
   PLAN_DEFINITIONS,
   MAX_COMMUNITIES_FREE,
   MAX_COMMUNITIES_PRO,
-  MAX_FREE_WORKSPACES_PER_OWNER
+  MAX_FREE_WORKSPACES_PER_OWNER,
+  PAST_DUE_GRACE_PERIOD_DAYS
 };
+
+export class InvalidBillingScopeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidBillingScopeError';
+  }
+}
 
 export function countOwnerFreeWorkspaces(ownerUserId: string): {
   freeCount: number;
@@ -60,7 +76,12 @@ export function countOwnerFreeWorkspaces(ownerUserId: string): {
     (t) => t.platform !== 'community' || !commIdsWithPlatformTarget.has(t.communityId)
   );
   const proTargets = effectiveTargets.filter((t) => t.tier === 'pro' && t.status === 'active');
-  const freeTargets = effectiveTargets.filter((t) => !(t.tier === 'pro' && t.status === 'active'));
+  const freeTargets = effectiveTargets.filter(
+    (t) =>
+      !(t.tier === 'pro' && t.status === 'active') &&
+      t.status !== 'draft' &&
+      t.status !== 'pending_payment'
+  );
   return {
     freeCount: freeTargets.length,
     proCount: proTargets.length,
@@ -89,45 +110,73 @@ function appendUrlParams(baseUrl: string, params: Record<string, string | undefi
 export const MEMBER_CAPACITY_MESSAGE =
   'This community has reached its current monthly capacity. Please contact a community admin.';
 
-export interface LivePlanPricing {
-  planId: string;
-  priceMonthlyUsd: number;
-  currency: string;
-  formattedPrice: string;
-  priceSource: PriceSource;
-  checkoutUrl: string;
-  productUrl: string;
-  fetchedAt?: string;
-}
+export type LivePlanPricing = PlanPricingModel;
 
-const inFlightPricingFetches = new Map<string, Promise<LivePlanPricing>>();
+const inFlightPricingFetches = new Map<string, Promise<PlanPricingModel>>();
 
 export function getCurrentMonthKey(now: Date = new Date()): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+export function deriveBillingIntervalFromWhopPlan(
+  billingTypeRaw?: unknown,
+  billingPeriodDaysRaw?: unknown
+): { billingType: BillingType; billingInterval: BillingInterval; billingPeriodDays: number | null } {
+  const bt = String(billingTypeRaw || '').trim().toLowerCase();
+  const periodDays =
+    typeof billingPeriodDaysRaw === 'number' && Number.isFinite(billingPeriodDaysRaw) && billingPeriodDaysRaw > 0
+      ? Math.round(billingPeriodDaysRaw)
+      : null;
+
+  if (bt === 'one_time') {
+    return { billingType: 'one_time', billingInterval: 'one_time', billingPeriodDays: null };
+  }
+  if (bt === 'renewal') {
+    if (periodDays !== null) {
+      if (periodDays >= 28 && periodDays <= 31) {
+        return { billingType: 'renewal', billingInterval: 'month', billingPeriodDays: periodDays };
+      }
+      if (periodDays >= 360 && periodDays <= 370) {
+        return { billingType: 'renewal', billingInterval: 'year', billingPeriodDays: periodDays };
+      }
+    }
+    return { billingType: 'renewal', billingInterval: 'unknown', billingPeriodDays: periodDays };
+  }
+  return { billingType: 'unknown', billingInterval: 'unknown', billingPeriodDays: periodDays };
+}
+
 /**
  * Fetch live plan pricing directly from Whop via @whop/sdk when WHOP_COMPANY_API_KEY / WHOP_API_KEY is configured.
- * Zero TTL caching so plan/price edits in Whop dashboard reflect immediately; only same-tick in-flight calls coalesce.
+ * Strictly typed against @whop/sdk Plan schema:
+ * - Never substitutes $15 as priceSource='whop_live' when provider returns 0/NaN/missing
+ * - Never labels one_time plans as '/mo'
+ * - Never labels non-USD currencies as priceMonthlyUsd
+ * - Reports explicit 'unavailable' status & error when API call fails
  */
-export async function getWhopPlanPricing(explicitEnv?: CloudflareEnv): Promise<LivePlanPricing> {
+export async function getWhopPlanPricing(explicitEnv?: CloudflareEnv): Promise<PlanPricingModel> {
   const env = getRuntimeEnv(explicitEnv);
   const planId = getWhopProPlanId(env);
   const fallbackCheckoutUrl = getWhopCheckoutUrl(env);
   const apiKey = getWhopApiKey(env);
 
-  const fallbackResult: LivePlanPricing = {
-    planId,
-    priceMonthlyUsd: PRO_PLAN_PRICE_USD,
-    currency: 'USD',
-    formattedPrice: `$${PRO_PLAN_PRICE_USD}/mo`,
-    priceSource: 'fallback_unverified',
-    checkoutUrl: fallbackCheckoutUrl,
-    productUrl: WHOP_PRO_PRODUCT_URL
-  };
-
   if (!apiKey) {
-    return fallbackResult;
+    return {
+      planId,
+      status: 'unavailable',
+      priceSource: 'unavailable',
+      billingType: 'unknown',
+      billingInterval: 'unknown',
+      billingPeriodDays: null,
+      amount: null,
+      minorUnits: null,
+      currency: null,
+      decimals: null,
+      priceMonthlyUsd: null,
+      formattedPrice: 'Price unavailable',
+      checkoutUrl: '',
+      productUrl: WHOP_PRO_PRODUCT_URL,
+      error: 'WHOP_COMPANY_API_KEY is not configured'
+    };
   }
 
   const inflightKey = `${planId}:${apiKey.slice(-6)}`;
@@ -136,33 +185,99 @@ export async function getWhopPlanPricing(explicitEnv?: CloudflareEnv): Promise<L
     return existingFlight;
   }
 
-  const fetchPromise = (async (): Promise<LivePlanPricing> => {
+  const fetchPromise = (async (): Promise<PlanPricingModel> => {
     try {
       const client = new WhopClient({ token: apiKey });
       const plan = await client.plans.retrieve({ id: planId });
-      const billingType = String((plan as any)?.billing_type || 'renewal');
-      const rawAmount =
-        billingType === 'one_time'
-          ? Number((plan as any)?.initial_price ?? (plan as any)?.renewal_price)
-          : Number((plan as any)?.renewal_price ?? (plan as any)?.initial_price);
-      const priceUsd = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : PRO_PLAN_PRICE_USD;
-      const currency = String((plan as any)?.currency || 'usd').toUpperCase();
-      const formattedPrice = String(
-        (plan as any)?.formatted_price ||
-          (currency === 'USD' ? `$${priceUsd}/mo` : `${priceUsd} ${currency}/mo`)
+      const { billingType, billingInterval, billingPeriodDays } = deriveBillingIntervalFromWhopPlan(
+        (plan as any)?.billing_type,
+        (plan as any)?.billing_period
       );
+
+      const candidateRaw =
+        billingType === 'one_time'
+          ? (plan as any)?.initial_price
+          : (plan as any)?.renewal_price ?? (plan as any)?.initial_price;
+      const numericAmount =
+        typeof candidateRaw === 'number'
+          ? candidateRaw
+          : typeof candidateRaw === 'string' && candidateRaw.trim() !== ''
+            ? Number(candidateRaw)
+            : Number.NaN;
+
+      const currencyRaw = String((plan as any)?.currency || '').trim().toUpperCase();
+      const currencyValid = /^[A-Z_]{3,8}$/.test(currencyRaw);
+
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0 || !currencyValid) {
+        return {
+          planId: String((plan as any)?.id || planId),
+          status: 'unavailable',
+          priceSource: 'unavailable',
+          billingType,
+          billingInterval,
+          billingPeriodDays,
+          amount: null,
+          minorUnits: null,
+          currency: currencyValid ? currencyRaw : null,
+          decimals: currencyValid ? getCurrencyDecimals(currencyRaw) : null,
+          priceMonthlyUsd: null,
+          formattedPrice: 'Price unavailable',
+          checkoutUrl: '',
+          productUrl: WHOP_PRO_PRODUCT_URL,
+          fetchedAt: new Date().toISOString(),
+          error: !currencyValid
+            ? 'Whop plan response missing valid ISO currency code'
+            : 'Whop plan response returned missing, zero, or invalid price amount'
+        };
+      }
+
+      const decimals = getCurrencyDecimals(currencyRaw);
+      const roundedAmount = Number(numericAmount.toFixed(decimals));
+      const minorUnits = Math.round(roundedAmount * Math.pow(10, decimals));
+      const providerFormatted = String((plan as any)?.formatted_price || '').trim();
+      const suffix = formatBillingIntervalSuffix(billingType, billingInterval, billingPeriodDays);
+      const formattedPrice = providerFormatted || `${formatMoney(roundedAmount, currencyRaw)}${suffix}`;
+      const isUsdMonthly =
+        (currencyRaw === 'USD' || currencyRaw === 'WHOP_USD') &&
+        billingType === 'renewal' &&
+        billingInterval === 'month';
+
       return {
         planId: String((plan as any)?.id || planId),
-        priceMonthlyUsd: priceUsd,
-        currency,
-        formattedPrice,
+        status: 'live',
         priceSource: 'whop_live',
+        billingType,
+        billingInterval,
+        billingPeriodDays,
+        amount: roundedAmount,
+        minorUnits,
+        currency: currencyRaw,
+        decimals,
+        priceMonthlyUsd: isUsdMonthly ? roundedAmount : null,
+        formattedPrice,
         checkoutUrl: String((plan as any)?.purchase_url || fallbackCheckoutUrl),
         productUrl: WHOP_PRO_PRODUCT_URL,
         fetchedAt: new Date().toISOString()
       };
-    } catch {
-      return fallbackResult;
+    } catch (err: any) {
+      return {
+        planId,
+        status: 'unavailable',
+        priceSource: 'unavailable',
+        billingType: 'unknown',
+        billingInterval: 'unknown',
+        billingPeriodDays: null,
+        amount: null,
+        minorUnits: null,
+        currency: null,
+        decimals: null,
+        priceMonthlyUsd: null,
+        formattedPrice: 'Price unavailable',
+        checkoutUrl: '',
+        productUrl: WHOP_PRO_PRODUCT_URL,
+        fetchedAt: new Date().toISOString(),
+        error: err?.message || 'Failed to fetch live plan pricing from Whop API'
+      };
     } finally {
       inFlightPricingFetches.delete(inflightKey);
     }
@@ -172,22 +287,135 @@ export async function getWhopPlanPricing(explicitEnv?: CloudflareEnv): Promise<L
   return fetchPromise;
 }
 
-export function isWorkspaceProEffective(ws: BillingWorkspace | undefined | null): boolean {
+export function isWorkspaceProEffective(ws: BillingWorkspace | undefined | null, now: Date = new Date()): boolean {
   if (!ws || ws.tier !== 'pro') return false;
-  const statusValid =
-    ws.status === 'active' ||
-    (ws.status === 'canceled' && Boolean(ws.cancelAtPeriodEnd));
-  if (!statusValid) return false;
-  if (ws.currentPeriodEnd && new Date() > new Date(ws.currentPeriodEnd)) {
-    return false;
+  if (ws.status === 'past_due') {
+    return Boolean(ws.gracePeriodEnd) && now <= new Date(ws.gracePeriodEnd!);
   }
-  return true;
+  if (ws.status === 'active') {
+    return !ws.currentPeriodEnd || now <= new Date(ws.currentPeriodEnd);
+  }
+  if (ws.status === 'canceled' && Boolean(ws.cancelAtPeriodEnd)) {
+    return Boolean(ws.currentPeriodEnd) && now <= new Date(ws.currentPeriodEnd);
+  }
+  return false;
 }
 
 export function resolveOwnerUserIdForCommunity(communityId: string): string | null {
   const db = getDatabase();
   const comm = (db.communities || []).find((c) => c.id === communityId);
   return comm?.ownerId || null;
+}
+
+export function buildCanonicalScopeKey(
+  communityId: string,
+  platform: 'community' | 'discord' | 'telegram',
+  externalId?: string
+): string {
+  const cleanComm = String(communityId || '').trim();
+  if (platform === 'community') return `community:${cleanComm}`;
+  const cleanExt = String(externalId || '').trim();
+  if (!cleanExt || /[\s:/]/.test(cleanExt)) {
+    throw new InvalidBillingScopeError(`Invalid external identifier for ${platform} scope`);
+  }
+  return `${platform}:${cleanExt}`;
+}
+
+/**
+ * Strict scope parser — NEVER silently coerces malformed/ambiguous explicit scope keys into community:<id>.
+ */
+export function parseBillingScopeKeyStrict(
+  communityId: string,
+  scopeKey?: string | null
+): { ok: true; target: CanonicalBillingTarget } | { ok: false; error: string } {
+  const cleanComm = String(communityId || '').trim();
+  if (!cleanComm) {
+    return { ok: false, error: 'communityId is required to parse billing scope' };
+  }
+  if (scopeKey === undefined || scopeKey === null) {
+    return {
+      ok: true,
+      target: {
+        communityId: cleanComm,
+        scopeKey: undefined,
+        canonicalKey: `community:${cleanComm}`,
+        platform: 'community',
+        externalId: undefined
+      }
+    };
+  }
+  const clean = String(scopeKey).trim();
+  if (!clean) {
+    return {
+      ok: true,
+      target: {
+        communityId: cleanComm,
+        scopeKey: undefined,
+        canonicalKey: `community:${cleanComm}`,
+        platform: 'community',
+        externalId: undefined
+      }
+    };
+  }
+
+  if (clean.startsWith('community:')) {
+    const ext = clean.slice('community:'.length).trim();
+    if (!ext || ext !== cleanComm || /[\s:/]/.test(ext)) {
+      return {
+        ok: false,
+        error: `Malformed or mismatched community scopeKey "${clean}" for community "${cleanComm}"`
+      };
+    }
+    return {
+      ok: true,
+      target: {
+        communityId: cleanComm,
+        scopeKey: undefined,
+        canonicalKey: `community:${cleanComm}`,
+        platform: 'community',
+        externalId: undefined
+      }
+    };
+  }
+
+  if (clean.startsWith('discord:')) {
+    const ext = clean.slice('discord:'.length).trim();
+    if (!ext || /[\s:/]/.test(ext)) {
+      return { ok: false, error: `Malformed Discord scopeKey "${clean}"` };
+    }
+    return {
+      ok: true,
+      target: {
+        communityId: cleanComm,
+        scopeKey: `discord:${ext}`,
+        canonicalKey: `discord:${ext}`,
+        platform: 'discord',
+        externalId: ext
+      }
+    };
+  }
+
+  if (clean.startsWith('telegram:')) {
+    const ext = clean.slice('telegram:'.length).trim();
+    if (!ext || /[\s:/]/.test(ext)) {
+      return { ok: false, error: `Malformed Telegram scopeKey "${clean}"` };
+    }
+    return {
+      ok: true,
+      target: {
+        communityId: cleanComm,
+        scopeKey: `telegram:${ext}`,
+        canonicalKey: `telegram:${ext}`,
+        platform: 'telegram',
+        externalId: ext
+      }
+    };
+  }
+
+  return {
+    ok: false,
+    error: `Invalid billing scopeKey "${clean}". Expected "community:<id>", "discord:<guildId>", or "telegram:<chatId>".`
+  };
 }
 
 export function parseBillingScopeKey(
@@ -199,40 +427,105 @@ export function parseBillingScopeKey(
   platform: 'community' | 'discord' | 'telegram';
   externalId?: string;
 } {
-  const clean = String(scopeKey || '').trim();
-  if (clean.startsWith('discord:')) {
-    const ext = clean.slice('discord:'.length).trim();
-    if (ext) {
-      return { scopeKey: `discord:${ext}`, canonicalKey: `discord:${ext}`, platform: 'discord', externalId: ext };
-    }
-  }
-  if (clean.startsWith('telegram:')) {
-    const ext = clean.slice('telegram:'.length).trim();
-    if (ext) {
-      return { scopeKey: `telegram:${ext}`, canonicalKey: `telegram:${ext}`, platform: 'telegram', externalId: ext };
-    }
+  const res = parseBillingScopeKeyStrict(communityId, scopeKey);
+  if (!res.ok) {
+    throw new InvalidBillingScopeError(res.error);
   }
   return {
-    scopeKey: undefined,
-    canonicalKey: `community:${communityId}`,
-    platform: 'community',
-    externalId: undefined
+    scopeKey: res.target.scopeKey,
+    canonicalKey: res.target.canonicalKey,
+    platform: res.target.platform,
+    externalId: res.target.externalId
   };
 }
 
-export function isSubscriptionProEffective(sub?: CommunitySubscription | null): boolean {
+/**
+ * Authoritative unified connection resolver checking:
+ * - communityConnections table
+ * - connectedDiscordServers / connectedTelegramGroups arrays
+ * - legacy discordConfig / telegramConfig objects
+ */
+export function resolveAuthoritativeConnection(
+  community: Community | undefined | null,
+  platform: 'discord' | 'telegram',
+  externalId: string
+): { belongsToCommunity: boolean; isConnected: boolean; status: string; label?: string } {
+  const extId = String(externalId || '').trim();
+  if (!community || !extId) {
+    return { belongsToCommunity: false, isConnected: false, status: 'not_found' };
+  }
+  const db = getDatabase();
+  const connRow = (db.communityConnections || []).find(
+    (cc) => cc.communityId === community.id && cc.platform === platform && cc.externalChatId === extId
+  );
+
+  if (platform === 'discord') {
+    const arrMatch = (community.connectedDiscordServers || []).find((s) => s.serverId === extId);
+    const cfgMatch = community.discordConfig?.serverId === extId ? community.discordConfig : undefined;
+    const belongsToCommunity = Boolean(connRow || arrMatch || cfgMatch);
+    if (!belongsToCommunity) {
+      return { belongsToCommunity: false, isConnected: false, status: 'not_linked' };
+    }
+    const status = String(arrMatch?.status || connRow?.connectionStatus || cfgMatch?.status || 'connected');
+    const isConnected =
+      (Boolean(connRow) && connRow!.connectionStatus !== 'disconnected') ||
+      (Boolean(arrMatch) && arrMatch!.status !== 'disconnected') ||
+      Boolean(cfgMatch && cfgMatch.connected);
+    const label = arrMatch?.serverName || cfgMatch?.serverName || connRow?.externalChatName || `Discord Server (${extId})`;
+    return { belongsToCommunity: true, isConnected, status, label };
+  }
+
+  const arrMatch = (community.connectedTelegramGroups || []).find((g) => g.groupId === extId);
+  const cfgMatch = community.telegramConfig?.groupId === extId ? community.telegramConfig : undefined;
+  const belongsToCommunity = Boolean(connRow || arrMatch || cfgMatch);
+  if (!belongsToCommunity) {
+    return { belongsToCommunity: false, isConnected: false, status: 'not_linked' };
+  }
+  const status = String(arrMatch?.status || connRow?.connectionStatus || cfgMatch?.status || 'connected');
+  const isConnected =
+    (Boolean(connRow) && connRow!.connectionStatus !== 'disconnected') ||
+    (Boolean(arrMatch) && arrMatch!.status !== 'disconnected') ||
+    Boolean(cfgMatch && cfgMatch.connected);
+  const label = arrMatch?.groupTitle || cfgMatch?.groupTitle || connRow?.externalChatName || `Telegram Group (${extId})`;
+  return { belongsToCommunity: true, isConnected, status, label };
+}
+
+/**
+ * Unified Pro effectiveness check:
+ * - active: effective until currentPeriodEnd (or indefinite if one_time / no period end)
+ * - canceled + cancelAtPeriodEnd: effective strictly until currentPeriodEnd
+ * - past_due: effective ONLY inside explicit gracePeriodEnd window!
+ * - suspended / expired / pending_payment / draft: never effective Pro
+ */
+export function isSubscriptionProEffective(sub?: CommunitySubscription | null, now: Date = new Date()): boolean {
   if (!sub || sub.tier !== 'pro') return false;
+
+  if (sub.status === 'past_due') {
+    if (sub.gracePeriodEnd && now <= new Date(sub.gracePeriodEnd)) {
+      return true;
+    }
+    sub.tier = 'free';
+    sub.status = 'expired';
+    sub.cancelAtPeriodEnd = false;
+    sub.updatedAt = now.toISOString();
+    saveDatabase(getDatabase());
+    return false;
+  }
+
   const statusValid =
     sub.status === 'active' ||
     (sub.status === 'canceled' && Boolean(sub.cancelAtPeriodEnd));
   if (!statusValid) return false;
-  if (sub.currentPeriodEnd && new Date() > new Date(sub.currentPeriodEnd)) {
+
+  if (sub.currentPeriodEnd && now > new Date(sub.currentPeriodEnd)) {
     sub.tier = 'free';
     sub.status = sub.cancelAtPeriodEnd ? 'canceled' : 'expired';
     sub.cancelAtPeriodEnd = false;
-    sub.amountUsd = 0;
-    sub.updatedAt = new Date().toISOString();
+    sub.updatedAt = now.toISOString();
     saveDatabase(getDatabase());
+    return false;
+  }
+  if (sub.status === 'canceled' && sub.cancelAtPeriodEnd && !sub.currentPeriodEnd) {
     return false;
   }
   return true;
@@ -413,6 +706,29 @@ export function getWorkspaceConnectionInventory(ownerUserId: string): {
     }
   }
 
+  // Also include authoritative communityConnections rows for owned communities
+  const ownedCommById = new Map(communities.map((c) => [c.id, c]));
+  for (const cc of db.communityConnections || []) {
+    if (cc.connectionStatus === 'disconnected') continue;
+    const ownerComm = ownedCommById.get(cc.communityId);
+    if (!ownerComm) continue;
+    if (cc.platform === 'telegram' && cc.externalChatId && !tgMap.has(cc.externalChatId)) {
+      tgMap.set(cc.externalChatId, {
+        groupId: cc.externalChatId,
+        groupTitle: cc.externalChatName || `Telegram Group (${cc.externalChatId})`,
+        communityId: ownerComm.id,
+        communityName: ownerComm.name
+      });
+    } else if (cc.platform === 'discord' && cc.externalChatId && !dcMap.has(cc.externalChatId)) {
+      dcMap.set(cc.externalChatId, {
+        serverId: cc.externalChatId,
+        serverName: cc.externalChatName || `Discord Server (${cc.externalChatId})`,
+        communityId: ownerComm.id,
+        communityName: ownerComm.name
+      });
+    }
+  }
+
   return {
     communities,
     telegramGroups: Array.from(tgMap.values()),
@@ -428,11 +744,19 @@ export function getWorkspaceConnectionPauseState(ownerUserId: string): {
 } {
   const db = getDatabase();
   const inv = getWorkspaceConnectionInventory(ownerUserId);
+  const ws = (db.billingWorkspaces || []).find((w) => w.ownerUserId === ownerUserId);
+  const savedActiveTg = new Set((ws?.activeTelegramGroupIds || []).map((x) => String(x).trim()).filter(Boolean));
+  const savedActiveDc = new Set((ws?.activeDiscordServerIds || []).map((x) => String(x).trim()).filter(Boolean));
+  const hasExplicitSelection = savedActiveTg.size > 0 || savedActiveDc.size > 0;
+
   const pausedTelegramGroupIds: string[] = [];
   const activeTelegramGroupIds: string[] = [];
   for (const g of inv.telegramGroups) {
-    const sub = (db.subscriptions || []).find((s) => s.scopeKey === `telegram:${g.groupId}`);
-    if (sub?.status === 'suspended') {
+    const sub = (db.subscriptions || []).find(
+      (s) => s.communityId === g.communityId && s.scopeKey === `telegram:${g.groupId}`
+    );
+    const isPro = isSubscriptionProEffective(sub);
+    if (sub?.status === 'suspended' || (hasExplicitSelection && !isPro && !savedActiveTg.has(g.groupId))) {
       pausedTelegramGroupIds.push(g.groupId);
     } else {
       activeTelegramGroupIds.push(g.groupId);
@@ -442,8 +766,11 @@ export function getWorkspaceConnectionPauseState(ownerUserId: string): {
   const pausedDiscordServerIds: string[] = [];
   const activeDiscordServerIds: string[] = [];
   for (const s of inv.discordServers) {
-    const sub = (db.subscriptions || []).find((subRow) => subRow.scopeKey === `discord:${s.serverId}`);
-    if (sub?.status === 'suspended') {
+    const sub = (db.subscriptions || []).find(
+      (subRow) => subRow.communityId === s.communityId && subRow.scopeKey === `discord:${s.serverId}`
+    );
+    const isPro = isSubscriptionProEffective(sub);
+    if (sub?.status === 'suspended' || (hasExplicitSelection && !isPro && !savedActiveDc.has(s.serverId))) {
       pausedDiscordServerIds.push(s.serverId);
     } else {
       activeDiscordServerIds.push(s.serverId);
@@ -465,6 +792,14 @@ export function isExternalConnectionPausedForCommunity(
 ): boolean {
   const cleanId = String(externalId || '').trim();
   if (!cleanId) return false;
+  const db = getDatabase();
+  // Always honor explicit suspension on this exact (communityId, scopeKey) even without owner lookup
+  const scopeKey = `${platform}:${cleanId}`;
+  const exactSub = (db.subscriptions || []).find(
+    (s) => s.communityId === communityId && s.scopeKey === scopeKey
+  );
+  if (exactSub?.status === 'suspended') return true;
+
   const ownerUserId = resolveOwnerUserIdForCommunity(communityId);
   if (!ownerUserId) return false;
   const state = getWorkspaceConnectionPauseState(ownerUserId);
@@ -574,6 +909,23 @@ export function getBillingWorkspaceSummary(
         amountUsd: 0
       };
 
+  const proTgCount = inv.telegramGroups.filter((g) => {
+    const s = getCommunitySubscription(g.communityId, `telegram:${g.groupId}`);
+    return isSubscriptionProEffective(s);
+  }).length;
+  const proDcCount = inv.discordServers.filter((s) => {
+    const sub = getCommunitySubscription(s.communityId, `discord:${s.serverId}`);
+    return isSubscriptionProEffective(sub);
+  }).length;
+  const proCommCount = inv.communities.filter((c) => {
+    const sub = getCommunitySubscription(c.id);
+    return isSubscriptionProEffective(sub);
+  }).length;
+
+  const realTgLimit = Math.max(PLAN_DEFINITIONS.free.maxTelegramGroups, proTgCount + MAX_FREE_WORKSPACES_PER_OWNER);
+  const realDcLimit = Math.max(PLAN_DEFINITIONS.free.maxDiscordServers, proDcCount + MAX_FREE_WORKSPACES_PER_OWNER);
+  const realCommLimit = Math.max(PLAN_DEFINITIONS.free.maxCommunities, proCommCount + MAX_FREE_WORKSPACES_PER_OWNER);
+
   return {
     workspace: scopedWorkspaceView,
     effectiveTier,
@@ -584,17 +936,21 @@ export function getBillingWorkspaceSummary(
     mamWarningReached: mamUsed >= Math.ceil(mamLimit * 0.8),
     mamLimitReached: mamUsed >= mamLimit,
     telegramGroupsUsed: inv.telegramGroups.length,
-    telegramGroupsLimit: Math.max(1, inv.telegramGroups.length),
+    telegramGroupsLimit: realTgLimit,
     discordServersUsed: inv.discordServers.length,
-    discordServersLimit: Math.max(1, inv.discordServers.length),
+    discordServersLimit: realDcLimit,
     communitiesUsed: inv.communities.length,
-    communitiesLimit: Math.max(1, inv.communities.length),
+    communitiesLimit: realCommLimit,
     overFreeCap: {
       mam: overMam,
-      telegramGroups: false,
-      discordServers: false,
-      communities: false,
-      any: overMam
+      telegramGroups: inv.telegramGroups.length > realTgLimit,
+      discordServers: inv.discordServers.length > realDcLimit,
+      communities: inv.communities.length > realCommLimit,
+      any:
+        overMam ||
+        inv.telegramGroups.length > realTgLimit ||
+        inv.discordServers.length > realDcLimit ||
+        inv.communities.length > realCommLimit
     },
     pausedTelegramGroupIds: pauseState.pausedTelegramGroupIds,
     pausedDiscordServerIds: pauseState.pausedDiscordServerIds
@@ -855,6 +1211,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
 
   // Also check atomic Supabase RPC when configured for brand-new monthly entries
   let rpcCount: number | null = null;
+  let rpcEntryId: string | undefined;
   let rpcAuthorizedNew = false;
   if (isSupabaseConfigured(params.explicitEnv)) {
     const rpcRes = await recordMonthlyActiveMemberInSupabase(
@@ -900,9 +1257,9 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
         reasonCode: 'cap_reached',
         reason: `Monthly Active Members limit reached (${rpcRes.currentCount}/${mamLimit}). Upgrade to Community Pro for up to 1,000 MAM.`,
         memberMessage: MEMBER_CAPACITY_MESSAGE,
-        upgradeUrl: `${getWhopCheckoutUrl(params.explicitEnv)}?custom_owner_id=${encodeURIComponent(ws.ownerUserId)}${
-          params.communityId ? `&custom_community_id=${encodeURIComponent(params.communityId)}` : ''
-        }${parsedScope?.scopeKey ? `&custom_scope_key=${encodeURIComponent(parsedScope.scopeKey)}` : ''}`
+        upgradeUrl: `/?tab=owner&section=pricing${
+          params.communityId ? `&communityId=${encodeURIComponent(params.communityId)}` : ''
+        }${parsedScope?.scopeKey ? `&scopeKey=${encodeURIComponent(parsedScope.scopeKey)}` : ''}`
       };
     } else if (rpcRes && rpcRes.alreadyCounted) {
       const existingCount = Math.max(getCurrentWorkspaceTotal(), rpcRes.currentCount || 0);
@@ -915,6 +1272,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       };
     } else if (rpcRes && rpcRes.allowed && rpcRes.newlyCounted) {
       rpcCount = rpcRes.currentCount;
+      rpcEntryId = rpcRes.entryId;
       rpcAuthorizedNew = true;
     }
   }
@@ -931,9 +1289,9 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
       reasonCode: 'cap_reached',
       reason: `Monthly Active Members limit reached (${currentCount}/${mamLimit}). Upgrade to Community Pro for up to 1,000 MAM.`,
       memberMessage: MEMBER_CAPACITY_MESSAGE,
-      upgradeUrl: `${getWhopCheckoutUrl(params.explicitEnv)}?custom_owner_id=${encodeURIComponent(ws.ownerUserId)}${
-        params.communityId ? `&custom_community_id=${encodeURIComponent(params.communityId)}` : ''
-      }${parsedScope?.scopeKey ? `&custom_scope_key=${encodeURIComponent(parsedScope.scopeKey)}` : ''}`
+      upgradeUrl: `/?tab=owner&section=pricing${
+        params.communityId ? `&communityId=${encodeURIComponent(params.communityId)}` : ''
+      }${parsedScope?.scopeKey ? `&scopeKey=${encodeURIComponent(parsedScope.scopeKey)}` : ''}`
     };
   }
 
@@ -941,7 +1299,7 @@ export async function trackWorkspaceMonthlyActiveMember(params: {
   const safeScopePart = (canonicalScopeKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
   const deterministicMamId = `mam_${monthKey}_${safeScopePart}_${safeIdPart}`;
   const newEntry: MonthlyActiveMemberEntry = {
-    id: deterministicMamId,
+    id: rpcEntryId || deterministicMamId,
     workspaceId: ws.id,
     ownerUserId: ws.ownerUserId,
     monthKey,
@@ -1127,17 +1485,21 @@ export function getCommunitySubscription(communityId: string, scopeKey?: string)
  */
 export function getBillingTargetsForOwner(
   ownerUserId: string,
-  proPriceUsd: number = PRO_PLAN_PRICE_USD,
-  currency: string = 'USD'
+  advertisedProPrice: number | null = null,
+  currency: string = '',
+  pricingMeta?: { billingInterval?: BillingInterval; billingType?: BillingType }
 ): BillingTargetSummary[] {
   const inv = getWorkspaceConnectionInventory(ownerUserId);
   const pauseState = getWorkspaceConnectionPauseState(ownerUserId);
   const targets: BillingTargetSummary[] = [];
   const monthKey = getCurrentMonthKey();
+  const normalizedAdvCurrency = currency ? String(currency).toUpperCase() : '';
 
-  const resolveTargetPriceUsd = (tier: PlanTier, sub: CommunitySubscription): number => {
+  const resolveHistoricalAmount = (tier: PlanTier, sub: CommunitySubscription): number | null => {
     if (tier !== 'pro') return 0;
-    return Number.isFinite(sub.amountUsd) && sub.amountUsd > 0 ? sub.amountUsd : proPriceUsd;
+    if (Number.isFinite(sub.amountUsd) && sub.amountUsd > 0) return sub.amountUsd;
+    // Never substitute the current advertised plan price for a missing historical paid amount.
+    return null;
   };
 
   for (const c of inv.communities) {
@@ -1152,20 +1514,28 @@ export function getBillingTargetsForOwner(
       label: c.name,
       tier,
       status: sub.status,
-      priceMonthlyUsd: resolveTargetPriceUsd(tier, sub),
-      currency,
+      priceMonthlyUsd: resolveHistoricalAmount(tier, sub),
+      advertisedAmount: advertisedProPrice,
+      currency: tier === 'pro' ? (sub.paidCurrency || sub.currency || '') : (sub.paidCurrency || sub.currency || normalizedAdvCurrency),
+      billingInterval: sub.billingInterval !== 'unknown' ? sub.billingInterval : pricingMeta?.billingInterval || 'unknown',
+      billingType: sub.billingType || pricingMeta?.billingType || 'unknown',
       mamUsed: getScopedMamCount({ communityId: c.id, monthKey }),
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
       cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
       currentPeriodEnd: sub.currentPeriodEnd,
       providerSubscriptionId: sub.providerSubscriptionId,
+      connected: true,
       lastPaymentStatus: sub.lastPaymentStatus || (tier === 'pro' ? 'paid' : 'free'),
-      lastPaymentAmountUsd: sub.amountUsd ?? 0
+      lastPaymentAmountUsd: sub.amountUsd ?? (tier === 'pro' ? null : 0),
+      lastPaymentMinorUnits: sub.paidAmountMinorUnits,
+      lastPaymentCurrency: sub.paidCurrency || sub.currency
     });
   }
 
   for (const s of inv.discordServers) {
     const scopeKey = `discord:${s.serverId}`;
+    const comm = inv.communities.find((c) => c.id === s.communityId);
+    const connState = resolveAuthoritativeConnection(comm, 'discord', s.serverId);
     const sub = getCommunitySubscription(s.communityId, scopeKey);
     const isPro = isSubscriptionProEffective(sub);
     const tier: PlanTier = isPro ? 'pro' : 'free';
@@ -1178,21 +1548,29 @@ export function getBillingTargetsForOwner(
       label: s.serverName,
       tier,
       status: sub.status,
-      priceMonthlyUsd: resolveTargetPriceUsd(tier, sub),
-      currency,
+      priceMonthlyUsd: resolveHistoricalAmount(tier, sub),
+      advertisedAmount: advertisedProPrice,
+      currency: tier === 'pro' ? (sub.paidCurrency || sub.currency || '') : (sub.paidCurrency || sub.currency || normalizedAdvCurrency),
+      billingInterval: sub.billingInterval !== 'unknown' ? sub.billingInterval : pricingMeta?.billingInterval || 'unknown',
+      billingType: sub.billingType || pricingMeta?.billingType || 'unknown',
       mamUsed: getScopedMamCount({ communityId: s.communityId, scopeKey, monthKey }),
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
       cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
       currentPeriodEnd: sub.currentPeriodEnd,
       providerSubscriptionId: sub.providerSubscriptionId,
       paused: pauseState.pausedDiscordServerIds.includes(s.serverId),
+      connected: connState.isConnected,
       lastPaymentStatus: sub.lastPaymentStatus || (tier === 'pro' ? 'paid' : 'free'),
-      lastPaymentAmountUsd: sub.amountUsd ?? 0
+      lastPaymentAmountUsd: sub.amountUsd ?? (tier === 'pro' ? null : 0),
+      lastPaymentMinorUnits: sub.paidAmountMinorUnits,
+      lastPaymentCurrency: sub.paidCurrency || sub.currency
     });
   }
 
   for (const g of inv.telegramGroups) {
     const scopeKey = `telegram:${g.groupId}`;
+    const comm = inv.communities.find((c) => c.id === g.communityId);
+    const connState = resolveAuthoritativeConnection(comm, 'telegram', g.groupId);
     const sub = getCommunitySubscription(g.communityId, scopeKey);
     const isPro = isSubscriptionProEffective(sub);
     const tier: PlanTier = isPro ? 'pro' : 'free';
@@ -1205,16 +1583,22 @@ export function getBillingTargetsForOwner(
       label: g.groupTitle,
       tier,
       status: sub.status,
-      priceMonthlyUsd: resolveTargetPriceUsd(tier, sub),
-      currency,
+      priceMonthlyUsd: resolveHistoricalAmount(tier, sub),
+      advertisedAmount: advertisedProPrice,
+      currency: tier === 'pro' ? (sub.paidCurrency || sub.currency || '') : (sub.paidCurrency || sub.currency || normalizedAdvCurrency),
+      billingInterval: sub.billingInterval !== 'unknown' ? sub.billingInterval : pricingMeta?.billingInterval || 'unknown',
+      billingType: sub.billingType || pricingMeta?.billingType || 'unknown',
       mamUsed: getScopedMamCount({ communityId: g.communityId, scopeKey, monthKey }),
       mamLimit: PLAN_DEFINITIONS[tier].maxMonthlyActiveMembers,
       cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
       currentPeriodEnd: sub.currentPeriodEnd,
       providerSubscriptionId: sub.providerSubscriptionId,
       paused: pauseState.pausedTelegramGroupIds.includes(g.groupId),
+      connected: connState.isConnected,
       lastPaymentStatus: sub.lastPaymentStatus || (tier === 'pro' ? 'paid' : 'free'),
-      lastPaymentAmountUsd: sub.amountUsd ?? 0
+      lastPaymentAmountUsd: sub.amountUsd ?? (tier === 'pro' ? null : 0),
+      lastPaymentMinorUnits: sub.paidAmountMinorUnits,
+      lastPaymentCurrency: sub.paidCurrency || sub.currency
     });
   }
 
@@ -1301,10 +1685,9 @@ export function verifyCommunityEntitlement(
   const effectiveTier = entitlements.tier;
   const isPro = effectiveTier === 'pro';
 
-  const upgradeUrl = appendUrlParams(getWhopCheckoutUrl(getRuntimeEnv()), {
-    custom_community_id: communityId,
-    custom_owner_id: ownerUserId,
-    custom_scope_key: options?.scopeKey
+  const upgradeUrl = appendUrlParams('/?tab=owner&section=pricing', {
+    communityId,
+    scopeKey: options?.scopeKey
   });
 
   switch (feature) {
@@ -1414,11 +1797,42 @@ export async function createWhopCheckoutSession(params: {
 }> {
   const { dbOperations, persistDatabaseNow } = await import('@/lib/db/store');
   const env = getRuntimeEnv(params.explicitEnv);
-  const ws = getOwnerBillingWorkspace(params.ownerUserId);
+  const db = getDatabase();
+  const comm = (db.communities || []).find((c) => c.id === params.communityId);
+  if (!comm) {
+    throw new Error(`Community "${params.communityId}" not found`);
+  }
+  if (comm.ownerId && comm.ownerId !== params.ownerUserId) {
+    throw new Error('Forbidden: only the community owner can create a checkout session');
+  }
   const parsedScope = parseBillingScopeKey(params.communityId, params.scopeKey);
+  if (parsedScope.scopeKey && parsedScope.externalId) {
+    const connState = resolveAuthoritativeConnection(
+      comm,
+      parsedScope.platform as 'discord' | 'telegram',
+      parsedScope.externalId
+    );
+    if (!connState.belongsToCommunity) {
+      throw new Error(`Selected ${parsedScope.platform} target does not belong to community ${params.communityId}`);
+    }
+    if (!connState.isConnected) {
+      throw new Error(
+        `Cannot start checkout before the ${parsedScope.platform === 'discord' ? 'Discord server' : 'Telegram group'} connection is verified and active.`
+      );
+    }
+  }
+
+  const ws = getOwnerBillingWorkspace(params.ownerUserId);
   const planId = getWhopProPlanId(env);
   const baseCheckoutUrl = getWhopCheckoutUrl(env);
   const apiKey = getWhopApiKey(env);
+  const allowDirectFallback = String(env.WHOP_ALLOW_DIRECT_CHECKOUT || '').toLowerCase() === 'true';
+
+  if (!apiKey && !allowDirectFallback) {
+    throw new Error(
+      'Whop checkout is unavailable: WHOP_COMPANY_API_KEY is not configured. Configure WHOP_COMPANY_API_KEY (or explicitly set WHOP_ALLOW_DIRECT_CHECKOUT=true) to create correlated checkout sessions.'
+    );
+  }
 
   let resolvedUrl = appendUrlParams(baseCheckoutUrl, {
     custom_community_id: params.communityId,
@@ -1467,36 +1881,41 @@ export async function createWhopCheckoutSession(params: {
           checkout_id: tempRecord.id
         }
       });
-      if (created?.purchase_url) {
-        resolvedUrl = created.purchase_url;
+      if (!created?.purchase_url || !created?.id) {
+        throw new Error('Whop checkout configuration response missing purchase_url or id');
       }
-      if (created?.id) {
-        whopConfigId = created.id;
-      }
+      resolvedUrl = created.purchase_url;
+      whopConfigId = created.id;
     } catch (err) {
-      console.warn(
-        '[Whop Checkout] checkoutConfigurations.create failed, falling back to direct checkout URL:',
-        err instanceof Error ? err.message : String(err)
+      // Fail explicitly when Whop API credentials are configured instead of silently falling back
+      // to an uncorrelatable generic URL without metadata.
+      const storedFail = (getDatabase().pendingCheckouts || []).find((c) => c.id === tempRecord.id);
+      if (storedFail) {
+        storedFail.status = 'invalidated';
+        storedFail.invalidatedReason = `whop_checkout_create_failed: ${err instanceof Error ? err.message : String(err)}`;
+        saveDatabase(getDatabase());
+      }
+      throw new Error(
+        `Failed to create Whop checkout configuration: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
 
-  const db = getDatabase();
-  const stored = (db.pendingCheckouts || []).find((c) => c.id === tempRecord.id);
+  const stored = (getDatabase().pendingCheckouts || []).find((c) => c.id === tempRecord.id);
   if (stored) {
     stored.checkoutUrl = resolvedUrl;
     if (whopConfigId) stored.whopCheckoutConfigId = whopConfigId;
   }
-  // Stage 4: mark this workspace subscription as pending_payment WITHOUT granting Pro access
   const targetSub = getCommunitySubscription(params.communityId, parsedScope.scopeKey);
   if (!isSubscriptionProEffective(targetSub)) {
     targetSub.status = 'pending_payment';
     targetSub.provider = 'whop';
     targetSub.providerPlanId = planId;
+    if (whopConfigId) targetSub.providerCheckoutConfigId = whopConfigId;
     targetSub.lastPaymentStatus = 'pending';
     targetSub.updatedAt = new Date().toISOString();
   }
-  saveDatabase(db);
+  saveDatabase(getDatabase());
   await persistDatabaseNow(env);
 
   return {
@@ -1510,7 +1929,7 @@ export async function createWhopCheckoutSession(params: {
 
 /**
  * Idempotently update ONLY the targeted community, Discord server, or Telegram group subscription.
- * Never mutates other communities/servers/groups owned by the same user.
+ * Strictly requires matching communityId AND canonical scopeKey — never mutates another tenant's subscription.
  */
 export function applySubscriptionUpdate(params: {
   communityId: string;
@@ -1521,13 +1940,25 @@ export function applySubscriptionUpdate(params: {
   status: SubscriptionStatus;
   providerSubscriptionId?: string;
   providerCustomerId?: string;
+  providerPaymentId?: string;
+  providerInvoiceId?: string;
+  providerCheckoutConfigId?: string;
   providerPlanId?: string;
+  lastVerifiedProviderState?: string;
   eventId?: string;
   currentPeriodStart?: string;
   currentPeriodEnd?: string;
+  gracePeriodStart?: string;
+  gracePeriodEnd?: string;
   cancelAtPeriodEnd?: boolean;
+  cancelRequestedAt?: string;
+  providerCanceledAt?: string;
   amountUsd?: number;
+  paidAmountMinorUnits?: number;
+  paidCurrency?: string;
   currency?: string;
+  billingInterval?: BillingInterval;
+  billingType?: BillingType;
   eventTimestamp?: string;
   paymentStatus?: PaymentStatus;
 }): { success: boolean; subscription: CommunitySubscription; workspace?: BillingWorkspace } {
@@ -1538,31 +1969,36 @@ export function applySubscriptionUpdate(params: {
   const parsed = parseBillingScopeKey(params.communityId, params.scopeKey);
   const now = new Date();
   const nowIso = now.toISOString();
-  const nextMonth = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
 
+  // STRICT TENANT ISOLATION: ALWAYS require s.communityId === params.communityId
   let sub = parsed.scopeKey
     ? db.subscriptions.find(
         (s) =>
-          s.scopeKey === parsed.scopeKey ||
-          (s.scopePlatform === parsed.platform && s.scopeExternalId === parsed.externalId)
+          s.communityId === params.communityId &&
+          (s.scopeKey === parsed.scopeKey ||
+            (s.scopePlatform === parsed.platform && s.scopeExternalId === parsed.externalId))
       )
     : db.subscriptions.find(
-        (s) => s.communityId === params.communityId && (!s.scopeKey || s.scopeKey === `community:${params.communityId}`)
+        (s) =>
+          s.communityId === params.communityId &&
+          (!s.scopeKey || s.scopeKey === `community:${params.communityId}`)
       );
 
-  const label = parsed.scopeKey
-    ? parsed.platform === 'discord'
-      ? comm?.connectedDiscordServers?.find((s) => s.serverId === parsed.externalId)?.serverName ||
-        (comm && comm.discordConfig?.serverId === parsed.externalId ? comm.discordConfig.serverName : undefined) ||
-        `Discord Server (${parsed.externalId || 'unknown'})`
-      : comm?.connectedTelegramGroups?.find((g) => g.groupId === parsed.externalId)?.groupTitle ||
-        (comm && comm.telegramConfig?.groupId === parsed.externalId ? comm.telegramConfig.groupTitle : undefined) ||
-        `Telegram Group (${parsed.externalId || 'unknown'})`
+  const label = parsed.scopeKey && parsed.externalId
+    ? resolveAuthoritativeConnection(comm, parsed.platform as 'discord' | 'telegram', parsed.externalId).label ||
+      `${parsed.platform === 'discord' ? 'Discord Server' : 'Telegram Group'} (${parsed.externalId})`
     : comm?.name || params.communityId;
 
+  const explicitCurrency = params.paidCurrency || params.currency;
+  const normalizedCurrency = explicitCurrency ? explicitCurrency.toUpperCase() : undefined;
+
   if (!sub) {
+    const resolvedInterval: BillingInterval =
+      params.billingInterval || (params.billingType === 'one_time' ? 'one_time' : 'unknown');
     sub = {
-      id: parsed.scopeKey ? `sub_${parsed.platform}_${parsed.externalId}` : `sub_${Date.now()}_${params.communityId}`,
+      id: parsed.scopeKey
+        ? `sub_${params.communityId}_${parsed.platform}_${parsed.externalId}`
+        : `sub_${Date.now()}_${params.communityId}`,
       communityId: params.communityId,
       scopeKey: parsed.canonicalKey,
       scopePlatform: parsed.platform,
@@ -1573,24 +2009,38 @@ export function applySubscriptionUpdate(params: {
       provider: params.provider,
       providerCustomerId: params.providerCustomerId,
       providerSubscriptionId: params.providerSubscriptionId,
+      providerPaymentId: params.providerPaymentId,
+      providerInvoiceId: params.providerInvoiceId,
+      providerCheckoutConfigId: params.providerCheckoutConfigId,
       providerPlanId: params.providerPlanId,
+      lastVerifiedProviderState: params.lastVerifiedProviderState,
       currentPeriodStart: params.currentPeriodStart || nowIso,
-      currentPeriodEnd: params.currentPeriodEnd || nextMonth.toISOString(),
+      currentPeriodEnd: params.currentPeriodEnd || '',
+      gracePeriodStart: params.gracePeriodStart,
+      gracePeriodEnd: params.gracePeriodEnd,
       cancelAtPeriodEnd: params.cancelAtPeriodEnd ?? false,
+      cancelRequestedAt: params.cancelRequestedAt,
+      providerCanceledAt: params.providerCanceledAt,
       canceledAt: params.status === 'canceled' ? nowIso : undefined,
-      amountUsd: params.amountUsd ?? (params.tier === 'pro' ? PRO_PLAN_PRICE_USD : 0),
-      currency: (params.currency || 'USD').toUpperCase(),
-      billingInterval: 'month',
+      // Never invent $15 when amount wasn't provided by the payment event/caller
+      amountUsd: params.amountUsd !== undefined ? params.amountUsd : 0,
+      paidAmountMinorUnits: params.paidAmountMinorUnits,
+      paidCurrency: normalizedCurrency,
+      currency: normalizedCurrency || 'USD',
+      billingInterval: resolvedInterval,
+      billingType: params.billingType || (resolvedInterval === 'one_time' ? 'one_time' : 'unknown'),
       lastPaymentEventId: params.eventId,
-      lastPaymentAt: nowIso,
+      lastPaymentAt: params.eventId ? nowIso : undefined,
       lastPaymentEventAt: params.eventTimestamp || nowIso,
       lastPaymentStatus:
-        params.paymentStatus || (params.status === 'past_due' ? 'failed' : params.tier === 'pro' ? 'paid' : 'free'),
+        params.paymentStatus ||
+        (params.status === 'past_due' ? 'failed' : params.tier === 'pro' ? 'paid' : 'free'),
       createdAt: nowIso,
       updatedAt: nowIso
     };
     db.subscriptions.push(sub);
   } else {
+    const wasFree = sub.tier !== 'pro';
     sub.scopeKey = parsed.canonicalKey;
     sub.scopePlatform = parsed.platform;
     if (parsed.externalId) sub.scopeExternalId = parsed.externalId;
@@ -1600,23 +2050,42 @@ export function applySubscriptionUpdate(params: {
     sub.provider = params.provider;
     if (params.providerCustomerId) sub.providerCustomerId = params.providerCustomerId;
     if (params.providerSubscriptionId) sub.providerSubscriptionId = params.providerSubscriptionId;
+    if (params.providerPaymentId) sub.providerPaymentId = params.providerPaymentId;
+    if (params.providerInvoiceId) sub.providerInvoiceId = params.providerInvoiceId;
+    if (params.providerCheckoutConfigId) sub.providerCheckoutConfigId = params.providerCheckoutConfigId;
     if (params.providerPlanId) sub.providerPlanId = params.providerPlanId;
+    if (params.lastVerifiedProviderState) sub.lastVerifiedProviderState = params.lastVerifiedProviderState;
     if (params.currentPeriodStart) sub.currentPeriodStart = params.currentPeriodStart;
-    if (params.currentPeriodEnd) sub.currentPeriodEnd = params.currentPeriodEnd;
+    if (params.currentPeriodEnd !== undefined) {
+      sub.currentPeriodEnd = params.currentPeriodEnd;
+    } else if (wasFree && params.tier === 'pro') {
+      // Never inherit the placeholder Free +365d periodEnd onto a newly activated Pro subscription
+      sub.currentPeriodEnd = '';
+    }
+    if ('gracePeriodStart' in params) sub.gracePeriodStart = params.gracePeriodStart;
+    if ('gracePeriodEnd' in params) sub.gracePeriodEnd = params.gracePeriodEnd;
     if (params.cancelAtPeriodEnd !== undefined) sub.cancelAtPeriodEnd = params.cancelAtPeriodEnd;
+    if (params.cancelRequestedAt !== undefined) sub.cancelRequestedAt = params.cancelRequestedAt;
+    if (params.providerCanceledAt !== undefined) sub.providerCanceledAt = params.providerCanceledAt;
     if (params.status !== 'canceled') sub.canceledAt = undefined;
     else if (!sub.canceledAt) sub.canceledAt = nowIso;
     if (params.eventId) sub.lastPaymentEventId = params.eventId;
-    sub.lastPaymentAt = nowIso;
+    if (params.eventId || params.paymentStatus === 'paid') sub.lastPaymentAt = nowIso;
     if (params.eventTimestamp) sub.lastPaymentEventAt = params.eventTimestamp;
     if (params.paymentStatus) sub.lastPaymentStatus = params.paymentStatus;
     else if (params.status === 'past_due') sub.lastPaymentStatus = 'failed';
     else if (params.tier === 'pro' && params.status === 'active') sub.lastPaymentStatus = 'paid';
-    sub.amountUsd = params.amountUsd ?? (params.tier === 'pro' ? PRO_PLAN_PRICE_USD : 0);
-    if (params.currency) sub.currency = params.currency.toUpperCase();
+    // Preserve historical paid amount if caller did not supply a new amount!
+    if (params.amountUsd !== undefined) sub.amountUsd = params.amountUsd;
+    if (params.paidAmountMinorUnits !== undefined) sub.paidAmountMinorUnits = params.paidAmountMinorUnits;
+    if (normalizedCurrency) {
+      sub.currency = normalizedCurrency;
+      sub.paidCurrency = normalizedCurrency;
+    }
+    if (params.billingInterval) sub.billingInterval = params.billingInterval;
+    if (params.billingType) sub.billingType = params.billingType;
     sub.updatedAt = nowIso;
     if (!sub.currentPeriodStart) sub.currentPeriodStart = nowIso;
-    if (!sub.currentPeriodEnd) sub.currentPeriodEnd = nextMonth.toISOString();
   }
 
   let ws: BillingWorkspace | undefined;
@@ -1656,6 +2125,8 @@ export function downgradeToFree(
     eventId?: string;
     eventTimestamp?: string;
     paymentStatus?: PaymentStatus;
+    providerCanceledAt?: string;
+    cancelRequestedAt?: string;
   }
 ): CommunitySubscription {
   const db = getDatabase();
@@ -1672,23 +2143,30 @@ export function downgradeToFree(
   const sub = getCommunitySubscription(communityId, parsed.scopeKey);
   const applyDowngrade = (target: CommunitySubscription) => {
     target.tier = keepPaidThrough ? 'pro' : 'free';
-    target.status = options?.paymentStatus === 'refunded' || options?.paymentStatus === 'disputed' ? 'canceled' : keepPaidThrough ? 'canceled' : 'expired';
+    target.status =
+      options?.paymentStatus === 'refunded' || options?.paymentStatus === 'disputed'
+        ? 'canceled'
+        : keepPaidThrough
+          ? 'canceled'
+          : 'expired';
     if (reason.toLowerCase().includes('cancel')) {
       target.status = 'canceled';
     }
     target.cancelAtPeriodEnd = keepPaidThrough;
     target.canceledAt = nowIso;
+    if (options?.providerCanceledAt) target.providerCanceledAt = options.providerCanceledAt;
+    if (options?.cancelRequestedAt) target.cancelRequestedAt = options.cancelRequestedAt;
+    target.gracePeriodStart = undefined;
+    target.gracePeriodEnd = undefined;
     if (options?.currentPeriodEnd) target.currentPeriodEnd = options.currentPeriodEnd;
     if (options?.eventId) target.lastPaymentEventId = options.eventId;
     if (options?.eventTimestamp) target.lastPaymentEventAt = options.eventTimestamp;
     if (options?.paymentStatus) target.lastPaymentStatus = options.paymentStatus;
     else if (!keepPaidThrough) target.lastPaymentStatus = 'free';
-    if (!keepPaidThrough) target.amountUsd = 0;
     target.updatedAt = nowIso;
   };
   applyDowngrade(sub);
 
-  // Strict per-workspace isolation: NEVER touch or downgrade sibling subscriptions owned by the same user!
   if (ownerId) {
     refreshWorkspaceAggregateTier(ownerId);
   }
@@ -1710,15 +2188,21 @@ export function downgradeToFree(
 }
 
 /**
- * Retrieve payment/webhook history strictly scoped to a single workspace (community, Discord server, or Telegram group).
+ * Retrieve payment/webhook history strictly scoped to a single tenant+workspace
+ * (ALWAYS requires ev.communityId === communityId AND matching scopeKey).
+ * Deduplicates by (provider, eventId) and formats amounts using currency minor-unit rules.
  */
 export function getScopedPaymentHistory(communityId: string, scopeKey?: string): PaymentHistoryItem[] {
   const db = getDatabase();
   const parsed = parseBillingScopeKey(communityId, scopeKey);
   const events = db.webhookEvents || [];
+  const seenKeys = new Set<string>();
   const items: PaymentHistoryItem[] = [];
 
   for (const ev of events) {
+    // STRICT TENANT ISOLATION: NEVER leak another community's webhook event even if scopeKey matches!
+    if (ev.communityId !== communityId) continue;
+
     const evScopeRaw =
       ev.scopeKey ||
       ev.payload?.scope_key ||
@@ -1730,8 +2214,12 @@ export function getScopedPaymentHistory(communityId: string, scopeKey?: string):
 
     const matchesScope = parsed.scopeKey
       ? evScope === parsed.scopeKey
-      : ev.communityId === communityId && (!evScope || evScope === `community:${communityId}`);
+      : !evScope || evScope === `community:${communityId}`;
     if (!matchesScope) continue;
+
+    const dedupKey = `${ev.provider}::${ev.eventId}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
 
     const eventType = String(ev.eventType || '').toLowerCase();
     let status: PaymentStatus = ev.paymentStatus || 'pending';
@@ -1739,24 +2227,56 @@ export function getScopedPaymentHistory(communityId: string, scopeKey?: string):
       if (eventType.includes('refund')) status = 'refunded';
       else if (eventType.includes('dispute')) status = 'disputed';
       else if (eventType.includes('fail') || eventType.includes('past_due')) status = 'failed';
-      else if (eventType.includes('succeeded') || eventType.includes('paid') || eventType.includes('went_valid') || eventType.includes('activated') || eventType.includes('renewed')) status = 'paid';
-      else status = 'free';
+      else if (
+        eventType.includes('succeeded') ||
+        eventType.includes('paid') ||
+        eventType.includes('went_valid') ||
+        eventType.includes('activated') ||
+        eventType.includes('renewed')
+      ) {
+        status = 'paid';
+      } else {
+        status = 'free';
+      }
     }
 
-    const rawAmt = ev.amountUsd ?? ev.payload?.data?.final_amount ?? ev.payload?.data?.amount ?? 0;
-    const amountUsd = Number.isFinite(Number(rawAmt)) ? Number(rawAmt) : 0;
+    let category: PaymentHistoryItem['category'] = 'subscription';
+    if (status === 'refunded' || eventType.includes('refund')) category = 'refund';
+    else if (status === 'disputed' || eventType.includes('dispute')) category = 'dispute';
+    else if (status === 'failed' || eventType.includes('fail') || eventType.includes('past_due')) category = 'failed';
+    else if (status === 'pending') category = 'pending';
+    else if (eventType.startsWith('payment.') || eventType.startsWith('invoice.') || status === 'paid') category = 'payment';
+
     const currency = String(ev.currency || ev.payload?.data?.currency || 'USD').toUpperCase();
+    const decimals = ev.currencyDecimals ?? getCurrencyDecimals(currency);
+    let minorUnits: number | null =
+      typeof ev.amountMinorUnits === 'number' && Number.isFinite(ev.amountMinorUnits)
+        ? Math.round(ev.amountMinorUnits)
+        : null;
+    let decimalAmount: number | null = null;
+    if (minorUnits !== null) {
+      decimalAmount = Number((minorUnits / Math.pow(10, decimals)).toFixed(decimals));
+    } else if (typeof ev.amountUsd === 'number' && Number.isFinite(ev.amountUsd)) {
+      decimalAmount = Number(ev.amountUsd.toFixed(decimals));
+      minorUnits = Math.round(decimalAmount * Math.pow(10, decimals));
+    }
 
     items.push({
       id: ev.id,
       eventId: ev.eventId,
       eventType: ev.eventType,
+      category,
       provider: ev.provider,
-      communityId: ev.communityId || communityId,
+      communityId: ev.communityId,
       scopeKey: evScope || parsed.canonicalKey,
       status,
-      amountUsd,
+      amountUsd: currency === 'USD' || currency === 'WHOP_USD' ? decimalAmount : null,
+      amountMinorUnits: minorUnits,
+      decimalAmount,
+      formattedAmount: decimalAmount !== null ? formatMoney(decimalAmount, currency) : '—',
       currency,
+      providerPaymentId: ev.providerPaymentId,
+      providerSubscriptionId: ev.providerSubscriptionId,
       occurredAt: ev.processedAt || ev.receivedAt,
       note: ev.error || undefined
     });
@@ -1767,7 +2287,8 @@ export function getScopedPaymentHistory(communityId: string, scopeKey?: string):
 
 /**
  * Cancel ONLY the targeted workspace subscription (never touches sibling TG groups / DC servers).
- * Uses real Whop API when WHOP_COMPANY_API_KEY is configured and providerSubscriptionId exists.
+ * NEVER claims Whop auto-renewal is stopped or irreversibly downgrades when the remote API call fails
+ * or when WHOP_COMPANY_API_KEY is missing!
  */
 export async function cancelScopedSubscription(params: {
   communityId: string;
@@ -1776,51 +2297,97 @@ export async function cancelScopedSubscription(params: {
   explicitEnv?: CloudflareEnv;
 }): Promise<{
   success: boolean;
+  cancelOutcome: 'whop_confirmed' | 'provider_failed' | 'no_api_key_pending_reconciliation' | 'local_only';
   subscription: CommunitySubscription;
   whopCanceledRemotely: boolean;
   message: string;
+  error?: string;
 }> {
   const env = getRuntimeEnv(params.explicitEnv);
   const parsed = parseBillingScopeKey(params.communityId, params.scopeKey);
   const sub = getCommunitySubscription(params.communityId, parsed.scopeKey);
   const apiKey = getWhopApiKey(env);
-  let whopCanceledRemotely = false;
-  let remoteNote = '';
+  const nowIso = new Date().toISOString();
+  const periodEndFuture = Boolean(sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) > new Date());
 
-  if (apiKey && sub.provider === 'whop' && sub.providerSubscriptionId) {
+  if (sub.provider === 'whop' && sub.providerSubscriptionId) {
+    if (!apiKey) {
+      // Do NOT irreversibly claim cancellation completed remotely when no API key is configured!
+      sub.cancelRequestedAt = nowIso;
+      sub.lastVerifiedProviderState = 'cancel_requested_no_api_key';
+      sub.updatedAt = nowIso;
+      saveDatabase(getDatabase());
+      return {
+        success: false,
+        cancelOutcome: 'no_api_key_pending_reconciliation',
+        subscription: sub,
+        whopCanceledRemotely: false,
+        error: 'WHOP_COMPANY_API_KEY is not configured; remote auto-renewal could not be canceled automatically.',
+        message:
+          'Cancellation request recorded locally, but auto-renewal has NOT been stopped on Whop because WHOP_COMPANY_API_KEY is missing. Cancel in Whop Hub or configure the API key.'
+      };
+    }
+
     try {
       const client = new WhopClient({ token: apiKey });
       const membershipsApi = (client as any).memberships;
-      if (membershipsApi && typeof membershipsApi.cancel === 'function') {
-        await membershipsApi.cancel({ id: sub.providerSubscriptionId });
-        whopCanceledRemotely = true;
-      } else {
-        remoteNote = 'Whop SDK cancel endpoint not available in current SDK version; marked paid-through cancellation locally.';
+      if (!membershipsApi || typeof membershipsApi.cancel !== 'function') {
+        throw new Error('Whop SDK memberships.cancel endpoint is unavailable');
       }
+      await membershipsApi.cancel({
+        id: sub.providerSubscriptionId,
+        cancel_at_period_end: periodEndFuture
+      });
     } catch (err: any) {
-      remoteNote = `Whop API cancellation returned: ${err?.message || String(err)}. Complete cancellation in Whop Hub if auto-renewal persists.`;
+      const errMsg = err?.message || String(err);
+      sub.cancelRequestedAt = nowIso;
+      sub.lastVerifiedProviderState = `cancel_failed: ${errMsg}`;
+      sub.updatedAt = nowIso;
+      saveDatabase(getDatabase());
+      return {
+        success: false,
+        cancelOutcome: 'provider_failed',
+        subscription: sub,
+        whopCanceledRemotely: false,
+        error: errMsg,
+        message: `Whop API cancellation failed (${errMsg}). Your subscription remains active on Whop — do not assume auto-renewal is stopped.`
+      };
     }
-  } else if (!apiKey && sub.provider === 'whop' && sub.providerSubscriptionId) {
-    remoteNote = 'WHOP_COMPANY_API_KEY is not configured in this environment; marked cancel-at-period-end locally. Confirm auto-renewal is off in Whop Hub.';
+
+    const updated = downgradeToFree(params.communityId, 'owner_requested_cancel', {
+      cancelAtPeriodEnd: periodEndFuture && sub.tier === 'pro',
+      currentPeriodEnd: sub.currentPeriodEnd,
+      ownerUserId: params.ownerUserId,
+      scopeKey: parsed.scopeKey,
+      cancelRequestedAt: nowIso,
+      providerCanceledAt: nowIso
+    });
+    return {
+      success: true,
+      cancelOutcome: 'whop_confirmed',
+      subscription: updated,
+      whopCanceledRemotely: true,
+      message: `Subscription for ${parsed.canonicalKey} canceled on Whop${
+        periodEndFuture ? ` (paid-through access until ${updated.currentPeriodEnd})` : ''
+      } without affecting any other workspace.`
+    };
   }
 
-  const periodEndFuture = Boolean(sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) > new Date());
+  // Non-Whop or local subscription without remote membership ID
   const updated = downgradeToFree(params.communityId, 'owner_requested_cancel', {
     cancelAtPeriodEnd: periodEndFuture && sub.tier === 'pro',
     currentPeriodEnd: sub.currentPeriodEnd,
     ownerUserId: params.ownerUserId,
-    scopeKey: parsed.scopeKey
+    scopeKey: parsed.scopeKey,
+    cancelRequestedAt: nowIso
   });
-
-  const message = whopCanceledRemotely
-    ? `Subscription for ${parsed.canonicalKey} canceled on Whop and scheduled to end cleanly without affecting any other workspace.`
-    : remoteNote || `Subscription for ${parsed.canonicalKey} canceled locally without affecting any other workspace.`;
 
   return {
     success: true,
+    cancelOutcome: 'local_only',
     subscription: updated,
-    whopCanceledRemotely,
-    message
+    whopCanceledRemotely: false,
+    message: `Subscription for ${parsed.canonicalKey} canceled locally without affecting any other workspace.`
   };
 }
 

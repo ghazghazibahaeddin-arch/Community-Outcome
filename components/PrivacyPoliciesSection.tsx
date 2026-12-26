@@ -96,28 +96,36 @@ export const PrivacyPoliciesSection: React.FC<PrivacyPoliciesSectionProps> = ({
   const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
 
   useEffect(() => {
-    setActiveTab(defaultTab);
+    const t = setTimeout(() => {
+      setActiveTab(defaultTab);
+    }, 0);
+    return () => clearTimeout(t);
   }, [defaultTab]);
 
+  const privacyFingerprint = currentUser?.privacy ? JSON.stringify(currentUser.privacy) : '';
   useEffect(() => {
     if (!currentUser?.privacy) return;
-    setPrivacyState({
-      showBio: currentUser.privacy.showBio ?? true,
-      showSkills: currentUser.privacy.showSkills ?? true,
-      showVerifiedOnly: currentUser.privacy.showVerifiedOnly ?? false,
-      allowDiscovery: currentUser.privacy.allowDiscovery ?? true,
-      allowCrossCommunitySharing: currentUser.privacy.allowCrossCommunitySharing ?? false,
-      showPortfolio: currentUser.privacy.showPortfolio ?? true,
-      showCommunities: currentUser.privacy.showCommunities ?? true,
-      showActivity: currentUser.privacy.showActivity ?? true,
-      showContact: currentUser.privacy.showContact ?? true,
-      showRecap: currentUser.privacy.showRecap ?? true
-    });
-    if (currentUser.name && !ticketName) setTicketName(currentUser.name);
-    if (currentUser.email && !currentUser.email.endsWith('.local') && !ticketEmail) {
-      setTicketEmail(currentUser.email);
-    }
-  }, [currentUser, ticketName, ticketEmail]);
+    const p = currentUser.privacy;
+    const t = setTimeout(() => {
+      setPrivacyState({
+        showBio: p.showBio ?? true,
+        showSkills: p.showSkills ?? true,
+        showVerifiedOnly: p.showVerifiedOnly ?? false,
+        allowDiscovery: p.allowDiscovery ?? true,
+        allowCrossCommunitySharing: p.allowCrossCommunitySharing ?? false,
+        showPortfolio: p.showPortfolio ?? true,
+        showCommunities: p.showCommunities ?? true,
+        showActivity: p.showActivity ?? true,
+        showContact: p.showContact ?? true,
+        showRecap: p.showRecap ?? true
+      });
+      if (currentUser.name) setTicketName((prev) => prev || currentUser.name);
+      if (currentUser.email && !currentUser.email.endsWith('.local')) {
+        setTicketEmail((prev) => prev || currentUser.email);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [currentUser, privacyFingerprint]);
 
   const loadMyTickets = useCallback(async () => {
     if (!currentUser) {
@@ -137,10 +145,22 @@ export const PrivacyPoliciesSection: React.FC<PrivacyPoliciesSectionProps> = ({
   }, [currentUser]);
 
   useEffect(() => {
-    if (activeTab === 'support' && currentUser) {
-      loadMyTickets();
-    }
-  }, [activeTab, currentUser, loadMyTickets]);
+    if (activeTab !== 'support' || !currentUser) return;
+    let active = true;
+    fetch('/api/support', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success && Array.isArray(data.tickets)) {
+          setMyTickets(data.tickets);
+        }
+      })
+      .catch(() => {
+        // ignore transient network failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, currentUser]);
 
   const hasAcceptedCurrent =
     currentUser?.policyConsent?.privacyVersion === CURRENT_PRIVACY_POLICY_VERSION &&
@@ -835,6 +855,44 @@ export const PrivacyPoliciesSection: React.FC<PrivacyPoliciesSectionProps> = ({
                 <a href={buildSupportMailto('Billing & Subscription Question')} className="font-mono text-indigo-300 hover:underline">
                   {COMPANY_SUPPORT_EMAIL}
                 </a>
+              </li>
+            </ul>
+          </article>
+
+          <article className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/40 p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <FileText className="h-5 w-5 text-emerald-400 shrink-0" />
+              <h2 className="text-base font-bold text-white">
+                {isRtl ? '3. سياسة الاسترداد والنزاعات (Refund Policy)' : '3. Refund & Dispute Policy'}
+              </h2>
+            </div>
+            <ul className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+              <li>
+                <strong>{isRtl ? 'الجهة المعالجة للدفع:' : 'Payment Processor:'}</strong>{' '}
+                {isRtl
+                  ? 'تتم معالجة جميع المدفوعات والفواتير عبر مزوّد الدفع Whop. تخضع عمليات الإلغاء وإدارة التجديد التلقائي وشروط الاسترداد النهائية لإعدادات المتجر المعتمدة من مالك المنصة داخل Whop والقوانين المعمول بها.'
+                  : 'All paid checkouts and renewals are processed by Whop. Cancellation timing, auto-renewal settings, and final refund eligibility follow the platform owner policy configured in Whop and applicable law.'}
+              </li>
+              <li>
+                <strong>{isRtl ? 'طلب مراجعة فاتورة أو استرداد:' : 'Requesting a Billing Review or Refund:'}</strong>{' '}
+                {isRtl
+                  ? 'لطلب مراجعة دفعة مكررة أو خطأ في الفوترة أو طلب استرداد، تواصل معنا مع رقم العملية واسم مساحة العمل عبر البريد الرسمي:'
+                  : 'To request review of a duplicate charge, billing error, or refund request, contact us with your payment reference and workspace name at:'}{' '}
+                <a href={buildSupportMailto('Refund / Billing Review Request')} className="font-mono text-indigo-300 hover:underline">
+                  {COMPANY_SUPPORT_EMAIL}
+                </a>
+              </li>
+              <li>
+                <strong>{isRtl ? 'أثر الاسترداد أو النزاع:' : 'Effect of Refund or Dispute:'}</strong>{' '}
+                {isRtl
+                  ? 'عند تأكيد استرداد أو نزاع على فترة فوترة معينة من مزوّد الدفع، تُحدّث صلاحيات تلك الفترة فقط في مساحة العمل المرتبطة بها دون المساس باشتراكات أو مدفوعات المساحات الأخرى أو حذف بيانات الأعضاء.'
+                  : 'When a refund or dispute is confirmed by the payment provider for a specific billing period, entitlements are reconciled for that affected workspace period only without affecting other workspaces or deleting member data.'}
+              </li>
+              <li>
+                <strong>{isRtl ? 'ملاحظة لمالك المنصة:' : 'Operator Notice:'}</strong>{' '}
+                {isRtl
+                  ? 'تُضبط تفاصيل الكيان القانوني والعنوان التجاري ومدة الاسترداد الاختيارية (إن وجدت) بواسطة مشغّل المنصة قبل الإطلاق التجاري الكامل.'
+                  : 'Legal entity details, business address, and any optional discretionary refund window are configured by the platform operator prior to commercial launch.'}
               </li>
             </ul>
           </article>

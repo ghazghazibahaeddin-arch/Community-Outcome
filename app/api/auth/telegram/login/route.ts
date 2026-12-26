@@ -150,7 +150,6 @@ export async function POST(req: NextRequest, _context?: any) {
       success: true,
       authMethod: 'telegram_oidc_id_token',
       user: outcome.user,
-      sessionToken: outcome.rawToken,
       linkedExisting: outcome.linkedExisting,
       discovery: outcome.discovery,
       nextUrl: outcome.nextUrl

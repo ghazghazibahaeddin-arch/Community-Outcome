@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
 import { verifyCommunityEntitlement } from '@/lib/services/subscriptionService';
 import { CloudflareEnv, resolveRuntimeEnvAsync } from '@/lib/env';
+import { safeParseJsonBody } from '@/lib/services/validation';
 
 async function authenticateApiKey(req: NextRequest, env: CloudflareEnv) {
   const authHeader = req.headers.get('authorization') || '';
@@ -68,8 +69,12 @@ export async function GET(req: NextRequest, _context?: any) {
 
   await persistDatabaseNow(env);
 
+  const effectiveScopeKey = apiKey.scopeKey || `community:${community.id}`;
+  const isPlatformScoped = effectiveScopeKey.startsWith('discord:') || effectiveScopeKey.startsWith('telegram:');
   return NextResponse.json({
     success: true,
+    scopeKey: effectiveScopeKey,
+    scopeRestricted: isPlatformScoped,
     community: {
       id: community.id,
       name: community.name,
@@ -100,9 +105,26 @@ export async function POST(req: NextRequest, _context?: any) {
     return NextResponse.json({ success: false, error: 'API key lacks "write" scope' }, { status: 403 });
   }
 
-  const body = ((await req.json().catch(() => ({}))) || {}) as { action?: string; payload?: Record<string, any> };
-  const action = String(body.action || '').trim();
-  const payload = body.payload || {};
+  const parsedBody = await safeParseJsonBody<{ action?: string; payload?: Record<string, any> }>(req);
+  if (!parsedBody.ok) {
+    return NextResponse.json({ success: false, error: parsedBody.error }, { status: 400 });
+  }
+  const action = String(parsedBody.data?.action || '').trim();
+  const payload = parsedBody.data?.payload || {};
+
+  // Reject cross-community or cross-scope overrides from API key clients
+  if (payload.communityId && String(payload.communityId).trim() !== apiKey.communityId) {
+    return NextResponse.json(
+      { success: false, error: 'Forbidden: API key cannot target another community' },
+      { status: 403 }
+    );
+  }
+  if (apiKey.scopeKey && payload.scopeKey && String(payload.scopeKey).trim() !== apiKey.scopeKey) {
+    return NextResponse.json(
+      { success: false, error: 'Forbidden: API key cannot target another workspace scope' },
+      { status: 403 }
+    );
+  }
 
   if (action === 'create_request') {
     const db = getDatabase();
@@ -126,8 +148,14 @@ export async function POST(req: NextRequest, _context?: any) {
       status: 'open',
       visibility: 'community'
     });
-    await persistDatabaseNow(env);
-    return NextResponse.json({ success: true, result: created });
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Failed to persist request' },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json({ success: true, scopeKey: apiKey.scopeKey || `community:${apiKey.communityId}`, result: created });
   }
 
   if (action === 'create_announcement') {
@@ -136,20 +164,33 @@ export async function POST(req: NextRequest, _context?: any) {
     if (!title || !message) {
       return NextResponse.json({ success: false, error: 'payload.title and payload.message are required' }, { status: 400 });
     }
+    const requestedChannels = payload.channels || { inApp: true, discord: true, telegram: true };
+    const effectiveChannels = {
+      inApp: Boolean(requestedChannels.inApp ?? true),
+      discord: apiKey.scopeKey?.startsWith('telegram:') ? false : Boolean(requestedChannels.discord),
+      telegram: apiKey.scopeKey?.startsWith('discord:') ? false : Boolean(requestedChannels.telegram)
+    };
     const created = await dbOperations.createAnnouncement(
       {
         communityId: apiKey.communityId,
+        scopeKey: apiKey.scopeKey,
         authorId: apiKey.createdBy,
         title,
         message,
         category: ['update', 'urgent', 'bounty', 'event'].includes(payload.category) ? payload.category : 'update',
         pinned: Boolean(payload.pinned),
-        channels: payload.channels || { inApp: true, discord: true, telegram: true }
+        channels: effectiveChannels
       },
       env
     );
-    await persistDatabaseNow(env);
-    return NextResponse.json({ success: true, result: created });
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Failed to persist announcement' },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json({ success: true, scopeKey: apiKey.scopeKey || `community:${apiKey.communityId}`, result: created });
   }
 
   return NextResponse.json(

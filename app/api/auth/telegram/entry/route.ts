@@ -206,6 +206,7 @@ export async function GET(req: NextRequest, _context?: any) {
 
     const mamEntryCheck = await trackMonthlyActiveMemberForCommunity({
       communityId: ticket.communityId,
+      scopeKey: `telegram:${ticket.externalChatId}`,
       userId: authUser.id,
       platform: 'telegram',
       externalUserId: ticketTgId,

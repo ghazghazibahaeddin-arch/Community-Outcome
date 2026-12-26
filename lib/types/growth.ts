@@ -205,6 +205,13 @@ export interface SkillProofSubmission {
   promotedToPortfolioId?: string;
   verifiedByUserId?: string;
   verifiedAt?: string;
+  verificationHistory?: Array<{
+    actorId: string;
+    fromStatus: SkillProofStatus;
+    toStatus: SkillProofStatus;
+    reason: string;
+    at: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -245,6 +252,8 @@ export interface SkillExchangeMatch {
   mutualConsentAt?: string;
   outcomeSummary?: string;
   outcomeUrl?: string;
+  initiatorCompletedAt?: string;
+  recipientCompletedAt?: string;
   completedAt?: string;
   initiatorPortfolioItemId?: string;
   recipientPortfolioItemId?: string;
@@ -320,7 +329,8 @@ export interface FeedbackResponseItem {
 export interface FeedbackRequest {
   id: string;
   ownerId: string;
-  scope: ResourceScope; // 'public' | 'community'
+  scope: ResourceScope; // 'personal' (private) | 'public' | 'community'
+  visibility?: 'private' | 'unlisted' | 'public';
   communityId?: string;
   title: string;
   workUrl?: string;
@@ -354,7 +364,8 @@ export interface IdeaContributionLine {
 export interface IdeaEntry {
   id: string;
   authorId: string;
-  scope: ResourceScope; // 'public' | 'community'
+  scope: ResourceScope; // 'personal' (private) | 'public' | 'community'
+  visibility?: 'private' | 'unlisted' | 'public';
   communityId?: string;
   kind: IdeaEntryKind;
   title: string;
@@ -576,6 +587,8 @@ export interface PersonalStorageFileMeta {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  kind?: 'external_link' | 'uploaded_file';
+  storageBackend?: 'external' | 'supabase_storage';
   url?: string;
   createdAt: string;
 }

@@ -110,8 +110,7 @@ export async function POST(req: NextRequest, _context?: any) {
     const res = NextResponse.json(
       {
         success: true,
-        user: regResult.user,
-        sessionToken: session.rawToken
+        user: regResult.user
       },
       { status: 201 }
     );

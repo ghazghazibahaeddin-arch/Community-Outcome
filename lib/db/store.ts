@@ -4641,18 +4641,27 @@ export const dbOperations = {
     if (!communityId || communityId === 'all') return db.agentKits;
     return db.agentKits.filter(a => a.communityId === communityId);
   },
-  executeAgentKit: (agentKitId: string, outcomeDesc: string) => {
+  executeAgentKit: (
+    agentKitId: string,
+    outcomeDesc: string,
+    options?: { approvedByHuman?: boolean; actorId?: string }
+  ) => {
     const db = getDatabase();
     const kit = db.agentKits.find(a => a.id === agentKitId);
     if (!kit) return null;
+    if (kit.status === 'paused') return null;
+    if (kit.requiresHumanApproval && options?.approvedByHuman !== true) {
+      return null;
+    }
     const nowIso = new Date().toISOString();
     kit.executionCount += 1;
     kit.lastExecutedAt = nowIso;
     if (!kit.actionLog) kit.actionLog = [];
+    const safeDesc = String(outcomeDesc || '').trim() || 'Recorded execution event';
     kit.actionLog.unshift({
       timestamp: nowIso,
-      action: `Executed automated workflow: ${kit.name}`,
-      outcome: outcomeDesc
+      action: `Executed workflow: ${kit.name}${kit.requiresHumanApproval ? ' (human-approved)' : ''}`,
+      outcome: safeDesc
     });
     const comm = db.communities.find(c => c.id === kit.communityId);
     if (comm?.ownerId) {
@@ -4661,7 +4670,7 @@ export const dbOperations = {
         userId: comm.ownerId,
         communityId: kit.communityId,
         title: `Workflow Executed: ${kit.name}`,
-        message: outcomeDesc,
+        message: safeDesc,
         linkUrl: '/?tab=owner',
         type: 'task',
         read: false,
@@ -4672,9 +4681,9 @@ export const dbOperations = {
     db.auditLogs.unshift({
       id: `aud_kit_${Date.now()}`,
       communityId: kit.communityId,
-      actorId: comm?.ownerId || 'system',
+      actorId: options?.actorId || comm?.ownerId || 'system',
       action: 'agent_kit_executed',
-      details: `${kit.name}: ${outcomeDesc}`,
+      details: `${kit.name}: ${safeDesc}`,
       timestamp: nowIso
     });
     saveDatabase(db);
@@ -5670,6 +5679,7 @@ export const dbOperations = {
   createAnnouncement: async (
     input: {
       communityId: string;
+      scopeKey?: string;
       authorId: string;
       title: string;
       message: string;
@@ -5684,10 +5694,13 @@ export const dbOperations = {
     const comm = db.communities.find(c => c.id === input.communityId);
     const env = getRuntimeEnv(explicitEnv);
 
+    const scopedDiscordId = input.scopeKey?.startsWith('discord:') ? input.scopeKey.slice('discord:'.length).trim() : null;
+    const scopedTelegramId = input.scopeKey?.startsWith('telegram:') ? input.scopeKey.slice('telegram:'.length).trim() : null;
+
     const channels = {
       inApp: input.channels?.inApp ?? true,
-      discord: Boolean(input.channels?.discord),
-      telegram: Boolean(input.channels?.telegram)
+      discord: scopedTelegramId ? false : Boolean(input.channels?.discord),
+      telegram: scopedDiscordId ? false : Boolean(input.channels?.telegram)
     };
 
     const deliveryStatus: CommunityAnnouncement['deliveryStatus'] = {
@@ -5698,7 +5711,7 @@ export const dbOperations = {
 
     const { isExternalConnectionPausedForCommunity } = await import('../services/subscriptionService');
 
-    // Real Discord broadcast across all active non-paused connected servers
+    // Real Discord broadcast across active non-paused connected servers (scoped strictly when scopeKey is set)
     if (channels.discord) {
       const dcToken = env.DISCORD_BOT_TOKEN?.trim();
       const dcBase = (env.DISCORD_API_BASE_URL || 'https://discord.com/api/v10').replace(/\/$/, '');
@@ -5713,6 +5726,11 @@ export const dbOperations = {
           if (ch && /^\d{17,20}$/.test(ch) && !dcTargets.has(srv.serverId)) {
             dcTargets.set(srv.serverId, ch);
           }
+        }
+      }
+      if (scopedDiscordId) {
+        for (const key of Array.from(dcTargets.keys())) {
+          if (key !== scopedDiscordId) dcTargets.delete(key);
         }
       }
       if (dcToken && dcTargets.size > 0) {
@@ -5767,6 +5785,11 @@ export const dbOperations = {
       if (comm?.telegramConfig?.groupId?.trim()) tgGroupIds.add(comm.telegramConfig.groupId.trim());
       for (const grp of comm?.connectedTelegramGroups || []) {
         if (grp.status !== 'disconnected' && grp.groupId?.trim()) tgGroupIds.add(grp.groupId.trim());
+      }
+      if (scopedTelegramId) {
+        for (const key of Array.from(tgGroupIds)) {
+          if (key !== scopedTelegramId) tgGroupIds.delete(key);
+        }
       }
       if (tgToken && tgGroupIds.size > 0) {
         const escapeTgHtml = (val: string) =>
@@ -6587,11 +6610,31 @@ export const dbOperations = {
     const db = getDatabase();
     if (!db.pendingCheckouts) db.pendingCheckouts = [];
     const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const canonicalScope = (input.scopeKey || `community:${input.communityId}`).trim();
+
+    // Supersede any existing unexpired pending checkout for the exact same target & plan
+    // so webhook correlation never faces ambiguous duplicate pending checkouts.
+    for (const existing of db.pendingCheckouts) {
+      const existingScope = (existing.scopeKey || `community:${existing.communityId}`).trim();
+      if (
+        existing.status === 'pending' &&
+        existing.communityId === input.communityId &&
+        existingScope === canonicalScope &&
+        existing.planId === input.planId &&
+        (!input.ownerUserId || !existing.ownerUserId || existing.ownerUserId === input.ownerUserId)
+      ) {
+        existing.status = existing.expiresAt <= nowIso ? 'expired' : 'invalidated';
+        existing.invalidatedReason =
+          existing.expiresAt <= nowIso ? 'expired_before_new_checkout' : 'superseded_by_new_checkout';
+      }
+    }
+
     const checkout: PendingCheckout = {
-      id: `chk_${now}_${crypto.randomBytes(3).toString('hex')}`,
+      id: `chk_${now}_${crypto.randomBytes(4).toString('hex')}`,
       communityId: input.communityId,
-      scopeKey: input.scopeKey,
-      scopePlatform: input.scopePlatform,
+      scopeKey: canonicalScope,
+      scopePlatform: input.scopePlatform || 'community',
       scopeExternalId: input.scopeExternalId,
       billingWorkspaceId: input.billingWorkspaceId,
       ownerUserId: input.ownerUserId,
@@ -6601,13 +6644,127 @@ export const dbOperations = {
       checkoutUrl: input.checkoutUrl,
       whopCheckoutConfigId: input.whopCheckoutConfigId,
       status: 'pending',
-      createdAt: new Date(now).toISOString(),
+      createdAt: nowIso,
       expiresAt: new Date(now + 24 * 60 * 60 * 1000).toISOString()
     };
     db.pendingCheckouts.unshift(checkout);
     if (db.pendingCheckouts.length > 200) db.pendingCheckouts = db.pendingCheckouts.slice(0, 200);
     saveDatabase(db);
     return checkout;
+  },
+
+  invalidatePendingCheckoutsForConnection: (
+    platform: 'telegram' | 'discord',
+    externalId: string,
+    reason: string,
+    communityId?: string
+  ): number => {
+    const db = getDatabase();
+    if (!db.pendingCheckouts) return 0;
+    const scopeKey = `${platform}:${String(externalId || '').trim()}`;
+    let count = 0;
+    for (const c of db.pendingCheckouts) {
+      if (
+        c.status === 'pending' &&
+        c.scopeKey === scopeKey &&
+        (!communityId || c.communityId === communityId)
+      ) {
+        c.status = 'invalidated';
+        c.invalidatedReason = reason;
+        count += 1;
+      }
+    }
+    if (count > 0) saveDatabase(db);
+    return count;
+  },
+
+  findPendingCheckoutForWebhookDetailed: (params: {
+    checkoutId?: string;
+    whopCheckoutConfigId?: string;
+    billingWorkspaceId?: string;
+    communityId?: string;
+    scopeKey?: string;
+    userId?: string;
+    ownerUserId?: string;
+    planId?: string;
+  }): { checkout: PendingCheckout | null; ambiguous: boolean; conflict?: string } => {
+    const db = getDatabase();
+    const nowIso = new Date().toISOString();
+    const list = (db.pendingCheckouts || []).filter(
+      (c) => c.status === 'pending' && c.expiresAt > nowIso
+    );
+    const tenantOk = (c: PendingCheckout): boolean => {
+      if (params.communityId && c.communityId !== params.communityId) return false;
+      if (params.scopeKey && (c.scopeKey || `community:${c.communityId}`) !== params.scopeKey) return false;
+      if (params.ownerUserId && c.ownerUserId && c.ownerUserId !== params.ownerUserId) return false;
+      if (params.planId && c.planId && c.planId !== params.planId) return false;
+      return true;
+    };
+
+    if (params.whopCheckoutConfigId) {
+      const cfgMatches = list.filter((c) => c.whopCheckoutConfigId === params.whopCheckoutConfigId);
+      if (cfgMatches.length > 1) {
+        return { checkout: null, ambiguous: true, conflict: 'Multiple pending checkouts match whopCheckoutConfigId' };
+      }
+      if (cfgMatches.length === 1) {
+        if (!tenantOk(cfgMatches[0])) {
+          return { checkout: null, ambiguous: false, conflict: 'Pending checkout tenant mismatch for whopCheckoutConfigId' };
+        }
+        return { checkout: cfgMatches[0], ambiguous: false };
+      }
+    }
+
+    if (params.checkoutId) {
+      const idMatches = list.filter((c) => c.id === params.checkoutId);
+      if (idMatches.length > 1) {
+        return { checkout: null, ambiguous: true, conflict: 'Multiple pending checkouts match checkoutId' };
+      }
+      if (idMatches.length === 1) {
+        if (!tenantOk(idMatches[0])) {
+          return { checkout: null, ambiguous: false, conflict: 'Pending checkout tenant mismatch for checkoutId' };
+        }
+        return { checkout: idMatches[0], ambiguous: false };
+      }
+    }
+
+    if (params.scopeKey) {
+      const scopeMatches = list.filter(
+        (c) => (c.scopeKey || `community:${c.communityId}`) === params.scopeKey && tenantOk(c)
+      );
+      if (scopeMatches.length === 1) return { checkout: scopeMatches[0], ambiguous: false };
+      if (scopeMatches.length > 1) {
+        return { checkout: null, ambiguous: true, conflict: `Multiple pending checkouts match scopeKey ${params.scopeKey}` };
+      }
+      return { checkout: null, ambiguous: false };
+    }
+
+    if (params.communityId) {
+      const commMatches = list.filter((c) => c.communityId === params.communityId && tenantOk(c));
+      if (commMatches.length === 1) return { checkout: commMatches[0], ambiguous: false };
+      if (commMatches.length > 1) {
+        return { checkout: null, ambiguous: true, conflict: `Multiple pending checkouts match communityId ${params.communityId}` };
+      }
+      return { checkout: null, ambiguous: false };
+    }
+
+    // Only fall back to workspace/user lookup when NO scopeKey/communityId was specified AND strictly 1 candidate exists
+    if (params.billingWorkspaceId) {
+      const wsMatches = list.filter((c) => c.billingWorkspaceId === params.billingWorkspaceId && tenantOk(c));
+      if (wsMatches.length === 1) return { checkout: wsMatches[0], ambiguous: false };
+      if (wsMatches.length > 1) {
+        return { checkout: null, ambiguous: true, conflict: 'Multiple pending checkouts match billingWorkspaceId' };
+      }
+    }
+    if (params.userId) {
+      const userMatches = list.filter(
+        (c) => (c.userId === params.userId || c.ownerUserId === params.userId) && tenantOk(c)
+      );
+      if (userMatches.length === 1) return { checkout: userMatches[0], ambiguous: false };
+      if (userMatches.length > 1) {
+        return { checkout: null, ambiguous: true, conflict: 'Multiple pending checkouts match buyer userId' };
+      }
+    }
+    return { checkout: null, ambiguous: false };
   },
 
   findPendingCheckoutForWebhook: (params: {
@@ -6617,77 +6774,54 @@ export const dbOperations = {
     communityId?: string;
     scopeKey?: string;
     userId?: string;
+    ownerUserId?: string;
     planId?: string;
   }): PendingCheckout | null => {
-    const db = getDatabase();
-    const nowIso = new Date().toISOString();
-    const list = db.pendingCheckouts || [];
-    if (params.whopCheckoutConfigId) {
-      const byCfg = list.find(
-        (c) => c.whopCheckoutConfigId === params.whopCheckoutConfigId && c.status === 'pending' && c.expiresAt > nowIso
-      );
-      if (byCfg) return byCfg;
-    }
-    if (params.checkoutId) {
-      const byId = list.find(
-        (c) => c.id === params.checkoutId && c.status === 'pending' && c.expiresAt > nowIso
-      );
-      if (byId) return byId;
-    }
-    if (params.scopeKey) {
-      const byScope = list.find(
-        (c) => c.scopeKey === params.scopeKey && c.status === 'pending' && c.expiresAt > nowIso
-      );
-      if (byScope) return byScope;
-    }
-    if (params.communityId) {
-      const byComm = list.find(
-        (c) =>
-          c.communityId === params.communityId &&
-          (!params.scopeKey || c.scopeKey === params.scopeKey) &&
-          c.status === 'pending' &&
-          c.expiresAt > nowIso
-      );
-      if (byComm) return byComm;
-    }
-    // Only fall back to workspace/user lookup when unambiguous (exact single pending checkout) and no conflicting scopeKey/communityId was provided
-    if (!params.scopeKey && !params.communityId) {
-      if (params.billingWorkspaceId) {
-        const wsMatches = list.filter(
-          (c) => c.billingWorkspaceId === params.billingWorkspaceId && c.status === 'pending' && c.expiresAt > nowIso
-        );
-        if (wsMatches.length === 1) return wsMatches[0];
-      }
-      if (params.userId) {
-        const userMatches = list.filter(
-          (c) =>
-            (c.userId === params.userId || c.ownerUserId === params.userId) &&
-            c.status === 'pending' &&
-            c.expiresAt > nowIso &&
-            (!params.planId || c.planId === params.planId)
-        );
-        if (userMatches.length === 1) return userMatches[0];
-      }
-    }
-    return null;
+    const res = dbOperations.findPendingCheckoutForWebhookDetailed(params);
+    return res.ambiguous ? null : res.checkout;
   },
 
-  completePendingCheckout: (communityId: string, checkoutId?: string, billingWorkspaceId?: string, scopeKey?: string) => {
+  completePendingCheckout: (communityId: string, checkoutId?: string, billingWorkspaceId?: string, scopeKey?: string): { completedCount: number; completedId?: string } => {
     const db = getDatabase();
-    if (!db.pendingCheckouts) return;
+    if (!db.pendingCheckouts) return { completedCount: 0 };
     const nowIso = new Date().toISOString();
-    db.pendingCheckouts.forEach((c) => {
-      const matches =
-        (checkoutId && c.id === checkoutId) ||
-        (scopeKey && c.scopeKey === scopeKey && c.status === 'pending') ||
-        (!checkoutId && !scopeKey && c.communityId === communityId && !c.scopeKey && c.status === 'pending') ||
-        (!checkoutId && !scopeKey && billingWorkspaceId && c.billingWorkspaceId === billingWorkspaceId && c.status === 'pending');
-      if (matches) {
-        c.status = 'completed';
-        c.completedAt = nowIso;
+
+    if (checkoutId) {
+      const exact = db.pendingCheckouts.find(
+        (c) =>
+          c.id === checkoutId &&
+          c.communityId === communityId &&
+          c.status === 'pending' &&
+          (!scopeKey || (c.scopeKey || `community:${c.communityId}`) === scopeKey)
+      );
+      if (!exact) return { completedCount: 0 };
+      exact.status = 'completed';
+      exact.completedAt = nowIso;
+      saveDatabase(db);
+      return { completedCount: 1, completedId: exact.id };
+    }
+
+    // Never mass-complete all rows sharing scopeKey or billingWorkspaceId!
+    // Complete only when strictly ONE unexpired pending checkout matches the exact tenant+scope.
+    const candidates = db.pendingCheckouts.filter((c) => {
+      if (c.status !== 'pending' || c.expiresAt <= nowIso) return false;
+      if (c.communityId !== communityId) return false;
+      if (scopeKey) {
+        return (c.scopeKey || `community:${c.communityId}`) === scopeKey;
       }
+      if (billingWorkspaceId && c.billingWorkspaceId && c.billingWorkspaceId !== billingWorkspaceId) {
+        return false;
+      }
+      return !c.scopeKey || c.scopeKey === `community:${communityId}`;
     });
-    saveDatabase(db);
+
+    if (candidates.length === 1) {
+      candidates[0].status = 'completed';
+      candidates[0].completedAt = nowIso;
+      saveDatabase(db);
+      return { completedCount: 1, completedId: candidates[0].id };
+    }
+    return { completedCount: 0 };
   },
 
   getOrCreateBillingWorkspace: (ownerUserId: string): BillingWorkspace => {
@@ -6730,7 +6864,7 @@ export const dbOperations = {
       providerPlanId: existingProSub?.providerPlanId,
       amountUsd: existingProSub?.amountUsd ?? 0,
       currency: existingProSub?.currency || 'USD',
-      billingInterval: 'month',
+      billingInterval: existingProSub?.billingInterval || 'unknown',
       currentPeriodStart: existingProSub?.currentPeriodStart || nowIso,
       currentPeriodEnd: periodEnd,
       cancelAtPeriodEnd: existingProSub?.cancelAtPeriodEnd ?? false,
@@ -6777,33 +6911,119 @@ export const dbOperations = {
       platform: 'telegram' | 'discord';
       externalId: string;
       targetCommunityId: string;
+      allowPaidSubscriptionDetach?: boolean;
     }
-  ): { success: boolean; error?: string; community?: Community | null } => {
+  ): {
+    success: boolean;
+    error?: string;
+    code?: string;
+    community?: Community | null;
+    invalidatedCheckouts?: number;
+    detachedSubscriptionId?: string;
+  } => {
     const db = getDatabase();
     const targetComm = (db.communities || []).find((c) => c.id === params.targetCommunityId);
-    if (!targetComm) return { success: false, error: 'Target community not found' };
-    if (targetComm.ownerId !== actorOwnerId) {
-      return { success: false, error: 'Forbidden: Target community belongs to a different owner' };
+    if (!targetComm) return { success: false, code: 'target_not_found', error: 'Target community not found' };
+    if (!targetComm.ownerId || targetComm.ownerId !== actorOwnerId) {
+      return { success: false, code: 'forbidden', error: 'Forbidden: Target community belongs to a different owner' };
     }
 
     const extId = String(params.externalId || '').trim();
-    if (!extId) return { success: false, error: 'Missing external chat or guild ID' };
+    if (!extId) return { success: false, code: 'invalid_external_id', error: 'Missing external chat or guild ID' };
+    const scopeKey = `${params.platform}:${extId}`;
     const nowIso = new Date().toISOString();
 
-    if (params.platform === 'telegram') {
-      const sourceComms = (db.communities || []).filter(
-        (c) =>
+    // PRE-MUTATION VALIDATION: Find all source communities across config, connected arrays, AND communityConnections
+    const connCommunityIds = new Set(
+      (db.communityConnections || [])
+        .filter((cc) => cc.platform === params.platform && cc.externalChatId === extId)
+        .map((cc) => cc.communityId)
+    );
+    const sourceComms = (db.communities || []).filter((c) => {
+      if (connCommunityIds.has(c.id)) return true;
+      if (params.platform === 'telegram') {
+        return (
           c.telegramConfig?.groupId === extId ||
           (c.connectedTelegramGroups || []).some((g) => g.groupId === extId)
-      );
-      if (sourceComms.some((c) => c.ownerId && c.ownerId !== actorOwnerId)) {
-        return { success: false, error: 'Forbidden: Telegram group is owned by a different owner' };
+        );
       }
-      let movedMeta: { groupTitle?: string; channelId?: string; status?: any; permissions?: string[]; botIsAdmin?: boolean; botMembership?: boolean; connectedAt?: string } = {};
-      for (const sc of sourceComms) {
-        if (sc.id === targetComm.id) {
-          continue;
+      return (
+        c.discordConfig?.serverId === extId ||
+        (c.connectedDiscordServers || []).some((s) => s.serverId === extId)
+      );
+    });
+
+    // Reject if ANY source community has missing/empty or mismatched ownerId (fail closed!)
+    if (sourceComms.some((c) => !c.ownerId || c.ownerId !== actorOwnerId)) {
+      return {
+        success: false,
+        code: 'forbidden_source_owner',
+        error: `Forbidden: ${params.platform === 'telegram' ? 'Telegram group' : 'Discord server'} belongs to a different or unverified owner`
+      };
+    }
+
+    const movingFromOtherCommunities = sourceComms.filter((c) => c.id !== targetComm.id);
+    const existingScopedSubs = (db.subscriptions || []).filter(
+      (s) =>
+        (s.scopeKey === scopeKey ||
+          (s.scopePlatform === params.platform && s.scopeExternalId === extId)) &&
+        s.communityId !== targetComm.id
+    );
+    const activePaidSub = existingScopedSubs.find(
+      (s) =>
+        s.tier === 'pro' &&
+        (s.status === 'active' ||
+          s.status === 'past_due' ||
+          (s.status === 'canceled' && Boolean(s.cancelAtPeriodEnd))) &&
+        (!s.currentPeriodEnd || new Date(s.currentPeriodEnd) > new Date())
+    );
+
+    if (activePaidSub && !params.allowPaidSubscriptionDetach) {
+      return {
+        success: false,
+        code: 'active_paid_subscription',
+        error: `Cannot move ${scopeKey} while an active paid Pro subscription (${activePaidSub.id}) is attached to community ${activePaidSub.communityId}. Cancel or explicitly detach the subscription first.`
+      };
+    }
+
+    // No-op safe check when already strictly on target community only
+    if (movingFromOtherCommunities.length === 0 && existingScopedSubs.length === 0) {
+      // Ensure connection is registered on targetComm below without touching billing history
+    }
+
+    // ALL VALIDATIONS PASSED — perform coordinated state updates atomically in memory before single saveDatabase()
+    let invalidatedCheckouts = 0;
+    let detachedSubscriptionId: string | undefined;
+
+    // 1. Invalidate any pending checkouts tied to the old community for this connection
+    if (db.pendingCheckouts && movingFromOtherCommunities.length > 0) {
+      for (const c of db.pendingCheckouts) {
+        if (c.status === 'pending' && c.scopeKey === scopeKey && c.communityId !== targetComm.id) {
+          c.status = 'invalidated';
+          c.invalidatedReason = `connection_moved_to_${targetComm.id}`;
+          invalidatedCheckouts += 1;
         }
+      }
+    }
+
+    // 2. Preserve old tenant's paid subscription & payment history cleanly (NEVER silently transfer a paid sub!)
+    for (const oldSub of existingScopedSubs) {
+      if (oldSub.tier === 'pro' && oldSub === activePaidSub) {
+        oldSub.status = 'suspended';
+        oldSub.lastVerifiedProviderState = `detached_connection_moved_to_${targetComm.id}`;
+        oldSub.updatedAt = nowIso;
+        detachedSubscriptionId = oldSub.id;
+      } else {
+        // Free/expired old mapping gets detached/archived under old community without deleting records
+        oldSub.scopeLabel = `${oldSub.scopeLabel || scopeKey} (moved to ${targetComm.id})`;
+        oldSub.updatedAt = nowIso;
+      }
+    }
+
+    // 3. Move connection metadata from source communities to target community
+    if (params.platform === 'telegram') {
+      let movedMeta: { groupTitle?: string; channelId?: string; status?: any; permissions?: string[]; botIsAdmin?: boolean; botMembership?: boolean; connectedAt?: string } = {};
+      for (const sc of movingFromOtherCommunities) {
         const entry = (sc.connectedTelegramGroups || []).find((g) => g.groupId === extId);
         if (entry) {
           movedMeta = {
@@ -6872,19 +7092,8 @@ export const dbOperations = {
         };
       }
     } else {
-      const sourceComms = (db.communities || []).filter(
-        (c) =>
-          c.discordConfig?.serverId === extId ||
-          (c.connectedDiscordServers || []).some((s) => s.serverId === extId)
-      );
-      if (sourceComms.some((c) => c.ownerId && c.ownerId !== actorOwnerId)) {
-        return { success: false, error: 'Forbidden: Discord server is owned by a different owner' };
-      }
       let movedMeta: { serverName?: string; channelId?: string; status?: any; permissions?: string[]; missingPermissions?: string[]; botPresence?: boolean; connectedAt?: string } = {};
-      for (const sc of sourceComms) {
-        if (sc.id === targetComm.id) {
-          continue;
-        }
+      for (const sc of movingFromOtherCommunities) {
         const entry = (sc.connectedDiscordServers || []).find((s) => s.serverId === extId);
         if (entry) {
           movedMeta = {
@@ -6954,6 +7163,7 @@ export const dbOperations = {
       }
     }
 
+    // 4. Update authoritative communityConnections & externalMemberships
     if (db.communityConnections) {
       for (const cc of db.communityConnections) {
         if (cc.platform === params.platform && cc.externalChatId === extId) {
@@ -6970,16 +7180,34 @@ export const dbOperations = {
       }
     }
 
+    // 5. Re-associate active MAM ledger rows strictly scoped to this connection's scopeKey
+    // (preserves historical payment webhookEvents under the old communityId!)
+    if (db.monthlyActiveMembersLedger && movingFromOtherCommunities.length > 0) {
+      const sourceIdSet = new Set(movingFromOtherCommunities.map((c) => c.id));
+      for (const mam of db.monthlyActiveMembersLedger) {
+        if (mam.scopeKey === scopeKey && (!mam.communityId || sourceIdSet.has(mam.communityId))) {
+          mam.communityId = targetComm.id;
+        }
+      }
+    }
+
     db.auditLogs.unshift({
       id: `aud_move_${Date.now()}`,
       communityId: targetComm.id,
       actorId: actorOwnerId,
       action: 'connection_moved_community',
-      details: `Moved ${params.platform} connection ${extId} to community ${targetComm.name}`,
+      details: `Moved ${params.platform} connection ${extId} to community ${targetComm.name}${
+        invalidatedCheckouts > 0 ? ` (invalidated ${invalidatedCheckouts} pending checkouts)` : ''
+      }${detachedSubscriptionId ? ` (detached paid subscription ${detachedSubscriptionId} on old community)` : ''}`,
       timestamp: nowIso
     });
     saveDatabase(db);
-    return { success: true, community: targetComm };
+    return {
+      success: true,
+      community: targetComm,
+      invalidatedCheckouts,
+      detachedSubscriptionId
+    };
   },
 
   setWorkspaceActiveConnections: (
@@ -6988,76 +7216,111 @@ export const dbOperations = {
       activeTelegramGroupIds?: string[];
       activeDiscordServerIds?: string[];
     }
-  ): { success: boolean; workspace: BillingWorkspace; error?: string } => {
+  ): { success: boolean; workspace: BillingWorkspace; error?: string; limits?: { freeSlots: number; proSlots: number; totalNonProSelected: number } } => {
     const db = getDatabase();
     const ws = dbOperations.getOrCreateBillingWorkspace(ownerUserId);
-    const allConnectedCount = Math.max(100, (db.communities || []).length + 20);
-    const maxTg = allConnectedCount;
-    const maxDc = allConnectedCount;
     const ownedComms = (db.communities || []).filter((c) => c.ownerId === ownerUserId);
+    const ownedCommIds = new Set(ownedComms.map((c) => c.id));
 
-    const allOwnedTgIds = new Set<string>();
-    const allOwnedDcIds = new Set<string>();
+    // Gather all owned active connections from config, connected arrays, AND communityConnections
+    const tgCommMap = new Map<string, string>();
+    const dcCommMap = new Map<string, string>();
     for (const c of ownedComms) {
-      if (c.telegramConfig?.connected && c.telegramConfig.groupId) allOwnedTgIds.add(c.telegramConfig.groupId);
+      if (c.telegramConfig?.connected && c.telegramConfig.groupId) tgCommMap.set(c.telegramConfig.groupId, c.id);
       for (const g of c.connectedTelegramGroups || []) {
-        if (g.groupId) allOwnedTgIds.add(g.groupId);
+        if (g.groupId && g.status !== 'disconnected') tgCommMap.set(g.groupId, c.id);
       }
-      if (c.discordConfig?.connected && c.discordConfig.serverId) allOwnedDcIds.add(c.discordConfig.serverId);
+      if (c.discordConfig?.connected && c.discordConfig.serverId) dcCommMap.set(c.discordConfig.serverId, c.id);
       for (const s of c.connectedDiscordServers || []) {
-        if (s.serverId) allOwnedDcIds.add(s.serverId);
+        if (s.serverId && s.status !== 'disconnected') dcCommMap.set(s.serverId, c.id);
+      }
+    }
+    for (const cc of db.communityConnections || []) {
+      if (!ownedCommIds.has(cc.communityId) || cc.connectionStatus === 'disconnected') continue;
+      if (cc.platform === 'telegram' && cc.externalChatId && !tgCommMap.has(cc.externalChatId)) {
+        tgCommMap.set(cc.externalChatId, cc.communityId);
+      } else if (cc.platform === 'discord' && cc.externalChatId && !dcCommMap.has(cc.externalChatId)) {
+        dcCommMap.set(cc.externalChatId, cc.communityId);
       }
     }
 
-    if (params.activeTelegramGroupIds !== undefined) {
-      const requestedTg = Array.from(
-        new Set(params.activeTelegramGroupIds.map((x) => String(x).trim()).filter(Boolean))
+    const isScopeProActive = (communityId: string, scopeKey: string): boolean => {
+      const sub = (db.subscriptions || []).find(
+        (s) => s.communityId === communityId && s.scopeKey === scopeKey
       );
-      for (const id of requestedTg) {
-        if (!allOwnedTgIds.has(id)) {
-          return { success: false, workspace: ws, error: `Telegram group ${id} is not connected to your workspace` };
+      if (!sub || sub.tier !== 'pro') return false;
+      const validStatus =
+        sub.status === 'active' ||
+        (sub.status === 'canceled' && Boolean(sub.cancelAtPeriodEnd)) ||
+        (sub.status === 'past_due' && Boolean(sub.gracePeriodEnd) && new Date(sub.gracePeriodEnd!) > new Date());
+      if (!validStatus) return false;
+      if (sub.currentPeriodEnd && new Date() > new Date(sub.currentPeriodEnd)) {
+        if (sub.status === 'past_due' && sub.gracePeriodEnd && new Date(sub.gracePeriodEnd) > new Date()) {
+          return true;
         }
+        return false;
       }
-      if (requestedTg.length > maxTg) {
-        return {
-          success: false,
-          workspace: ws,
-          error: `Your current plan allows at most ${maxTg} active Telegram group${maxTg > 1 ? 's' : ''}.`
-        };
+      return true;
+    };
+
+    const nextTg =
+      params.activeTelegramGroupIds !== undefined
+        ? Array.from(new Set(params.activeTelegramGroupIds.map((x) => String(x).trim()).filter(Boolean)))
+        : [...(ws.activeTelegramGroupIds || [])];
+    const nextDc =
+      params.activeDiscordServerIds !== undefined
+        ? Array.from(new Set(params.activeDiscordServerIds.map((x) => String(x).trim()).filter(Boolean)))
+        : [...(ws.activeDiscordServerIds || [])];
+
+    for (const id of nextTg) {
+      if (!tgCommMap.has(id)) {
+        return { success: false, workspace: ws, error: `Telegram group ${id} is not connected to your workspace` };
       }
-      ws.activeTelegramGroupIds = requestedTg;
+    }
+    for (const id of nextDc) {
+      if (!dcCommMap.has(id)) {
+        return { success: false, workspace: ws, error: `Discord server ${id} is not connected to your workspace` };
+      }
     }
 
-    if (params.activeDiscordServerIds !== undefined) {
-      const requestedDc = Array.from(
-        new Set(params.activeDiscordServerIds.map((x) => String(x).trim()).filter(Boolean))
-      );
-      for (const id of requestedDc) {
-        if (!allOwnedDcIds.has(id)) {
-          return { success: false, workspace: ws, error: `Discord server ${id} is not connected to your workspace` };
-        }
-      }
-      if (requestedDc.length > maxDc) {
-        return {
-          success: false,
-          workspace: ws,
-          error: `Your current plan allows at most ${maxDc} active Discord server${maxDc > 1 ? 's' : ''}.`
-        };
-      }
-      ws.activeDiscordServerIds = requestedDc;
+    // Real plan-derived cap: at most MAX_FREE_WORKSPACES_PER_OWNER (1) non-Pro active connection across TG+DC,
+    // plus every connection with its own independent active Pro subscription keeps its own slot.
+    const freeSlots = 1;
+    let proSlots = 0;
+    let totalNonProSelected = 0;
+    for (const id of nextTg) {
+      const cId = tgCommMap.get(id)!;
+      if (isScopeProActive(cId, `telegram:${id}`)) proSlots += 1;
+      else totalNonProSelected += 1;
+    }
+    for (const id of nextDc) {
+      const cId = dcCommMap.get(id)!;
+      if (isScopeProActive(cId, `discord:${id}`)) proSlots += 1;
+      else totalNonProSelected += 1;
     }
 
+    if (totalNonProSelected > freeSlots) {
+      return {
+        success: false,
+        workspace: ws,
+        limits: { freeSlots, proSlots, totalNonProSelected },
+        error: `Free plan limit allows at most ${freeSlots} active Free workspace connection across Telegram and Discord (${totalNonProSelected} selected without an active Pro subscription). Upgrade extra workspaces to Community Pro or keep them paused without deleting data.`
+      };
+    }
+
+    ws.activeTelegramGroupIds = nextTg;
+    ws.activeDiscordServerIds = nextDc;
     ws.updatedAt = new Date().toISOString();
     db.auditLogs.unshift({
       id: `aud_wsconn_${Date.now()}`,
       communityId: ownedComms[0]?.id || 'all',
       actorId: ownerUserId,
       action: 'workspace_active_connections_updated',
-      details: `Updated active workspace connections (TG: ${ws.activeTelegramGroupIds.length}, DC: ${ws.activeDiscordServerIds.length})`,
+      details: `Updated active workspace connections (TG: ${ws.activeTelegramGroupIds.length}, DC: ${ws.activeDiscordServerIds.length}, nonPro: ${totalNonProSelected}/${freeSlots}, pro: ${proSlots})`,
       timestamp: ws.updatedAt
     });
     saveDatabase(db);
-    return { success: true, workspace: ws };
+    return { success: true, workspace: ws, limits: { freeSlots, proSlots, totalNonProSelected } };
   },
 
   getScheduledPosts: (communityId?: string): ScheduledPost[] => {
@@ -7121,52 +7384,192 @@ export const dbOperations = {
   processDueScheduledPosts: async (
     explicitEnv?: CloudflareEnv,
     onlyCommunityId?: string
-  ): Promise<{ processed: number; published: number; failed: number; results: any[] }> => {
+  ): Promise<{
+    processed: number;
+    published: number;
+    partiallyPublished: number;
+    retryScheduled: number;
+    failed: number;
+    results: any[];
+  }> => {
     const db = getDatabase();
-    const now = Date.now();
-    const duePosts = (db.scheduledPosts || []).filter(
-      p =>
-        p.status === 'scheduled' &&
-        new Date(p.scheduledFor).getTime() <= now &&
-        (!onlyCommunityId || p.communityId === onlyCommunityId)
-    );
+    const nowMs = Date.now();
+    const LEASE_MS = 120_000;
+    const claimId = `claim_${nowMs}_${crypto.randomBytes(4).toString('hex')}`;
+
+    // 1. Atomically claim due posts so concurrent workers cannot double-publish the same post
+    const claimed: ScheduledPost[] = [];
+    for (const p of db.scheduledPosts || []) {
+      if (onlyCommunityId && p.communityId !== onlyCommunityId) continue;
+      const isDueScheduled =
+        p.status === 'scheduled' && new Date(p.scheduledFor).getTime() <= nowMs;
+      const isDueRetry =
+        p.status === 'retry_scheduled' &&
+        (!p.nextRetryAt || new Date(p.nextRetryAt).getTime() <= nowMs);
+      const isStaleLease =
+        p.status === 'processing' &&
+        p.processingStartedAt &&
+        nowMs - new Date(p.processingStartedAt).getTime() > LEASE_MS;
+
+      if (isDueScheduled || isDueRetry || isStaleLease) {
+        p.status = 'processing';
+        p.processingStartedAt = new Date(nowMs).toISOString();
+        p.claimId = claimId;
+        p.attempts = (p.attempts || 0) + 1;
+        p.maxAttempts = p.maxAttempts || 3;
+        claimed.push(p);
+      }
+    }
+    if (claimed.length > 0) {
+      saveDatabase(db);
+    }
+
     let published = 0;
+    let partiallyPublished = 0;
+    let retryScheduled = 0;
     let failed = 0;
     const results: any[] = [];
-    for (const post of duePosts) {
+
+    for (const post of claimed) {
+      // Ensure this worker still owns the claim before dispatching
+      if (post.claimId !== claimId) continue;
+
       if (!isCommunityProActive(db, post.communityId, post.scopeKey)) {
         post.status = 'failed';
         post.error = 'Community Pro subscription inactive for this workspace';
+        post.claimId = undefined;
+        post.processingStartedAt = undefined;
         failed++;
+        db.auditLogs.unshift({
+          id: `aud_sch_fail_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          communityId: post.communityId,
+          actorId: post.authorId,
+          action: 'scheduled_post_failed',
+          details: `Scheduled post "${post.title}" failed: ${post.error}`,
+          timestamp: new Date().toISOString()
+        });
         results.push({ id: post.id, status: 'failed', error: post.error });
         continue;
       }
+
       try {
+        const scopedChannels = {
+          inApp: Boolean(post.channels?.inApp ?? true),
+          discord: post.scopeKey?.startsWith('telegram:') ? false : Boolean(post.channels?.discord),
+          telegram: post.scopeKey?.startsWith('discord:') ? false : Boolean(post.channels?.telegram)
+        };
         const ann = await dbOperations.createAnnouncement(
           {
             communityId: post.communityId,
+            scopeKey: post.scopeKey,
             authorId: post.authorId,
             title: post.title,
             message: post.message,
             category: 'update',
             pinned: false,
-            channels: post.channels
+            channels: scopedChannels
           },
           explicitEnv
         );
-        post.status = 'published';
-        post.publishedAt = new Date().toISOString();
-        published++;
-        results.push({ id: post.id, status: 'published', announcementId: ann.id });
+        const ds = ann.deliveryStatus || {};
+        post.deliveryStatus = ds;
+        post.claimId = undefined;
+        post.processingStartedAt = undefined;
+
+        const requested: Array<'inApp' | 'discord' | 'telegram'> = [];
+        if (scopedChannels.inApp) requested.push('inApp');
+        if (scopedChannels.discord) requested.push('discord');
+        if (scopedChannels.telegram) requested.push('telegram');
+
+        const sentCount = requested.filter((ch) => ds[ch] === 'sent').length;
+        const errChannels = requested.filter((ch) => ds[ch] === 'error');
+        const errMsg = [
+          ds.discordError ? `Discord: ${ds.discordError}` : '',
+          ds.telegramError ? `Telegram: ${ds.telegramError}` : ''
+        ]
+          .filter(Boolean)
+          .join('; ');
+
+        if (errChannels.length === 0) {
+          post.status = 'published';
+          post.publishedAt = new Date().toISOString();
+          post.error = undefined;
+          published++;
+          db.auditLogs.unshift({
+            id: `aud_sch_pub_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            communityId: post.communityId,
+            actorId: post.authorId,
+            action: 'scheduled_post_published',
+            details: `Published scheduled post "${post.title}" (${sentCount}/${requested.length} channels sent)`,
+            timestamp: post.publishedAt
+          });
+          results.push({ id: post.id, status: 'published', announcementId: ann.id, deliveryStatus: ds });
+        } else if (sentCount > 0) {
+          post.status = 'partially_published';
+          post.publishedAt = new Date().toISOString();
+          post.error = errMsg || 'One or more target channels failed to deliver';
+          partiallyPublished++;
+          db.auditLogs.unshift({
+            id: `aud_sch_part_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            communityId: post.communityId,
+            actorId: post.authorId,
+            action: 'scheduled_post_partial',
+            details: `Partially published "${post.title}" (${sentCount}/${requested.length}): ${post.error}`,
+            timestamp: post.publishedAt
+          });
+          results.push({
+            id: post.id,
+            status: 'partially_published',
+            announcementId: ann.id,
+            deliveryStatus: ds,
+            error: post.error
+          });
+        } else if ((post.attempts || 1) < (post.maxAttempts || 3)) {
+          const backoffMs = Math.min(30 * 60_000, 60_000 * Math.pow(2, (post.attempts || 1) - 1));
+          post.status = 'retry_scheduled';
+          post.nextRetryAt = new Date(Date.now() + backoffMs).toISOString();
+          post.error = errMsg || 'Delivery failed; retry scheduled';
+          retryScheduled++;
+          results.push({
+            id: post.id,
+            status: 'retry_scheduled',
+            nextRetryAt: post.nextRetryAt,
+            deliveryStatus: ds,
+            error: post.error
+          });
+        } else {
+          post.status = 'failed';
+          post.error = errMsg || 'All delivery attempts failed';
+          failed++;
+          db.auditLogs.unshift({
+            id: `aud_sch_fail_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            communityId: post.communityId,
+            actorId: post.authorId,
+            action: 'scheduled_post_failed',
+            details: `Scheduled post "${post.title}" failed after ${post.attempts} attempts: ${post.error}`,
+            timestamp: new Date().toISOString()
+          });
+          results.push({ id: post.id, status: 'failed', deliveryStatus: ds, error: post.error });
+        }
       } catch (err: any) {
-        post.status = 'failed';
+        post.claimId = undefined;
+        post.processingStartedAt = undefined;
         post.error = err?.message || 'Publish error';
-        failed++;
-        results.push({ id: post.id, status: 'failed', error: post.error });
+        if ((post.attempts || 1) < (post.maxAttempts || 3)) {
+          const backoffMs = Math.min(30 * 60_000, 60_000 * Math.pow(2, (post.attempts || 1) - 1));
+          post.status = 'retry_scheduled';
+          post.nextRetryAt = new Date(Date.now() + backoffMs).toISOString();
+          retryScheduled++;
+          results.push({ id: post.id, status: 'retry_scheduled', nextRetryAt: post.nextRetryAt, error: post.error });
+        } else {
+          post.status = 'failed';
+          failed++;
+          results.push({ id: post.id, status: 'failed', error: post.error });
+        }
       }
     }
-    if (duePosts.length > 0) saveDatabase(db);
-    return { processed: duePosts.length, published, failed, results };
+    if (claimed.length > 0) saveDatabase(db);
+    return { processed: claimed.length, published, partiallyPublished, retryScheduled, failed, results };
   },
 
   getCommunityApiKeys: (communityId: string) => {

@@ -167,14 +167,34 @@ try {
   assert.equal(createRelayChallenge('u_a', { title: 'Ch Three', description: 'Blocked third monthly challenge.' }).ok, false);
   pass('5. Skill Proofs (2/mo), Skill Exchange (1 offer + 1 need), and Challenges (2/mo) enforced');
 
-  // 6. Personal storage metadata cap (10 MB / file, 100 MB / user)
-  assert.equal(registerPersonalFileMeta('u_a', { fileName: 'too_big.zip', sizeBytes: 11 * 1024 * 1024 }).ok, false);
-  const f1 = registerPersonalFileMeta('u_a', { fileName: 'mock1.png', sizeBytes: 6 * 1024 * 1024 });
-  assert.equal(f1.ok, true);
-  assert.equal(getPersonalUsageMetrics('u_a').storageBytes.used, 6 * 1024 * 1024);
-  assert.equal(deletePersonalFileMeta('u_a', f1.file.id).ok, true);
-  assert.equal(getPersonalUsageMetrics('u_a').storageBytes.used, 0);
-  pass('6. Personal storage max file (10 MB) & quota tracking enforced');
+  // 6. Personal storage metadata cap (10 MB / file, 100 MB / user) + fail-closed 503 when storage unconfigured
+  const prevSbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevSbKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSbBucket = process.env.SUPABASE_STORAGE_BUCKET;
+  try {
+    delete process.env.SUPABASE_STORAGE_BUCKET;
+    const unconf = registerPersonalFileMeta('u_a', { fileName: 'mock1.png', sizeBytes: 1024, kind: 'uploaded_file' });
+    assert.equal(unconf.ok, false);
+    assert.equal(unconf.status, 503);
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test.supabase.local';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-key';
+    process.env.SUPABASE_STORAGE_BUCKET = 'personal-files';
+    assert.equal(registerPersonalFileMeta('u_a', { fileName: 'too_big.zip', sizeBytes: 11 * 1024 * 1024, kind: 'uploaded_file' }).ok, false);
+    const f1 = registerPersonalFileMeta('u_a', { fileName: 'mock1.png', sizeBytes: 6 * 1024 * 1024, kind: 'uploaded_file' });
+    assert.equal(f1.ok, true);
+    assert.equal(getPersonalUsageMetrics('u_a').storageBytes.used, 6 * 1024 * 1024);
+    assert.equal(deletePersonalFileMeta('u_a', f1.file.id).ok, true);
+    assert.equal(getPersonalUsageMetrics('u_a').storageBytes.used, 0);
+  } finally {
+    if (prevSbUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = prevSbUrl;
+    else delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    if (prevSbKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSbKey;
+    else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (prevSbBucket !== undefined) process.env.SUPABASE_STORAGE_BUCKET = prevSbBucket;
+    else delete process.env.SUPABASE_STORAGE_BUCKET;
+  }
+  pass('6. Personal storage max file (10 MB), quota tracking, and 503 unconfigured check enforced');
 
   // 7. Entitlement gate (403 even with credits) + atomic reserve/commit/refund, idempotency, never negative
   assert.equal(runPaidPersonalOperation('u_a', 'project_deep_analytics').ok, false); // 0 credits & no entitlement!
@@ -241,7 +261,7 @@ try {
   assert.equal(dupRef.record.status, 'disqualified');
   assert.equal(dupRef.record.disqualificationReason, 'duplicate_identity');
   // 5 real distinct qualified friends (ALL sharing same office IP/device hash — MUST NOT auto-reject!)
-  const baseNow = new Date('2026-12-24T12:00:00Z');
+  const baseNow = new Date();
   for (let i = 1; i <= 5; i += 1) {
     const uid = `u_friend_${i}`;
     makeUser(uid, `Friend ${i}`, `friend${i}@example.com`, 'user', true);
@@ -295,6 +315,10 @@ try {
   // 9. Strict 4-scope separation: Owner B has 1 Free Workspace max, Personal Boost NEVER grants Workspace Pro
   assert.equal(MAX_FREE_WORKSPACES_PER_OWNER, 1);
   const db2 = getDatabase();
+  db2.communities = db2.communities.filter((c) => c.id !== 'comm_b1');
+  if (db2.communityConnections) {
+    db2.communityConnections = db2.communityConnections.filter((cc) => cc.communityId !== 'comm_b1');
+  }
   db2.communities.push({
     id: 'comm_b1',
     name: 'Owner B TG Group',

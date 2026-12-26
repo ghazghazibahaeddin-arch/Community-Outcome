@@ -1312,6 +1312,36 @@
         "allowCrossCommunitySharing": false,
         "shareableRecordIds": []
       }
+    },
+    {
+      "id": "usr_1798319390840_a1e792cd",
+      "name": "Smoke Tester",
+      "email": "smoke_1798319388194@example.com",
+      "avatar": "https://picsum.photos/seed/usr_1798319390840_a1e792cd/200/200",
+      "bio": "Community member focused on collaborative outcomes.",
+      "platformRole": "user",
+      "createdAt": "2026-12-26T21:09:50.953Z",
+      "identities": {},
+      "passport": {
+        "displayName": "Smoke Tester",
+        "biography": "Community member.",
+        "skills": [],
+        "interests": [],
+        "languages": [
+          "English"
+        ],
+        "collaborationPreferences": "Open to community collaborations.",
+        "portfolioLinks": [],
+        "isPublic": true
+      },
+      "privacy": {
+        "showBio": true,
+        "showSkills": true,
+        "showVerifiedOnly": false,
+        "allowDiscovery": true,
+        "allowCrossCommunitySharing": false,
+        "shareableRecordIds": []
+      }
     }
   ],
   "authAccounts": [
@@ -1611,6 +1641,15 @@
       "emailVerified": false,
       "createdAt": "2026-12-13T12:18:03.518Z",
       "updatedAt": "2026-12-13T12:18:03.518Z"
+    },
+    {
+      "id": "usr_1798319390840_a1e792cd",
+      "email": "smoke_1798319388194@example.com",
+      "passwordHash": "6b1f7ac61daddf9ab1039ddd5461c7983ed711504f4f13f5eb9fad9165d307b3656ea1b4ca50ce6a044240c29abc7a4d99c1a4be9015d423393fbf559a353113",
+      "salt": "3c5e8334c8c5ae06c68e4ff6d5cd18cf",
+      "emailVerified": false,
+      "createdAt": "2026-12-26T21:09:50.953Z",
+      "updatedAt": "2026-12-26T21:09:50.953Z"
     }
   ],
   "sessions": [
@@ -1663,6 +1702,19 @@
       "lastActiveAt": "2026-12-13T12:18:07.454Z",
       "expiresAt": "2027-01-12T12:18:07.454Z",
       "absoluteExpiresAt": "2027-03-13T12:18:07.454Z",
+      "userAgent": "node",
+      "ip": "::ffff:127.0.0.1"
+    },
+    {
+      "id": "sess_1798319390960_3556671fbd2c",
+      "tokenHash": "6b6aaa269f433221b33dce6e4acb83c90dfa1cabea89d7623d53c31d6c521a24",
+      "userId": "usr_1798319390840_a1e792cd",
+      "provider": "email",
+      "externalUserId": "smoke_1798319388194@example.com",
+      "createdAt": "2026-12-26T21:09:50.960Z",
+      "lastActiveAt": "2026-12-26T21:09:50.960Z",
+      "expiresAt": "2027-01-25T21:09:50.960Z",
+      "absoluteExpiresAt": "2027-03-26T21:09:50.960Z",
       "userAgent": "node",
       "ip": "::ffff:127.0.0.1"
     }
@@ -7213,6 +7265,54 @@
   ],
   "auditLogs": [
     {
+      "id": "aud_del_1798319926395",
+      "communityId": "all",
+      "actorId": "system_privacy",
+      "action": "account_deleted",
+      "details": "Account usr_1798319904566_35d3f2d1 permanently deleted by user request.",
+      "timestamp": "2026-12-26T21:18:46.395Z"
+    },
+    {
+      "id": "aud_1798319908824_SUP-F8A861",
+      "communityId": "platform",
+      "actorId": "usr_1798319904566_35d3f2d1",
+      "action": "support_ticket_question",
+      "details": "SUP-F8A861: Smoke Check",
+      "timestamp": "2026-12-26T21:18:28.824Z"
+    },
+    {
+      "id": "aud_del_1798319895022",
+      "communityId": "all",
+      "actorId": "system_privacy",
+      "action": "account_deleted",
+      "details": "Account usr_1798319878679_730e4bf9 permanently deleted by user request.",
+      "timestamp": "2026-12-26T21:18:15.022Z"
+    },
+    {
+      "id": "aud_del_1798319465939",
+      "communityId": "all",
+      "actorId": "system_privacy",
+      "action": "account_deleted",
+      "details": "Account usr_1798319460983_35cbb6d9 permanently deleted by user request.",
+      "timestamp": "2026-12-26T21:11:05.939Z"
+    },
+    {
+      "id": "aud_del_1798319442356",
+      "communityId": "all",
+      "actorId": "system_privacy",
+      "action": "account_deleted",
+      "details": "Account usr_1798319441742_4af697cf permanently deleted by user request.",
+      "timestamp": "2026-12-26T21:10:42.356Z"
+    },
+    {
+      "id": "aud_del_1798319422083",
+      "communityId": "all",
+      "actorId": "system_privacy",
+      "action": "account_deleted",
+      "details": "Account usr_1798319410615_8c92cfca permanently deleted by user request.",
+      "timestamp": "2026-12-26T21:10:22.083Z"
+    },
+    {
       "id": "aud_breq_1798033233359",
       "communityId": "comm_1798033233245",
       "actorId": "usr_test_member_pick",
@@ -12569,6 +12669,24 @@
       "activeDiscordServerIds": [],
       "createdAt": "2026-12-21T13:00:02.020Z",
       "updatedAt": "2026-12-21T13:00:02.020Z"
+    },
+    {
+      "id": "ws_usr_1798319904566_35d3f2d1",
+      "ownerUserId": "usr_1798319904566_35d3f2d1",
+      "tier": "free",
+      "status": "active",
+      "provider": "manual",
+      "amountUsd": 0,
+      "currency": "USD",
+      "billingInterval": "month",
+      "currentPeriodStart": "2026-12-26T21:18:31.074Z",
+      "currentPeriodEnd": "2027-12-26T21:18:31.074Z",
+      "cancelAtPeriodEnd": false,
+      "communityMode": "unified",
+      "activeTelegramGroupIds": [],
+      "activeDiscordServerIds": [],
+      "createdAt": "2026-12-26T21:18:31.074Z",
+      "updatedAt": "2026-12-26T21:18:31.074Z"
     }
   ],
   "monthlyActiveMembersLedger": [
@@ -12655,22 +12773,348 @@
   "meetMatches": [],
   "personalLimitsConfigs": [],
   "creditPricingConfigs": [],
-  "personalUsageLedger": [],
+  "personalUsageLedger": [
+    {
+      "id": "pul_1798319894264_0edc7554",
+      "userId": "usr_1798319878679_730e4bf9",
+      "metric": "skill_proof_submissions_monthly",
+      "periodKey": "2026-12",
+      "entityId": "prf_1798319894259_c7d7eb",
+      "idempotencyKey": "proof_submit:prf_1798319894259_c7d7eb",
+      "createdAt": "2026-12-26T21:18:14.264Z"
+    },
+    {
+      "id": "pul_1798319890534_6771e4a7",
+      "userId": "usr_1798319878679_730e4bf9",
+      "metric": "new_open_rooms_monthly",
+      "periodKey": "2026-12",
+      "entityId": "rm_1798319890528_5ecfad",
+      "idempotencyKey": "room_create:rm_1798319890528_5ecfad",
+      "createdAt": "2026-12-26T21:18:10.534Z"
+    },
+    {
+      "id": "pul_1798319465511_3f4947b0",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "metric": "skill_proof_submissions_monthly",
+      "periodKey": "2026-12",
+      "entityId": "prf_1798319465505_812d12",
+      "idempotencyKey": "proof_submit:prf_1798319465505_812d12",
+      "createdAt": "2026-12-26T21:11:05.511Z"
+    },
+    {
+      "id": "pul_1798319461586_3a0ebdc4",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "metric": "new_open_rooms_monthly",
+      "periodKey": "2026-12",
+      "entityId": "rm_1798319461581_3e0e11",
+      "idempotencyKey": "room_create:rm_1798319461581_3e0e11",
+      "createdAt": "2026-12-26T21:11:01.586Z"
+    }
+  ],
   "creditTransactions": [],
   "personalBoosts": [],
   "qualifiedReferrals": [],
   "personalStorageFiles": [],
-  "openProjects": [],
-  "openRooms": [],
-  "skillProofs": [],
+  "openProjects": [
+    {
+      "id": "prj_1798319890477_b50b18",
+      "ownerId": "usr_1798319878679_730e4bf9",
+      "scope": "personal",
+      "title": "Smoke Project",
+      "summary": "Testing live API",
+      "goal": "",
+      "tags": [],
+      "status": "active",
+      "steps": [],
+      "links": [],
+      "progressLog": [],
+      "collaboratorIds": [],
+      "forkCount": 0,
+      "viewCount": 0,
+      "createdAt": "2026-12-26T21:18:10.477Z",
+      "updatedAt": "2026-12-26T21:18:10.477Z"
+    },
+    {
+      "id": "prj_1798319461534_54874e",
+      "ownerId": "usr_1798319460983_35cbb6d9",
+      "scope": "personal",
+      "title": "Smoke Project",
+      "summary": "Testing live API",
+      "goal": "",
+      "tags": [],
+      "status": "active",
+      "steps": [],
+      "links": [],
+      "progressLog": [],
+      "collaboratorIds": [],
+      "forkCount": 0,
+      "viewCount": 0,
+      "createdAt": "2026-12-26T21:11:01.534Z",
+      "updatedAt": "2026-12-26T21:11:01.534Z"
+    },
+    {
+      "id": "prj_1798319442258_bfb96c",
+      "ownerId": "usr_1798319441742_4af697cf",
+      "scope": "personal",
+      "title": "Smoke Project",
+      "summary": "Testing live API",
+      "goal": "",
+      "tags": [],
+      "status": "active",
+      "steps": [],
+      "links": [],
+      "progressLog": [],
+      "collaboratorIds": [],
+      "forkCount": 0,
+      "viewCount": 0,
+      "createdAt": "2026-12-26T21:10:42.258Z",
+      "updatedAt": "2026-12-26T21:10:42.258Z"
+    }
+  ],
+  "openRooms": [
+    {
+      "id": "rm_1798319890528_5ecfad",
+      "ownerId": "usr_1798319878679_730e4bf9",
+      "scope": "public",
+      "type": "help_decide",
+      "title": "Smoke Room",
+      "question": "Which option looks clearer?",
+      "options": [
+        {
+          "id": "opt_1798319890528_637a48",
+          "label": "Option A",
+          "voteCount": 0
+        },
+        {
+          "id": "opt_1798319890528_6ec827",
+          "label": "Option B",
+          "voteCount": 0
+        }
+      ],
+      "votes": [],
+      "responses": [],
+      "allowGuestVote": true,
+      "allowGuestComment": true,
+      "status": "open",
+      "viewCount": 1,
+      "shareClicks": 0,
+      "referredUserIds": [],
+      "createdAt": "2026-12-26T21:18:10.528Z",
+      "updatedAt": "2026-12-26T21:18:10.528Z"
+    },
+    {
+      "id": "rm_1798319461581_3e0e11",
+      "ownerId": "usr_1798319460983_35cbb6d9",
+      "scope": "public",
+      "type": "help_decide",
+      "title": "Smoke Room",
+      "question": "Which option looks clearer?",
+      "options": [
+        {
+          "id": "opt_1798319461581_d6a664",
+          "label": "Option A",
+          "voteCount": 0
+        },
+        {
+          "id": "opt_1798319461581_4ce09b",
+          "label": "Option B",
+          "voteCount": 0
+        }
+      ],
+      "votes": [],
+      "responses": [],
+      "allowGuestVote": true,
+      "allowGuestComment": true,
+      "status": "open",
+      "viewCount": 1,
+      "shareClicks": 0,
+      "referredUserIds": [],
+      "createdAt": "2026-12-26T21:11:01.581Z",
+      "updatedAt": "2026-12-26T21:11:01.581Z"
+    }
+  ],
+  "skillProofs": [
+    {
+      "id": "prf_1798319894259_c7d7eb",
+      "userId": "usr_1798319878679_730e4bf9",
+      "domain": "coding",
+      "skillName": "TypeScript",
+      "title": "Smoke Proof",
+      "explanation": "Testing default private visibility in live API.",
+      "status": "self_declared",
+      "reviews": [],
+      "isPublic": false,
+      "verificationHistory": [],
+      "createdAt": "2026-12-26T21:18:14.259Z",
+      "updatedAt": "2026-12-26T21:18:14.259Z"
+    },
+    {
+      "id": "prf_1798319465505_812d12",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "domain": "coding",
+      "skillName": "TypeScript",
+      "title": "Smoke Proof",
+      "explanation": "Testing default private visibility in live API.",
+      "status": "self_declared",
+      "reviews": [],
+      "isPublic": false,
+      "verificationHistory": [],
+      "createdAt": "2026-12-26T21:11:05.505Z",
+      "updatedAt": "2026-12-26T21:11:05.505Z"
+    }
+  ],
   "skillExchangeListings": [],
   "skillExchangeMatches": [],
   "relayChallenges": [],
-  "feedbackRequests": [],
-  "ideaEntries": [],
+  "feedbackRequests": [
+    {
+      "id": "fbk_1798319894313_f1d92d",
+      "ownerId": "usr_1798319878679_730e4bf9",
+      "scope": "personal",
+      "visibility": "private",
+      "title": "Smoke Feedback",
+      "contextSummary": "",
+      "question": "What can be improved here?",
+      "status": "open",
+      "responses": [],
+      "viewCount": 0,
+      "createdAt": "2026-12-26T21:18:14.313Z",
+      "updatedAt": "2026-12-26T21:18:14.313Z"
+    }
+  ],
+  "ideaEntries": [
+    {
+      "id": "ida_1798319894355_6308c1",
+      "authorId": "usr_1798319878679_730e4bf9",
+      "scope": "personal",
+      "visibility": "private",
+      "kind": "idea",
+      "title": "Smoke Idea",
+      "body": "Private idea smoke test description.",
+      "interests": [],
+      "seekingCollaborators": false,
+      "lineage": [],
+      "forkCount": 0,
+      "viewCount": 0,
+      "createdAt": "2026-12-26T21:18:14.355Z",
+      "updatedAt": "2026-12-26T21:18:14.355Z"
+    }
+  ],
   "focusSprints": [],
   "ownerIntegrationProposals": [],
   "growthEvents": [
+    {
+      "id": "gev_1798319894356_73f207",
+      "userId": "usr_1798319878679_730e4bf9",
+      "event": "idea_created",
+      "entityType": "idea",
+      "entityId": "ida_1798319894355_6308c1",
+      "createdAt": "2026-12-26T21:18:14.356Z"
+    },
+    {
+      "id": "gev_1798319894314_305f06",
+      "userId": "usr_1798319878679_730e4bf9",
+      "event": "feedback_created",
+      "entityType": "feedback",
+      "entityId": "fbk_1798319894313_f1d92d",
+      "createdAt": "2026-12-26T21:18:14.314Z"
+    },
+    {
+      "id": "gev_1798319894259_636ed6",
+      "userId": "usr_1798319878679_730e4bf9",
+      "event": "proof_submitted",
+      "entityType": "proof",
+      "entityId": "prf_1798319894259_c7d7eb",
+      "createdAt": "2026-12-26T21:18:14.260Z"
+    },
+    {
+      "id": "gev_1798319894176_3e7feb",
+      "event": "room_visit",
+      "entityType": "room",
+      "entityId": "rm_1798319890528_5ecfad",
+      "referrerUserId": "usr_1798319878679_730e4bf9",
+      "createdAt": "2026-12-26T21:18:14.176Z"
+    },
+    {
+      "id": "gev_1798319890529_35c728",
+      "userId": "usr_1798319878679_730e4bf9",
+      "event": "room_created",
+      "entityType": "room",
+      "entityId": "rm_1798319890528_5ecfad",
+      "createdAt": "2026-12-26T21:18:10.529Z"
+    },
+    {
+      "id": "gev_1798319890479_0bdcfc",
+      "userId": "usr_1798319878679_730e4bf9",
+      "event": "project_created",
+      "entityType": "project",
+      "entityId": "prj_1798319890477_b50b18",
+      "createdAt": "2026-12-26T21:18:10.479Z"
+    },
+    {
+      "id": "gev_1798319890479_d730f4",
+      "userId": "usr_1798319878679_730e4bf9",
+      "event": "first_meaningful_action",
+      "entityType": "project",
+      "entityId": "prj_1798319890477_b50b18",
+      "createdAt": "2026-12-26T21:18:10.479Z"
+    },
+    {
+      "id": "gev_1798319465506_7ece59",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "event": "proof_submitted",
+      "entityType": "proof",
+      "entityId": "prf_1798319465505_812d12",
+      "createdAt": "2026-12-26T21:11:05.506Z"
+    },
+    {
+      "id": "gev_1798319465393_976456",
+      "event": "room_visit",
+      "entityType": "room",
+      "entityId": "rm_1798319461581_3e0e11",
+      "referrerUserId": "usr_1798319460983_35cbb6d9",
+      "createdAt": "2026-12-26T21:11:05.394Z"
+    },
+    {
+      "id": "gev_1798319461582_fe0617",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "event": "room_created",
+      "entityType": "room",
+      "entityId": "rm_1798319461581_3e0e11",
+      "createdAt": "2026-12-26T21:11:01.582Z"
+    },
+    {
+      "id": "gev_1798319461535_c340f1",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "event": "project_created",
+      "entityType": "project",
+      "entityId": "prj_1798319461534_54874e",
+      "createdAt": "2026-12-26T21:11:01.535Z"
+    },
+    {
+      "id": "gev_1798319461535_bbadcc",
+      "userId": "usr_1798319460983_35cbb6d9",
+      "event": "first_meaningful_action",
+      "entityType": "project",
+      "entityId": "prj_1798319461534_54874e",
+      "createdAt": "2026-12-26T21:11:01.535Z"
+    },
+    {
+      "id": "gev_1798319442260_459cfb",
+      "userId": "usr_1798319441742_4af697cf",
+      "event": "project_created",
+      "entityType": "project",
+      "entityId": "prj_1798319442258_bfb96c",
+      "createdAt": "2026-12-26T21:10:42.260Z"
+    },
+    {
+      "id": "gev_1798319442259_7bf6f6",
+      "userId": "usr_1798319441742_4af697cf",
+      "event": "first_meaningful_action",
+      "entityType": "project",
+      "entityId": "prj_1798319442258_bfb96c",
+      "createdAt": "2026-12-26T21:10:42.260Z"
+    },
     {
       "id": "gev_1798171732438_4f9bbd",
       "event": "room_response",
@@ -12910,6 +13354,35 @@
       "entityId": "rm_1798171732271_81e695",
       "referrerUserId": "u_a",
       "createdAt": "2026-12-25T04:08:52.286Z"
+    }
+  ],
+  "referrals": [
+    {
+      "id": "rec_1798319906749_qvbe",
+      "referralCode": "ref_pla_fzn8eis",
+      "communityId": "platform",
+      "referrerUserId": "usr_1798319904566_35d3f2d1",
+      "targetType": "platform",
+      "convertedUserIds": [],
+      "clicksCount": 1,
+      "conversionsCount": 0,
+      "createdAt": "2026-12-26T21:18:26.749Z",
+      "lastClickedAt": "2026-12-26T21:18:26.832Z"
+    }
+  ],
+  "supportTickets": [
+    {
+      "id": "sup_1798319908820_0acdcc",
+      "referenceCode": "SUP-F8A861",
+      "userId": "usr_1798319904566_35d3f2d1",
+      "name": "Smoke Tester",
+      "email": "smoke_1798319904492@example.com",
+      "category": "question",
+      "subject": "Smoke Check",
+      "message": "Testing support ticket persistence live.",
+      "status": "open",
+      "emailDelivered": false,
+      "createdAt": "2026-12-26T21:18:28.820Z"
     }
   ]
 }

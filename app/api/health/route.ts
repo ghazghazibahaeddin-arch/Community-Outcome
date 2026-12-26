@@ -7,22 +7,40 @@ import { getTelegramOidcClientId } from '@/lib/services/securityConfig';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(_req: NextRequest, _context?: any) {
+export async function GET(req: NextRequest, _context?: any) {
+  const probeParam = (req?.nextUrl?.searchParams?.get('probe') || '').trim().toLowerCase();
+  const isLivenessProbe = probeParam === 'live' || probeParam === 'liveness';
+
   const explicitEnv = _context?.env || _context;
   const env = await resolveRuntimeEnvAsync(explicitEnv);
   const inCloudflareWorker = isCloudflareWorkerRuntime();
   const isProd = env.NODE_ENV === 'production';
 
+  if (isLivenessProbe) {
+    return NextResponse.json(
+      {
+        status: 'alive',
+        probe: 'liveness',
+        environment: isProd ? 'production' : 'development',
+        runtime: inCloudflareWorker ? 'cloudflare-workers' : 'nodejs',
+        timestamp: new Date().toISOString()
+      },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+
   const dbProbe = await probeSupabaseHealth(env);
   const tgClientId = getTelegramOidcClientId(env);
 
-  const productionPersistenceReady = !isProd || !inCloudflareWorker || (dbProbe.configured && dbProbe.connected);
+  const productionPersistenceReady = !isProd || (dbProbe.configured && dbProbe.connected);
   const configuredDbHealthy = !dbProbe.configured || dbProbe.connected;
-  const healthy = productionPersistenceReady && configuredDbHealthy;
+  const schemaReady = !dbProbe.configured || (dbProbe.connected && dbProbe.schema20261201Applied);
+  const healthy = productionPersistenceReady && configuredDbHealthy && schemaReady;
 
   return NextResponse.json(
     {
       status: healthy ? 'ok' : 'degraded',
+      probe: 'readiness',
       environment: isProd ? 'production' : 'development',
       runtime: inCloudflareWorker ? 'cloudflare-workers' : 'nodejs',
       dataMode: dbOperations.getDataMode(),
@@ -33,7 +51,9 @@ export async function GET(_req: NextRequest, _context?: any) {
       supabaseConnected: dbProbe.connected,
       supabaseSchemaReady: dbProbe.schema20261201Applied,
       supabaseLatencyMs: dbProbe.latencyMs ?? null,
-      supabaseError: !healthy || (dbProbe.connected && !dbProbe.schema20261201Applied) ? dbProbe.error || null : null,
+      supabaseError: !healthy || (dbProbe.connected && !dbProbe.schema20261201Applied)
+        ? dbProbe.error || (isProd && !dbProbe.configured ? 'Supabase persistence is required in production.' : null)
+        : null,
       integrations: {
         discordConfigured: Boolean(env.DISCORD_PUBLIC_KEY && env.DISCORD_APPLICATION_ID),
         discordBotTokenConfigured: Boolean(env.DISCORD_BOT_TOKEN),

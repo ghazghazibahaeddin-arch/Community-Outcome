@@ -29,6 +29,7 @@ export interface CloudflareEnv {
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SECRET_KEY?: string;
+  SUPABASE_STORAGE_BUCKET?: string;
 
   // Whop
   WHOP_COMPANY_API_KEY?: string;
@@ -38,8 +39,11 @@ export interface CloudflareEnv {
   WHOP_PRO_PLAN_ID?: string;
   WHOP_PURCHASE_URL?: string;
   WHOP_PRODUCT_URL?: string;
+  WHOP_ALLOW_DIRECT_CHECKOUT?: string;
+  WHOP_ALLOW_LEGACY_WEBHOOK_SIGNATURE?: string;
 
-  // Email & Cron
+  // Outbound Webhook Encryption, Email & Cron
+  WEBHOOK_ENCRYPTION_KEY?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   CRON_SECRET?: string;
@@ -73,6 +77,7 @@ const SECRET_BINDING_KEYS = [
   'WHOP_WEBHOOK_SECRET',
   'WHOP_COMPANY_API_KEY',
   'WHOP_API_KEY',
+  'WEBHOOK_ENCRYPTION_KEY',
   'RESEND_API_KEY',
   'CRON_SECRET'
 ] as const;

@@ -326,7 +326,7 @@ try {
   assert.equal(verifyCommunityEntitlement(commId, 'telegram_group_connect', undefined, { scopeKey: scopeTgB }).allowed, true);
   const secondFreeCheck = verifyCommunityEntitlement(commId, 'telegram_group_connect', undefined, { scopeKey: 'telegram:-1009911099' });
   assert.equal(secondFreeCheck.allowed, false);
-  assert.ok(secondFreeCheck.upgradeUrl && secondFreeCheck.upgradeUrl.includes('custom_scope_key='));
+  assert.ok(secondFreeCheck.upgradeUrl && secondFreeCheck.upgradeUrl.includes('scopeKey='));
   const secondFreeDcCheck = verifyCommunityEntitlement(commId, 'discord_server_connect', undefined, { scopeKey: 'discord:991122334455667788' });
   assert.equal(secondFreeDcCheck.allowed, false);
   pass('13. Max 1 Free workspace per owner enforced; Pro workspaces do NOT grant free extra slots');
@@ -360,7 +360,7 @@ try {
     communityId: commId,
     scopeKey: scopeTgB,
     email: 'iso@example.com',
-    explicitEnv: TEST_ENV
+    explicitEnv: { ...TEST_ENV, WHOP_ALLOW_DIRECT_CHECKOUT: 'true' }
   });
   assert.equal(getCommunitySubscription(commId, scopeTgB).tier, 'free');
   assert.equal(getCommunitySubscription(commId, scopeTgB).status, 'pending_payment');

@@ -525,6 +525,7 @@ export async function recordMonthlyActiveMemberInSupabase(
   alreadyCounted: boolean;
   currentCount: number;
   reason?: string;
+  entryId?: string;
   rpcErrorCode?: string;
   rpcErrorMessage?: string;
 } | null> {
@@ -546,9 +547,21 @@ export async function recordMonthlyActiveMemberInSupabase(
       ...baseArgs,
       p_scope_key: params.scopeKey || null
     });
-    // Rolling-migration compatibility: retry 9-arg signature ONLY if the 10-arg RPC is not yet deployed
+    // NEVER drop scope_key by falling back to the 9-arg RPC when a scoped call is requested!
     if (error && error.code === 'PGRST202') {
-      console.warn('[MAM RPC] 10-arg record_workspace_monthly_active_member not found (PGRST202); retrying legacy 9-arg signature. Apply migration 20261224_consolidated_growth_and_workspace_billing.sql.');
+      if (params.scopeKey) {
+        console.error('[MAM RPC Error]: 10-arg scoped record_workspace_monthly_active_member missing (PGRST202). Refusing to drop scope_key. Apply migration 20261225_canonical_billing_mam_credits_repair.sql.');
+        return {
+          allowed: false,
+          newlyCounted: false,
+          alreadyCounted: false,
+          currentCount: 0,
+          reason: 'mam_scoped_rpc_missing',
+          rpcErrorCode: 'SCOPED_RPC_MISSING',
+          rpcErrorMessage: 'Scoped MAM RPC is not deployed; apply migration 20261225_canonical_billing_mam_credits_repair.sql'
+        };
+      }
+      console.warn('[MAM RPC] 10-arg record_workspace_monthly_active_member not found (PGRST202); retrying legacy 9-arg signature for unscoped call.');
       const legacyRes = await client.rpc('record_workspace_monthly_active_member', baseArgs);
       data = legacyRes.data;
       error = legacyRes.error;
@@ -582,7 +595,8 @@ export async function recordMonthlyActiveMemberInSupabase(
       newlyCounted: Boolean((data as any).newly_counted),
       alreadyCounted: Boolean((data as any).already_counted),
       currentCount: Number((data as any).current_count || 0),
-      reason: (data as any).reason || undefined
+      reason: (data as any).reason || undefined,
+      entryId: (data as any).entry_id ? String((data as any).entry_id) : undefined
     };
   } catch (err: any) {
     console.error('[MAM RPC Exception]:', err?.message || err);
@@ -1083,47 +1097,48 @@ export async function syncDatabaseToSupabase(
     );
 
     // 3f. Core Billing, MAM & Notifications (synced in both 'auth' and 'full' scopes when dirty)
-    // Deduplicate relational subscriptions by community_id to stay compatible with idx_subscriptions_community_unique;
-    // all per-scope rows (discord:<id> / telegram:<id>) persist with full fidelity in full_db_snapshot_v1.
-    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () => {
-      const byCommunity = new Map<string, any>();
-      for (const s of dbData.subscriptions || []) {
-        if (!commIds.has(s.communityId)) continue;
-        const prev = byCommunity.get(s.communityId);
-        const isBaseScope = !s.scopeKey || s.scopeKey === `community:${s.communityId}`;
-        const prevIsBase = prev ? !prev.scopeKey || prev.scopeKey === `community:${prev.communityId}` : false;
-        const shouldReplace =
-          !prev ||
-          (isBaseScope && !prevIsBase) ||
-          (isBaseScope === prevIsBase &&
-            ((s.tier === 'pro' && prev.tier !== 'pro') ||
-              (s.tier === prev.tier && String(s.updatedAt || '') >= String(prev.updatedAt || ''))));
-        if (shouldReplace) {
-          byCommunity.set(s.communityId, s);
-        }
-      }
-      return Array.from(byCommunity.values()).map((s: any) => ({
-        id: s.id,
-        community_id: s.communityId,
-        tier: s.tier || 'free',
-        status: s.status || 'active',
-        provider: s.provider || 'whop',
-        provider_customer_id: s.providerCustomerId || null,
-        provider_subscription_id: s.providerSubscriptionId || null,
-        provider_plan_id: s.providerPlanId || null,
-        current_period_start: s.currentPeriodStart || new Date().toISOString(),
-        current_period_end: s.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
-        cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
-        canceled_at: s.canceledAt || null,
-        amount_usd: s.amountUsd || 0.0,
-        currency: s.currency || 'USD',
-        billing_interval: s.billingInterval || 'month',
-        last_payment_event_id: s.lastPaymentEventId || null,
-        last_payment_at: s.lastPaymentAt || null,
-        created_at: s.createdAt || new Date().toISOString(),
-        updated_at: s.updatedAt || new Date().toISOString()
-      }));
-    });
+    // Persist every per-scope subscription row independently (aligned with 20261226 composite unique index
+    // on (community_id, COALESCE(scope_key, 'community:' || community_id))). Never collapse scopes into 1 row.
+    count += await syncCollectionIfDirty('subscriptions', 'subscriptions', () =>
+      (dbData.subscriptions || [])
+        .filter((s: any) => commIds.has(s.communityId))
+        .map((s: any) => ({
+          id: s.id,
+          community_id: s.communityId,
+          scope_key: s.scopeKey || `community:${s.communityId}`,
+          scope_platform: s.scopePlatform || 'community',
+          scope_external_id: s.scopeExternalId || null,
+          scope_label: s.scopeLabel || null,
+          tier: s.tier || 'free',
+          status: s.status || 'active',
+          provider: s.provider || 'whop',
+          provider_customer_id: s.providerCustomerId || null,
+          provider_subscription_id: s.providerSubscriptionId || null,
+          provider_payment_id: s.providerPaymentId || null,
+          provider_invoice_id: s.providerInvoiceId || null,
+          provider_checkout_config_id: s.providerCheckoutConfigId || null,
+          provider_plan_id: s.providerPlanId || null,
+          last_verified_provider_state: s.lastVerifiedProviderState || null,
+          current_period_start: s.currentPeriodStart || null,
+          current_period_end: s.currentPeriodEnd || null,
+          grace_period_start: s.gracePeriodStart || null,
+          grace_period_end: s.gracePeriodEnd || null,
+          cancel_at_period_end: Boolean(s.cancelAtPeriodEnd),
+          cancel_requested_at: s.cancelRequestedAt || null,
+          provider_canceled_at: s.providerCanceledAt || null,
+          canceled_at: s.canceledAt || null,
+          amount_usd: Number.isFinite(Number(s.amountUsd)) ? Number(s.amountUsd) : 0.0,
+          paid_amount_minor_units: Number.isInteger(s.paidAmountMinorUnits) ? s.paidAmountMinorUnits : null,
+          paid_currency: s.paidCurrency || null,
+          currency: s.currency || '',
+          billing_interval: s.billingInterval || 'unknown',
+          billing_type: s.billingType || null,
+          last_payment_event_id: s.lastPaymentEventId || null,
+          last_payment_at: s.lastPaymentAt || null,
+          created_at: s.createdAt || new Date().toISOString(),
+          updated_at: s.updatedAt || new Date().toISOString()
+        }))
+    );
 
     count += await syncCollectionIfDirty(
       'billingWorkspaces',
@@ -1692,6 +1707,9 @@ export async function syncDatabaseToSupabase(
         .map((p: any) => ({
           id: p.id,
           community_id: p.communityId,
+          scope_key: p.scopeKey || null,
+          scope_platform: p.scopePlatform || null,
+          scope_external_id: p.scopeExternalId || null,
           billing_workspace_id: p.billingWorkspaceId || null,
           owner_user_id: p.ownerUserId || null,
           user_id: p.userId,
@@ -1700,6 +1718,7 @@ export async function syncDatabaseToSupabase(
           checkout_url: p.checkoutUrl,
           whop_checkout_config_id: p.whopCheckoutConfigId || null,
           status: p.status || 'pending',
+          invalidated_reason: p.invalidatedReason || null,
           created_at: p.createdAt || new Date().toISOString(),
           expires_at: p.expiresAt || new Date(Date.now() + 86400000).toISOString(),
           completed_at: p.completedAt || null
@@ -1782,6 +1801,18 @@ export async function syncDatabaseToSupabase(
         event_id: e.eventId,
         event_type: e.eventType,
         community_id: commIds.has(e.communityId) ? e.communityId : null,
+        scope_key: e.scopeKey || null,
+        provider_subscription_id: e.providerSubscriptionId || null,
+        provider_payment_id: e.providerPaymentId || null,
+        provider_invoice_id: e.providerInvoiceId || null,
+        provider_refund_id: e.providerRefundId || null,
+        provider_dispute_id: e.providerDisputeId || null,
+        provider_checkout_config_id: e.providerCheckoutConfigId || null,
+        amount_minor_units: Number.isInteger(e.amountMinorUnits) ? e.amountMinorUnits : null,
+        currency_decimals: Number.isInteger(e.currencyDecimals) ? e.currencyDecimals : null,
+        amount_usd: Number.isFinite(Number(e.amountUsd)) ? Number(e.amountUsd) : null,
+        currency: e.currency || null,
+        payment_status: e.paymentStatus || null,
         payload: e.payload || {},
         processed: Boolean(e.processed),
         processed_at: e.processedAt || new Date().toISOString(),
@@ -2462,16 +2493,27 @@ export async function hydrateDatabaseFromSupabase(
       tier: s.tier || 'free',
       status: s.status || 'active',
       provider: s.provider || 'whop',
-      providerCustomerId: s.provider_customer_id,
-      providerSubscriptionId: s.provider_subscription_id,
-      providerPlanId: s.provider_plan_id,
-      currentPeriodStart: s.current_period_start,
-      currentPeriodEnd: s.current_period_end,
+      providerCustomerId: s.provider_customer_id || undefined,
+      providerSubscriptionId: s.provider_subscription_id || undefined,
+      providerPaymentId: s.provider_payment_id || undefined,
+      providerInvoiceId: s.provider_invoice_id || undefined,
+      providerCheckoutConfigId: s.provider_checkout_config_id || undefined,
+      providerPlanId: s.provider_plan_id || undefined,
+      lastVerifiedProviderState: s.last_verified_provider_state || undefined,
+      currentPeriodStart: s.current_period_start || '',
+      currentPeriodEnd: s.current_period_end || '',
+      gracePeriodStart: s.grace_period_start || undefined,
+      gracePeriodEnd: s.grace_period_end || undefined,
       cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
+      cancelRequestedAt: s.cancel_requested_at || undefined,
+      providerCanceledAt: s.provider_canceled_at || undefined,
       canceledAt: s.canceled_at || undefined,
       amountUsd: Number(s.amount_usd || 0),
-      currency: s.currency || 'USD',
-      billingInterval: s.billing_interval || 'month',
+      paidAmountMinorUnits: s.paid_amount_minor_units !== null && s.paid_amount_minor_units !== undefined ? Number(s.paid_amount_minor_units) : undefined,
+      paidCurrency: s.paid_currency || undefined,
+      currency: s.currency || '',
+      billingInterval: s.billing_interval || 'unknown',
+      billingType: s.billing_type || undefined,
       lastPaymentEventId: s.last_payment_event_id || undefined,
       lastPaymentAt: s.last_payment_at || undefined,
       createdAt: s.created_at,
@@ -2565,7 +2607,23 @@ export async function hydrateDatabaseFromSupabase(
       snapObj?.subscriptions,
       mappedSubscriptions,
       'updatedAt',
-      ['scopeKey', 'scopePlatform', 'scopeExternalId', 'scopeLabel']
+      [
+        'scopeKey',
+        'scopePlatform',
+        'scopeExternalId',
+        'scopeLabel',
+        'providerPaymentId',
+        'providerInvoiceId',
+        'providerCheckoutConfigId',
+        'lastVerifiedProviderState',
+        'gracePeriodStart',
+        'gracePeriodEnd',
+        'cancelRequestedAt',
+        'providerCanceledAt',
+        'paidAmountMinorUnits',
+        'paidCurrency',
+        'billingType'
+      ]
     );
     const mergedBillingWorkspaces = mergePreferNewer(snapObj?.billingWorkspaces, mappedBillingWorkspaces, 'updatedAt');
     const mergedMamLedger = dedupComposite(
@@ -3088,6 +3146,7 @@ export async function hydrateDatabaseFromSupabase(
           checkoutUrl: p.checkout_url,
           whopCheckoutConfigId: p.whop_checkout_config_id || undefined,
           status: p.status || 'pending',
+          invalidatedReason: p.invalidated_reason || undefined,
           createdAt: p.created_at,
           expiresAt: p.expires_at,
           completedAt: p.completed_at || undefined
@@ -3146,6 +3205,18 @@ export async function hydrateDatabaseFromSupabase(
         eventId: e.event_id,
         eventType: e.event_type,
         communityId: e.community_id || undefined,
+        scopeKey: e.scope_key || undefined,
+        providerSubscriptionId: e.provider_subscription_id || undefined,
+        providerPaymentId: e.provider_payment_id || undefined,
+        providerInvoiceId: e.provider_invoice_id || undefined,
+        providerRefundId: e.provider_refund_id || undefined,
+        providerDisputeId: e.provider_dispute_id || undefined,
+        providerCheckoutConfigId: e.provider_checkout_config_id || undefined,
+        amountMinorUnits: e.amount_minor_units !== null && e.amount_minor_units !== undefined ? Number(e.amount_minor_units) : undefined,
+        currencyDecimals: e.currency_decimals !== null && e.currency_decimals !== undefined ? Number(e.currency_decimals) : undefined,
+        amountUsd: e.amount_usd !== null && e.amount_usd !== undefined ? Number(e.amount_usd) : undefined,
+        currency: e.currency || undefined,
+        paymentStatus: e.payment_status || undefined,
         payload: e.payload || {},
         processed: Boolean(e.processed),
         processedAt: e.processed_at || undefined,

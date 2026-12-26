@@ -1,0 +1,1247 @@
+COMMUNITY OUTCOME — FORENSIC CODE AUDIT & ACTUAL REPAIR
+
+Pricing, Workspace Architecture, Whop, Supabase, Growth Features, UI, Security & Full Regression
+
+أنت الآن مسؤول عن مراجعة وإصلاح Community Outcome / Community OS في مستودع المشروع الحالي.
+
+أنا غير راضٍ عن وجود ميزات ناقصة، أو واجهات شكلية، أو تناقضات في الأسعار والمساحات والصلاحيات، أو عمليات تظهر ناجحة دون حفظ صحيح في قاعدة البيانات.
+
+أريد تدقيقاً فعلياً للكود، ثم تنفيذ الإصلاحات.
+
+ممنوع الاكتفاء بكتابة تقرير أو اقتراح خطة أو إضافة واجهات. المطلوب إصلاح التنفيذ الحقيقي.
+
+لا تعِد بناء المشروع من الصفر، ولا تحذف الميزات الصحيحة، ولا تفسد بيانات المستخدمين أو اشتراكاتهم الحالية.
+
+---
+
+1. قواعد التدقيق الإلزامية
+
+افحص جميع الملفات، وليس الملفات الرئيسية فقط.
+
+أنشئ جرداً يشمل:
+
+- جميع "app/**" routes والصفحات.
+- جميع "components/**".
+- جميع "lib/services/**".
+- جميع "lib/db/**".
+- جميع "lib/types/**".
+- جميع ملفات Config.
+- جميع SQL migrations.
+- جميع scripts.
+- جميع الاختبارات.
+- جميع إعدادات Cloudflare.
+- جميع تكاملات Telegram.
+- جميع تكاملات Discord.
+- جميع تكاملات Whop.
+- جميع مسارات النمو الجديدة.
+- جميع أماكن التسعير والفوترة والحدود.
+
+لكل دالة مهمة، تتبع:
+
+1. من أين تبدأ العملية؟
+2. ما الذي يستدعيها؟
+3. من يستطيع استدعاءها؟
+4. ما المدخلات؟
+5. ما التحقق الذي يحدث؟
+6. ما البيانات التي تتغير؟
+7. أين تحفظ؟
+8. هل الحفظ ذري؟
+9. ماذا يحدث عند الفشل؟
+10. ماذا يحدث عند تكرار الطلب؟
+11. هل يوجد API آخر يؤدي الوظيفة نفسها؟
+12. هل الواجهة تعرض النتيجة الصحيحة؟
+
+لا تكتفِ بمراجعة تعريف الدالة دون تتبع جميع Call Sites.
+
+أنشئ Dependency Map للوظائف الحساسة.
+
+ابحث عن:
+
+- الدوال غير المستخدمة.
+- Routes غير المرتبطة بالواجهة.
+- أزرار بلا تنفيذ.
+- مكونات مكررة.
+- شروط متناقضة.
+- متغيرات لا تستخدم.
+- API لا يتحقق من الملكية.
+- قيم احتياطية تخفي فشل الإعداد.
+- أخطاء تزامن.
+- أخطاء تحويل البيانات.
+- بيانات لا تُحذف أو لا تتحدث.
+- جميع حالات الاستخدام غير المنطقية.
+
+صنف الأخطاء حسب:
+
+- CRITICAL.
+- HIGH.
+- MEDIUM.
+- LOW.
+
+لا تغيّر الكود قبل فهم آثار التغيير على كل مستخدمي الوظيفة.
+
+---
+
+2. أصلح نموذج المساحات بالكامل
+
+اعتمد الهيكل التالي:
+
+Personal Space
+
+مساحة واحدة لكل مستخدم، مجانية في وظائفها الأساسية.
+
+تحتوي على:
+
+- Member Passport.
+- Personal Goals.
+- Personal Action Hub.
+- Open Projects.
+- Outcome Portfolio.
+- Skill Proof.
+- Personal Inbox.
+- Discover.
+- Personal Credits.
+- Personal Rewards.
+
+لا تجعلها مرتبطة بـ communityId إلزامي.
+
+Public Platform
+
+المحتوى والأعمال والفرص التي اختار أصحابها نشرها للعامة.
+
+مثل:
+
+- Open Rooms.
+- Challenges.
+- Projects.
+- Ideas.
+- Feedback Requests.
+- Skill Exchange.
+- Public Portfolio.
+- Public Achievement Pages.
+
+هذه ليست Workspace مدفوعة.
+
+Community Workspace
+
+كل Telegram Group أو Discord Server لها Workspace مستقلة.
+
+لكل واحدة:
+
+- workspaceId ثابت.
+- ownerId.
+- platform.
+- externalChatId أو externalGuildId.
+- configuration.
+- members.
+- roles.
+- subscription.
+- billing history.
+- entitlements.
+- usage limits.
+- analytics.
+- audit logs.
+
+لا تستخدم حساب المالك العام مكان معرف Workspace.
+
+لا تجعل اشتراك مجموعة يغطي مجموعة أخرى.
+
+يمكن أن تكون هناك لوحة حساب عامة للمالك تعرض كل مساحاته، لكنها لا تملك صلاحيات الاشتراكات أو حدود الاستخدام الخاصة بها.
+
+---
+
+3. إصلاح التسعير — أولوية حرجة
+
+ابدأ بمراجعة:
+
+- "lib/plans.ts"
+- "lib/services/subscriptionService.ts"
+- "lib/services/paymentService.ts"
+- "app/api/billing/subscription/route.ts"
+- "app/api/webhooks/whop/route.ts"
+- "components/PricingPlansSection.tsx"
+- "lib/db/store.ts"
+- "lib/db/supabase.ts"
+- جميع ملفات الخطط والـ Entitlements والـ MAM.
+
+المشكلة الأولى: السعر الثابت والاحتياطي
+
+في "lib/plans.ts":
+
+- افحص "getWhopCheckoutUrl".
+- افحص "getWhopProPlanId".
+- افحص "WHOP_PRO_CHECKOUT_URL".
+- افحص "WHOP_PRO_PRODUCT_URL".
+- افحص "PRO_PLAN_PRICE_USD".
+
+أزل اعتماد الشراء على:
+
+- Hardcoded Whop Plan IDs.
+- Hardcoded Checkout URLs.
+- "$15" غير الموثق.
+- أي سعر احتياطي يقدم للعميل كأنه سعر فعلي.
+
+لا تستخدم سعراً افتراضياً إذا فشل Whop API.
+
+عند غياب السعر الموثوق:
+
+- لا تنشئ Checkout.
+- لا تعرض زر دفع فعالاً.
+- اعرض أن الخطة غير متاحة للشراء مؤقتاً.
+- سجل سبب فشل جلب السعر.
+- لا تفعّل أي Entitlement.
+
+إذا نجح Whop API ولكن عاد بدون مبلغ أو عملة أو فترة دفع صالحة، لا تستخدم السعر الثابت وتصفه بأنه Live.
+
+المشكلة الثانية: Whop Plan Catalog
+
+أنشئ كتالوج خطط مركزياً يستخدمه كل النظام.
+
+لكل خطة:
+
+- platform.
+- tier.
+- planId.
+- productId عند الحاجة.
+- priceId أو variantId وفق التكامل الفعلي.
+- amount.
+- currency.
+- billingType.
+- billingInterval.
+- entitlements.
+- quotas.
+- checkoutAvailability.
+
+يجب أن تكون هناك مطابقة صحيحة بين:
+Telegram Workspace plan
+وDiscord Workspace plan.
+
+استخدم معرفات Whop الموجودة بالفعل إن كانت موثقة.
+
+لا تخترع معرفات أو أسعاراً جديدة.
+
+لا تستخدم معرف Pro واحداً لجميع أنواع المساحات إذا كان هذا لا يتوافق مع منتجات Whop الحقيقية.
+
+المشكلة الثالثة: Billing Period & Currency
+
+أصلح حساب وعرض الأسعار.
+
+لا تسمّ المبلغ "priceMonthlyUsd" إذا كان:
+
+- بعملة غير USD.
+- One-Time.
+- سنوياً.
+- بفترة مختلفة.
+
+تعامل مع المبلغ والعملة والوحدة والفترة كحقول مستقلة.
+
+احفظ المبلغ بوحدة دقيقة غير ملتبسة، مثل minor currency units إن كان مزود الدفع يعيدها بهذه الصيغة، أو نموذج موثق آخر.
+
+لا تفترض أن كل مبلغ يساوي سنتات، ولا أن كل رقم صحيح أكبر من قيمة معينة يعني أنه بالسنتات.
+
+لا تعتبر EUR أو GBP دولاراً.
+
+لا تعرض "/mo" لخطة One-Time.
+
+يجب أن تطابق الفاتورة والواجهة وCheckout السعر والفترة والعملة نفسها.
+
+المشكلة الرابعة: توحيد كل واجهات الأسعار
+
+وحّد السعر والميزات والحدود في مصدر واحد.
+
+يجب أن تستخدمه:
+
+- Pricing Page.
+- Feature Comparison.
+- Owner Workspace.
+- Checkout Summary.
+- Billing Page.
+- Subscription APIs.
+- Webhook.
+- Entitlement Checks.
+
+صحح التعارض الموجود في PricingPlansSection:
+
+- إزالة الوعد بأن كل مجموعة وخادم Free إذا كانت السياسة تسمح بمساحة Free واحدة فقط لكل مالك.
+- تصحيح وصف Pro الذي يوحي بأن اشتراكاً واحداً يغطي عدة مجموعات.
+- عدم عرض شهرياً إذا كانت الخطة بفترة مختلفة.
+- عدم إظهار Live Price إذا كان المبلغ احتياطياً.
+- عدم إظهار ميزات Premium غير مرتبطة فعلياً بخطة.
+- عدم عرض سعر واحد لجميع منصات وخطط مختلفة دون إثبات.
+
+---
+
+4. أصلح التناقض بين Free Workspace والربط والدفع
+
+يوجد حالياً:
+
+- UI توحي بأن كل مجموعة أو خادم يحصل على Free Workspace.
+- Backend يفرض Free Workspace واحدة للمالك.
+- Checkout يشترط اتصال المجموعة أو الخادم مسبقاً.
+- بوابة الربط يمكن أن ترفض إنشاء Workspace إضافية بسبب حد Free.
+
+صحح هذا التناقض.
+
+سياسة المنتج المطلوبة:
+
+كل مجموعة Telegram أو خادم Discord يجب أن يكون له Workspace مستقلة، واشتراك مستقل إذا اختيرت له خطة مدفوعة.
+
+حافظ على سياسة Free الحالية إذا كانت المعتمدة:
+
+- مساحة مجانية واحدة لكل مالك.
+- كل مساحة إضافية تحتاج اشتراكها الخاص.
+
+لكن لا تجعل المالك يدخل في حلقة لا يستطيع فيها:
+إنشاء المساحة → ربطها → شراء الاشتراك → تفعيلها.
+
+أنشئ حالات Workspace واضحة:
+
+- draft.
+- pending_connection.
+- pending_owner_approval.
+- pending_payment.
+- active.
+- suspended.
+- expired.
+- disconnected.
+
+اسمح بإنشاء Draft Workspace للمجموعة الإضافية بعد إثبات سلطة ربطها.
+
+يمكن إتمام خطوات ربط البوت والتحقق الأولي وتجهيز Checkout قبل تفعيل جميع مزايا المساحة.
+
+لا تسمح باستخدام ميزات Pro قبل وصول الدفع الموثوق.
+
+لا تجعل إنشاء Draft Workspace يمنح Free Entitlement غير مستحق.
+
+Workspace Switcher
+
+عند التبديل:
+
+- تتغير بيانات المساحة المحددة.
+- تبقى الاشتراكات منفصلة.
+- لا يحدث Checkout.
+- لا تنتقل Entitlements.
+- لا تنتقل حصص الاستخدام.
+- لا تختلط بيانات المجتمعات.
+
+اجعل تغيير Workspace إجراء Navigation فقط.
+
+---
+
+5. أزل الاشتراك العالمي المتداخل
+
+راجع:
+
+- "getOwnerBillingWorkspace".
+- "refreshWorkspaceAggregateTier".
+- "hasOwnerActiveProSubscription".
+- "getCommunityEntitlements".
+- "verifyCommunityEntitlement".
+- "createWhopCheckoutSession".
+
+المشكلة أن الكود يحتفظ بـ Billing Workspace عامة بمعرف "ws_${ownerUserId}"، بينما الاشتراكات مفصولة حسب "scopeKey".
+
+أعد تصميم العلاقة بحيث:
+
+- لكل Workspace معرف ثابت.
+- لكل Workspace اشتراكها.
+- كل Checkout مرتبط بـ workspaceId المستهدفة.
+- كل Webhook يطابق Workspace واحدة.
+- كل Entitlement يستخرج من اشتراك Workspace المحددة.
+- لا يستطيع اشتراك Pro من مساحة واحدة رفع مستوى أخرى.
+
+يمكن الاحتفاظ بحساب المالك ككيان إداري يجمع المساحات، لكن لا تستخدم اشتراكه الإجمالي لفتح الميزات.
+
+لا تسمح بوجود "isPro" عالمي.
+
+---
+
+6. أصلح إنشاء Checkout وWhop Webhooks
+
+في "createWhopCheckoutSession":
+
+- تحقق من صحة Workspace قبل الدفع.
+- تحقق من مالكها.
+- تحقق من المنصة والمعرف الخارجي.
+- استخدم Product/Plan الصحيح.
+- أنشئ Pending Checkout مستقلاً.
+- خزّن Workspace ID نفسها.
+- خزّن scopeKey للتوافق عند الحاجة.
+- اربط checkout_id وprovider metadata.
+- لا تستخدم Billing Workspace المالك كبديل عن Workspace المستهدفة.
+
+ممنوع Silent Direct Checkout Fallback.
+
+إذا فشل "checkoutConfigurations.create"، لا تحول العميل إلى رابط دفع عام لا نضمن ربطه بالمساحة.
+
+إما:
+
+- استخدام Direct Checkout موثق ويدعم تمرير وحفظ البيانات اللازمة لربط الدفع.
+- أو إيقاف Checkout وإظهار خطأ إعداد واضح.
+
+لا تقبل دفعة لا تستطيع مطابقتها بمساحة عمل واحدة محددة.
+
+Webhook Security
+
+راجع معيار Whop الحالي في وثائقه الرسمية.
+
+تحقق من:
+
+- Raw Request Body.
+- توقيع Webhook.
+- Webhook ID.
+- Timestamp.
+- Signature Version.
+- Replay Protection.
+- Idempotency.
+- Scope Matching.
+- Owner Matching.
+- Provider Subscription ID.
+
+لا تقبل توقيعات بديلة أضعف من معيار Whop دون وجود توافق موثق وإعداد مستقل.
+
+لا تسمح بوضع تشغيل سحابي غير Production بأن يقبل Webhooks غير موقعة بسبب غياب NODE_ENV.
+
+اختبارات التطوير يجب أن تستخدم Mock/Secret اختبارياً صريحاً، وليس مساراً يفتح Webhook غير موقّع.
+
+Event Ordering
+
+أصلح ترتيب الأحداث.
+
+المشكلة الموجودة أن Refund/Dispute مستثناة من تجاهل الحدث القديم.
+
+لا تجعل حدث Refund قديماً من اشتراك سابق يلغي اشتراكاً أحدث.
+
+اربط الأحداث بـ:
+
+- providerSubscriptionId.
+- transaction/purchase ID.
+- Workspace ID.
+- eventId.
+- event timestamp الحقيقي.
+
+تعامل مع الأحداث المتأخرة وفق دورة الاشتراك الصحيحة.
+
+لا تجعل تاريخ استلام الحدث بديلاً صامتاً عن تاريخ الحدث التجاري.
+
+Currency & Billing Period
+
+أزل "amountUsd" إذا كانت القيمة ليست USD فعلية.
+
+افصل:
+
+- amount.
+- currency.
+- amount_minor.
+- billing_type.
+- billing_interval.
+- period_start.
+- period_end.
+
+لا تفترض دائماً أن الاشتراك شهري.
+
+لا تجعل انتهاء فترة اشتراك سنوية أو one-time بعد 31 يوماً.
+
+لا تستخدم تخميناً زمنياً لتاريخ التجديد عند وجود بيانات Whop يجب أن تحدده.
+
+إذا كانت المعلومات ناقصة، لا تضع تاريخاً مضللاً.
+
+Past Due / Refund / Dispute
+
+عرّف سياسة واضحة:
+
+- grace period.
+- failed payment.
+- past_due.
+- cancellation at period end.
+- refund.
+- charge dispute.
+- expired.
+
+لا تترك "past_due" فعالاً دون سياسة محددة.
+
+لا تُرجع Pro إلى Free بسبب حدث قديم.
+
+ولا تسمح لـ Refund/Dispute قديم أن يفسد حالة اشتراك جديد.
+
+Legacy Gumroad
+
+راجع "/api/webhooks/gumroad".
+
+إذا لم يعد Gumroad مزود دفع معتمداً، امنع استخدامه كمسار غير محمي لتفعيل الاشتراك.
+
+إذا بقي مدعوماً، يجب أن يطبق نفس:
+
+- Workspace Mapping.
+- Owner Validation.
+- Idempotency.
+- Event Ordering.
+- Refund Policy.
+- Subscription Isolation.
+
+---
+
+7. أصلح Supabase ومصدر البيانات
+
+هذا من أهم أجزاء المشروع.
+
+راجع "lib/db/supabase.ts" وجميع migrations.
+
+المشكلات المكتشفة:
+
+1. المزامنة لا تحذف الصفوف القديمة عندما تصبح مجموعة البيانات فارغة.
+2. بعض جداول النمو والاقتصاد الشخصي موجودة في Migration لكن الكود لا يستعملها كجداول مستقلة.
+3. بيانات عدة نطاقات اشتراك تختزل إلى صف واحد لكل Community في Relational Sync.
+4. Full Snapshot يحتفظ ببقية البيانات، وهذا يصنع مصدرين مختلفين للحقيقة.
+5. عمليات إعادة كتابة الحالة كاملة معرضة لفقدان تحديث متزامن.
+6. اختلاف ترتيب وحالات الحذف والتحديث يمكن أن يعيد سجلات قديمة.
+
+المطلوب:
+
+Canonical Data Source
+
+حدد مصدراً واحداً للحقيقة لكل Domain.
+
+يفضل أن تكون السجلات التي تحتاج:
+
+- Queries.
+- Constraints.
+- Idempotency.
+- Atomic Writes.
+- Transactions.
+- Unique Identity.
+
+محفوظة في جداولها العلائقية الحقيقية.
+
+لا تترك الجداول المنشأة في Migration غير مستخدمة بينما يحتفظ Snapshot بكل شيء وحده.
+
+يمكن استخدام Snapshot مؤقتاً لأجزاء Legacy غير مهاجرة، بشرط عدم وجود سجلين متعارضين للمعلومة نفسها.
+
+Atomic Writes
+
+نفّذ RPC أو SQL transactions للعمليات الحساسة.
+
+خصوصاً:
+
+- MAM.
+- Credits.
+- Referrals.
+- Workspace Creation.
+- Checkout.
+- Skill Exchange.
+- Open Room Votes.
+- Challenge Join.
+- Quotas.
+- Subscription Entitlement Updates.
+
+Delete Synchronization
+
+عند حذف بيانات:
+
+- احذفها فعلياً من الجدول الصحيح.
+- أو استخدم Tombstone واضحاً.
+- لا تكتفِ بتغيير Digest.
+
+اختبر الحالة عندما يصبح الجدول فارغاً بالكامل.
+
+Concurrent Worker Requests
+
+لا تعتمد على نسخة in-memory من قاعدة البيانات ثم استبدال Snapshot كامل.
+
+استخدم تغييرات ذرية ومقيّدة بالمعرف والنسخة.
+
+امنع:
+
+- Lost Updates.
+- Duplicate Writes.
+- Out-of-order Overwrites.
+- Quota Races.
+- Credit Overspending.
+
+RLS
+
+راجع جميع Policies.
+
+إذا كان Service Role يتجاوز RLS، فيجب أن تكون جميع APIs محمية بالتحقق الخادمي من الملكية والعضوية والصلاحية.
+
+لا تعرض Service Role Key في المتصفح.
+
+---
+
+8. أصلح MAM لكل Workspace
+
+راجع:
+
+- "getOwnerBillingWorkspace".
+- "getScopedMamCount".
+- "recordMonthlyActiveMemberInSupabase".
+- "record_workspace_monthly_active_member".
+- "monthly_active_members_ledger".
+- كل استدعاءات MAM من الويب وTelegram وDiscord.
+
+المشكلة الحالية:
+
+- RPC يستخدم billing workspace العامة للمالك.
+- Scope Key موجود في الجدول والقيد الفريد.
+- العد والبحث لا يطابقان Scope في كل العمليات.
+
+المطلوب:
+
+كل Telegram Group وكل Discord Server له MAM Ledger مستقل.
+
+المعرف الذي يمرر إلى RPC يجب أن يكون معرف Workspace الصحيحة.
+
+إذا كان العضو نفسه مرتبطاً بـ Web وTelegram وDiscord ضمن Workspace واحدة، يجب أن يحتسب مرة واحدة وفق الهوية الموحدة.
+
+لكن إذا كان الشخص في Workspace أخرى، لا تستخدم عضويته أو دفعه لتغطية المساحة الجديدة.
+
+اجعل:
+
+- Identity Deduplication.
+- Workspace Scope.
+- Month Key.
+- Owner Exemption.
+- Max MAM.
+- Unique Constraint.
+
+متطابقة في جميع الأنظمة.
+
+اختبر 5 طلبات متزامنة قرب الحد، وتأكد من عدم السماح بأكثر من العدد المقرر.
+
+لا تحذف بيانات عندما يصل المجتمع إلى الحد.
+
+---
+
+9. أصلح ميزات النمو الجديدة حسب الأخطاء المكتشفة
+
+راجع "growthEngineService.ts" وجميع API Callers في "app/api/growth" و"app/api/public/growth".
+
+A. Open Projects
+
+في "createOpenProject":
+
+- تحقق من وجود Community عند scope=community.
+- تحقق من أن المنشئ Owner أو Member مخول وفق سياسة الإنشاء.
+- لا تقبل communityId من العميل دون تحقق.
+- عند تغيير Scope في "updateOpenProject" عالج communityId.
+- لا تسمح بتحويل مشروع خاص إلى عام دون موافقة صريحة.
+- لا تسمح للزائر بالوصول إلى مشروع خاص.
+- طبّق الحد المجاني بطريقة ذرية.
+
+B. Open Rooms
+
+في "createOpenRoom":
+
+- صحح التعامل مع Scope.
+- لا تحول community إلى public.
+- حدد الخصوصية بوضوح.
+- اجعل Guest Actions اختيارية وواضحة.
+- طبق حدود الغرف ذرياً.
+- امنع التصويت المكرر.
+- افصل حسابات المستخدمين المسجلين عن الزوار.
+
+لا تعتمد على IP وحده كمعرف للضيف.
+
+استخدم Signed Opaque Guest Cookie وRate Limits مناسبة، مع مراعاة عدة أشخاص خلف IP واحد.
+
+لا تدّعِ منع التكرار المطلق للزوار دون هوية موثوقة.
+
+C. Public Views & Sharing
+
+لا تحتسب كل GET أو Open Graph Preview على أنه View حقيقي.
+
+افصل:
+
+- Page Load.
+- Unique Human View.
+- Share Click.
+- Conversion.
+- Referral Signup.
+
+أضف Deduplication وBot Filtering.
+
+لا يستطيع المستخدم زيادة shareClicks آلاف المرات بطلب API متكرر.
+
+D. Skill Proof Lab
+
+غيّر الافتراضي إلى Private.
+
+لا تجعل إثبات المهارة عاماً إلا بموافقة العضو.
+
+أصلح Review Eligibility:
+
+- لا يستطيع المستخدم مراجعة أدلته.
+- لا يمكن لمجموعة حسابات وهمية توثيق مهارة.
+- ضع شروطاً لموثوقية المراجع.
+- امنع تضارب المصالح والتواطؤ.
+- Peer Reviewed ليست نفسها Verified.
+- Verified تتطلب إثباتاً وسياسة اعتماد معتمدة.
+- حفظ verification history.
+
+لا تمنح الثقة اعتماداً على عدد التقييمات فقط.
+
+E. Skill Exchange
+
+تحقق من:
+
+- نوع Offer وNeed.
+- ملكية "counterListingId".
+- أن العنصرين نشطان.
+- توافق النطاق والخصوصية.
+- تكرار Proposal.
+- أهلية قبول العرض.
+
+لا تسمح بتسجيل "Need" على أنه "Offer".
+
+اجعل إكمال التعاون يتطلب تأكيد الطرفين أو آلية قرار موثقة.
+
+لا تنفذ جزءاً من العملية قبل التأكد من جميع شروطها.
+
+إذا تم طلب إضافة التعاون إلى Contribution Ledger:
+
+- تحقق من المجتمع.
+- تحقق من عضوية الطرف.
+- تحقق من الصلاحية.
+- نفذ التسجيل ذرياً.
+
+لا تنشئ Portfolio عامة دون اختيار المستخدم.
+
+F. Challenge Relay
+
+- طبق حد إنشاء التحديات على Fork أيضاً أو صمم حد Remix مستقل معلن.
+- لا تسمح بتقديم نتيجة لتجاوز المشاركة الشهرية.
+- تحقق من انتهاء التحدي فعلياً.
+- لا تسجل مشاركاً مرتين.
+- إذا فشل Skill Proof المطلوب، لا تتجاهل الفشل دون إخبار المستخدم.
+- لا تجعل Promote to Skill Proof يؤكد حالة Verified.
+- احتفظ بعلاقة الأصل والنسخة.
+- حافظ على نسبة الفضل.
+
+G. Feedback Link
+
+- لا تجعل كل الطلبات Public تلقائياً.
+- أضف private/unlisted/public.
+- تحقق من ملكية المشاريع والغرف والأدلة المرتبطة.
+- لا تسمح بربط Feedback بطلب خاص لشخص آخر.
+- امنع الردود المزعجة والتكرارية.
+- تحقق من صلاحية مالك الطلب لإغلاقه أو اختيار أفضل رد.
+
+H. Idea Garden
+
+- لا تنشر الأفكار علناً تلقائياً دون موافقة.
+- تحقق من أن المصدر Public قبل Fork.
+- تحقق من صحة المصدر قبل Contribution.
+- احفظ Attribution.
+- امنع Spam والنسخ المضلل.
+- أضف إعدادات خصوصية صحيحة.
+
+---
+
+10. أصلح Credits والحدود والمكافآت
+
+راجع "personalEconomyService.ts" بالكامل.
+
+Free Limits
+
+حافظ على حدود Free Personal الحالية ما لم يثبت خطأ تكلفتها:
+
+- 3 مشاريع نشطة.
+- غرفتان شهرياً.
+- غرفتان نشطتان.
+- 30 رد لكل غرفة.
+- تحديان منشآن شهرياً.
+- 10 مشاركات في التحديات.
+- عرض Skill Exchange واحد وطلب واحد.
+- 5 مقترحات شهرياً.
+- دليلان للمهارات شهرياً.
+- Weekly Story مرة أسبوعياً.
+- تخزين 100 MB.
+- أقصى ملف 10 MB.
+
+اجعل الأعداد مركزية وقابلة للتعديل من الإدارة.
+
+لا تجعل هذه الحدود نصوصاً ثابتة في الواجهة.
+
+Atomic Usage Ledger
+
+لا تجعل Check ثم Save ثم Record عمليات منفصلة.
+
+كل إنشاء أو مشاركة محدودة يجب أن:
+
+1. تتحقق من الحد.
+2. تسجل الاستخدام.
+3. تنشئ العنصر.
+
+داخل Transaction أو RPC ذرية.
+
+امنع تجاوز الحد بسبب الطلبات المتزامنة.
+
+Credits
+
+افصل بين:
+
+- Feature Access.
+- Usage Limits.
+- Credit Balance.
+
+الاشتراك يفتح الميزات.
+
+الحدود تحدد الكمية.
+
+Credits تدفع فقط عمليات مكلفة فعلياً.
+
+لا تفرض Credits على:
+
+- فتح صفحة.
+- مشاهدة Portfolio.
+- Focus Sprint المحلي.
+- مشاركة رابط.
+- التصويت العادي.
+- كتابة تعليق عادي.
+
+راجع العمليات الحالية:
+
+- project_deep_analytics.
+- skill_proof_readiness_audit.
+- weekly_story_full_export.
+
+تحقق من قيمتها الحقيقية والتكلفة التي تستهلكها.
+
+إذا كانت حسابات محلية بسيطة، فلا تفرض عليها Credits دون فائدة مبررة للمستخدم.
+
+لا تخترع خدمات AI أو عمليات مكلفة لتبرير الرصيد.
+
+Credits Atomic Ledger
+
+انقل إدارة الرصيد من JSON arrays إلى عملية ذرية تمنع:
+
+- الرصيد السالب.
+- الخصم المزدوج.
+- صرف الرصيد مرتين.
+- تنفيذ عملية بعد Refund.
+- تلاعب التكلفة من المتصفح.
+
+إذا فشلت العملية:
+
+- أعد الرصيد.
+- احتفظ بسجل Refund.
+- لا تسمح بإعادة تنفيذ نفس Idempotency Key مجاناً.
+
+Referral Reward
+
+حافظ على مكافأة دعوة خمسة مستخدمين حقيقيين:
+
+- 5 Qualified Referrals.
+- 7 أيام Personal Boost.
+- 100 Promotional Credits.
+- 20 Credit يومياً.
+- 60 يوماً Cooldown.
+
+لكن أصلح:
+
+- منح Boost المتزامن.
+- منح Credits بعد Boost دون ضمان نجاح العمليتين معاً.
+- إعادة استخدام الإحالة.
+- احتساب حسابات وهمية.
+- Qualification دون إثبات Action حقيقي.
+- الانتهاء والتصفير.
+- تكرار المكافأة.
+- التلاعب بمعرف الداعي.
+
+لا تجعل Referral Reward تفتح Workspace Pro.
+
+لا تجعل Personal Boost يمنح API أو Automation أو ميزات المالك.
+
+لا تجعل Credits صالحة لشراء Workspace Subscription أو تغطية MAM.
+
+---
+
+11. أصلح التخزين الشخصي
+
+راجع Storage Routes ومزود التخزين.
+
+إذا كان النظام يسجل metadata فقط:
+
+- لا تعرضه كخدمة رفع ملفات مكتملة.
+- نفذ عملية رفع حقيقية إلى Storage Provider المعتمد.
+- تحقق من المالك.
+- تحقق من MIME Type وحجم الملف.
+- امنع الملفات غير المسموحة.
+- استخدم Signed Upload/Download URLs عند الحاجة.
+- احسب استهلاك التخزين من الملفات الفعلية.
+- احذف الملفات من التخزين عند حذف السجل وفق السياسة.
+- امنع تسجيل URL خارجي عشوائي كأنه ملف مرفوع ضمن حصة النظام.
+
+لا تَعِد المستخدم بـ100MB Storage حتى توجد عملية رفع وتخزين فعلية.
+
+---
+
+12. أصلح واجهة المستخدم بالكامل
+
+راجع كل صفحات المالك والعضو والصفحات العامة وMini App.
+
+أصلح:
+
+- تكرار الميزات.
+- تكرار صفحات Billing.
+- التنقل المتكرر.
+- أزرار غير عاملة.
+- الرسائل المتناقضة.
+- Empty States.
+- أسماء المستخدمين الوهمية.
+- البريد الداخلي.
+- حالات Connected/Not Linked.
+- التبديل بين المساحات.
+- اختيار المجتمع.
+- عرض الاشتراك.
+- عرض الأسعار.
+- حالات الدفع.
+- رسائل الخطأ.
+- RTL/LTR.
+- Mobile UI.
+
+Member Workspace
+
+يجب أن تعرض القيمة الشخصية حتى دون مجتمع:
+
+- My Next Move.
+- My Projects.
+- Open Rooms.
+- Challenges.
+- Skill Exchange.
+- Skill Proof.
+- Portfolio.
+- Goals.
+- Inbox.
+- Discover.
+- My Communities.
+
+Owner Workspace
+
+يجب أن تبدأ بـ Workspace Switcher.
+
+كل بيانات الإدارة والاشتراك والحدود تتغير عند اختيار المساحة.
+
+لا تعرض بيانات مجموعة أخرى.
+
+Pricing UI
+
+كل خطة تعرض:
+
+- سعر موثق.
+- عملة.
+- دورة دفع.
+- اسم Workspace.
+- الميزات المشمولة.
+- الحدود.
+- حالة الدفع.
+- موعد التجديد.
+- ما يحدث عند الإلغاء.
+
+لا تعرض سعراً احتياطياً كأنه مباشر.
+
+لا تعرض خطة قابلة للشراء إذا كان Checkout غير صالح.
+
+---
+
+13. إزالة التكرار وإصلاح منطق التنقل
+
+راجع:
+
+- OwnerWorkspace.
+- MemberWorkspace.
+- Modules.
+- CommunityConnectionCenter.
+- Connected Accounts.
+- PricingPlansSection.
+- Header.
+- Mini App.
+
+حدد:
+
+- المكونات المكررة.
+- الأزرار المتكررة.
+- الوظائف التي تفتح الصفحة نفسها من أكثر من مكان.
+- صفحات Modules التي لا تضيف وظيفة جديدة.
+- مسارات المطور المعروضة للمالك العادي.
+- عناصر التجربة التجريبية التي لا تناسب الإنتاج.
+
+لا تحذف الميزة؛ وحّد مكان الوصول إليها.
+
+يجب أن يفهم المستخدم أين هو:
+
+- Personal Space.
+- Public Platform.
+- Community Workspace.
+
+---
+
+14. اختبارات التكامل الإلزامية
+
+لا أقبل اختبار وجود ملف أو API فقط.
+
+اختبر السيناريوهات الكاملة.
+
+Billing
+
+1. ينشئ المالك Workspace Telegram جديدة.
+2. يتم التحقق من المجموعة.
+3. يرى خطة وسعراً صحيحين.
+4. ينشأ Checkout مرتبط بها.
+5. يصل Webhook موثوق.
+6. تتفعل المجموعة نفسها.
+7. لا تتفعل أي مجموعة أخرى.
+8. يعرض Billing التاريخ والسعر الصحيحين.
+9. يبدّل المالك إلى Workspace أخرى دون Checkout.
+10. ينشئ اشتراكاً مستقلاً للمساحة الثانية.
+11. إلغاء الأولى لا يلغي الثانية.
+12. فشل الدفع لا يفتح Premium.
+13. Refund قديم لا يضر باشتراك أحدث.
+14. Webhook مكرر لا يكرر العملية.
+
+كرر السيناريو مع Discord.
+
+MAM
+
+اختبر:
+
+- عضو مرتبط عبر Web وTelegram داخل Workspace واحدة يحتسب مرة واحدة.
+- العضو نفسه داخل Workspace أخرى يحتسب وفق حصة تلك المساحة.
+- الطلبات المتزامنة لا تتجاوز الحد.
+- المالك يعفى وفق السياسة.
+- انتهاء الاشتراك لا يحذف سجلات MAM.
+
+Growth
+
+اختبر:
+
+- إنشاء Open Room.
+- زائر يفتح الرابط.
+- تصويت.
+- منع التصويت المكرر.
+- استجابة Feedback.
+- Fork.
+- Challenge Submission.
+- Skill Proof.
+- Skill Review.
+- Skill Exchange.
+- قبول التعاون.
+- تأكيد الطرفين.
+- تسجيل النتيجة.
+- إنشاء Weekly Story.
+
+Security
+
+اختبر:
+
+- Anonymous Visitor.
+- Guest.
+- Member.
+- Moderator.
+- Admin.
+- Owner.
+- Platform Admin.
+
+اختبر تغيير:
+
+- workspaceId.
+- communityId.
+- ownerId.
+- scopeKey.
+- userId.
+
+يجب ألا يمنح أي تغيير وصولاً غير مصرح به.
+
+---
+
+15. اختبارات البناء والبيئة
+
+المتغيرات السرية تم إعدادها مسبقاً في Cloudflare Workers وPages.
+
+لا تطلب مني إدخالها مرة أخرى.
+
+تحقق من أن:
+
+- أسماء Runtime bindings صحيحة.
+- كل Route يحصل على البيئة الصحيحة.
+- لا يعتمد الإنتاج على process.env غير المضمون.
+- لا يظهر Secret في logs.
+- لا يوجد fallback يخفي فشل التكامل.
+- فشل Supabase يمنع إعلان نجاح كتابة دائمة.
+
+في بيئة التطوير:
+
+- ثبت Dependencies باستخدام Lockfile.
+- نفذ Build.
+- نفذ TypeScript.
+- نفذ Lint.
+- نفذ جميع الاختبارات.
+- أصلح الأخطاء الفعلية.
+- لا تعدّل الاختبارات لتصبح خضراء بطريقة تخفي العيوب.
+
+لا تنفذ Deploy إنتاجياً من دون إذن.
+
+---
+
+16. قواعد السلامة أثناء الإصلاح
+
+قبل أي Migration:
+
+- افحص البيانات الحالية.
+- راجع القيود.
+- افحص التكرارات.
+- أنشئ Migration رجعية قدر الإمكان.
+- اختبرها على قاعدة منفصلة.
+- أنشئ خطة Rollback.
+
+لا تحذف:
+
+- اشتراكات.
+- مساحات.
+- مجتمعات.
+- مستخدمين.
+- إنجازات.
+- مساهمات.
+- Credits.
+- Payment History.
+
+لا تفعل Premium يدوياً.
+
+لا تنقل اشتراكاً إلى Workspace أخرى بسبب تشابه الاسم.
+
+لا تربط مجموعة باسمها بدلاً من معرفها الخارجي.
+
+لا تخترع أسعاراً أو معرفات Whop.
+
+---
+
+17. التقرير النهائي — مطلوب أدلة وليس ادعاءات
+
+أنشئ ملفاً واضحاً بعنوان "AUDIT_AND_REPAIR_REPORT.md".
+
+يجب أن يحتوي على:
+
+A. Full File Inventory
+
+الملفات التي تمت مراجعتها، والملفات التي لم تتم مراجعتها وأسباب ذلك.
+
+B. Critical Bugs
+
+كل خطأ مع:
+
+- اسم الملف.
+- رقم السطر قبل التعديل.
+- السبب.
+- الأثر.
+- الإصلاح.
+
+C. Pricing Audit
+
+- السعر الذي كان يعرض.
+- السعر الفعلي الذي تم التحقق منه.
+- العملة.
+- دورة الدفع.
+- Whop IDs.
+- الخطط الناقصة.
+- Checkout Errors.
+- Entitlement Errors.
+
+D. Workspace Audit
+
+- كيف كانت المساحات القديمة.
+- كيف أصبحت.
+- كيف انتقلت بياناتها.
+- كيف تم فصل الاشتراكات.
+- نتائج اختبار Switcher.
+
+E. Supabase Audit
+
+- الجداول المستخدمة فعلياً.
+- الجداول غير المستخدمة.
+- Snapshot Dependencies.
+- Migration Changes.
+- Atomic Operations.
+- RLS Results.
+
+F. Feature Matrix
+
+لكل ميزة:
+
+- UI.
+- Backend.
+- Database.
+- Permissions.
+- Billing.
+- Personal/Public/Community Scope.
+- Test Evidence.
+- Final Status.
+
+G. Integration Results
+
+جداول مستقلة:
+
+- Telegram.
+- Mini App.
+- Discord.
+- Supabase.
+- Whop.
+- Cloudflare.
+
+حدد إن كان الاختبار:
+
+- Static.
+- Mock.
+- Local Integration.
+- Sandbox.
+- Live Read-Only.
+- Live End-to-End.
+
+H. Unresolved Issues
+
+اكتب كل شيء بقي ناقصاً، ولا تخفِ فشل أي اختبار.
+
+I. Production Decision
+
+اختر:
+
+- READY FOR PRODUCTION.
+- READY WITH DOCUMENTED LIMITATIONS.
+- NOT READY FOR PRODUCTION.
+
+لا تعلن READY لمجرد نجاح TypeScript.
+
+---
+
+18. طريقة التنفيذ
+
+ابدأ الآن بمراجعة المشروع كاملاً.
+
+لا تتوقف عند كتابة خطة.
+
+اعمل بالترتيب:
+
+1. توثيق كل الأخطاء المكتشفة.
+2. إصلاح مصادر التسعير والخطط.
+3. إصلاح Billing Workspace Mapping.
+4. إصلاح Checkout وWebhook.
+5. إصلاح MAM والحدود.
+6. إصلاح Supabase Source of Truth.
+7. إصلاح Credits والـ Referral.
+8. إصلاح Open Projects وOpen Rooms.
+9. إصلاح Skill Proof وSkill Exchange.
+10. إصلاح Challenge Relay وFeedback وIdea Garden.
+11. إصلاح واجهات المالك والعضو.
+12. ربط كل الميزات القديمة والجديدة.
+13. تنفيذ الاختبارات.
+14. إصلاح جميع Regression Bugs.
+
+لا تعيد كتابة المشروع بلا سبب.
+
+لا تترك نصف ميزة.
+
+لا تعرض زر Feature غير مكتملة على أنها جاهزة.
+
+لا تجعل الاختبارات مجرد محاكاة لنجاح العملية.
+
+معيار النجاح: كل زر ينفذ عملية صحيحة، وكل عملية تحفظ بيانات صحيحة، وكل عملية تتحقق من الصلاحيات، وكل اشتراك يفتح Workspace واحدة فقط، وكل سعر يطابق Whop، وكل حد لا يمكن تجاوزه بالتزامن أو بتغيير معرفات الطلبات، وكل ميزة لها تدفق كامل من الواجهة إلى قاعدة البيانات والعودة.
+
+ابدأ التنفيذ الفعلي الآن.

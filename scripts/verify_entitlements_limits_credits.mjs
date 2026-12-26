@@ -250,7 +250,11 @@ try {
   pass('8. Failed operation automatically refunds reserved Credits');
 
   // Scenario 9: Expired Boost reverts user to Free without deleting projects/rooms/files
-  const fileRes = registerPersonalFileMeta('u_ent_boost', { fileName: 'keep-me.pdf', sizeBytes: 1024 });
+  const fileRes = registerPersonalFileMeta('u_ent_boost', {
+    fileName: 'keep-me.pdf',
+    url: 'https://example.com/keep-me.pdf',
+    kind: 'external_link'
+  });
   assert.equal(fileRes.ok, true);
   createOpenProject('u_ent_boost', { title: 'Boost Era Project', scope: 'personal' });
   const after8d = new Date(now.getTime() + 8 * 86400_000);

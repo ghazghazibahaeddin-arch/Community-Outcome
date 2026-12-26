@@ -21,9 +21,9 @@ async function handleScheduledExecution(req: NextRequest, _context?: any) {
       if (!bearer || !safeEqualSecret(bearer, cronSecret)) {
         return NextResponse.json({ success: false, error: 'Unauthorized cron execution token' }, { status: 401 });
       }
-    } else if (env.NODE_ENV === 'production') {
+    } else if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
       return NextResponse.json(
-        { success: false, error: 'CRON_SECRET is not configured in production environment' },
+        { success: false, error: 'CRON_SECRET is not configured in this environment' },
         { status: 503 }
       );
     } else {

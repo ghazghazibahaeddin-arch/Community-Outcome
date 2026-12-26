@@ -414,7 +414,7 @@ export function getPersonalUsageMetrics(userId: string, now: Date = new Date()):
   const weeklyStoryUsed = ledgerCount('weekly_story_weekly', weekKey);
 
   const storageBytesUsed = db.personalStorageFiles!
-    .filter((f) => f.userId === userId)
+    .filter((f) => f.userId === userId && f.kind !== 'external_link')
     .reduce((sum, f) => sum + Math.max(0, Number(f.sizeBytes) || 0), 0);
 
   return {
@@ -540,24 +540,75 @@ export function checkPersonalQuota(
 // ---------------------------------------------------------------------------
 // 6. PERSONAL STORAGE METADATA (10 MB / file, 100 MB / user)
 // ---------------------------------------------------------------------------
+export function isPersonalStorageBackendConfigured(): boolean {
+  const bucket = typeof process !== 'undefined' ? String(process.env?.SUPABASE_STORAGE_BUCKET || '').trim() : '';
+  const url = typeof process !== 'undefined' ? String(process.env?.NEXT_PUBLIC_SUPABASE_URL || process.env?.SUPABASE_URL || '').trim() : '';
+  const key = typeof process !== 'undefined' ? String(process.env?.SUPABASE_SERVICE_ROLE_KEY || process.env?.SUPABASE_SECRET_KEY || '').trim() : '';
+  return Boolean(bucket && url && key);
+}
+
 export function registerPersonalFileMeta(
   userId: string,
-  input: { fileName: string; mimeType?: string; sizeBytes: number; url?: string; projectId?: string }
-): { ok: true; file: PersonalStorageFileMeta; storage: QuotaMetricSummary } | { ok: false; error: string; status: number } {
+  input: {
+    fileName: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    url?: string;
+    projectId?: string;
+    kind?: 'external_link' | 'uploaded_file';
+  }
+):
+  | { ok: true; file: PersonalStorageFileMeta; storage: QuotaMetricSummary }
+  | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureEconomyArrays(db);
   const fileName = String(input.fileName || '').trim().slice(0, 160);
-  if (!fileName) return { ok: false, error: 'File name is required.', status: 400 };
+  if (!fileName) return { ok: false, error: 'File name is required.', status: 400, code: 'invalid_file_name' };
+
+  const kind: 'external_link' | 'uploaded_file' =
+    input.kind || (input.url ? 'external_link' : 'uploaded_file');
+
+  if (kind === 'external_link') {
+    if (!input.url || !isValidHttpUrl(input.url)) {
+      return { ok: false, error: 'External link must be a valid http/https URL.', status: 400, code: 'invalid_url' };
+    }
+    const file: PersonalStorageFileMeta = {
+      id: makeId('pfile'),
+      userId,
+      projectId: input.projectId ? String(input.projectId).trim().slice(0, 100) : undefined,
+      fileName,
+      mimeType: String(input.mimeType || 'text/uri-list').trim().slice(0, 100),
+      sizeBytes: 0,
+      kind: 'external_link',
+      storageBackend: 'external',
+      url: String(input.url).trim().slice(0, 500),
+      createdAt: new Date().toISOString()
+    };
+    db.personalStorageFiles!.unshift(file);
+    saveDatabase(db);
+    return { ok: true, file, storage: getPersonalUsageMetrics(userId).storageBytes };
+  }
+
+  // Binary upload metadata requires a configured object storage backend (never fake local/URL upload storage).
+  if (!isPersonalStorageBackendConfigured()) {
+    return {
+      ok: false,
+      code: 'storage_not_configured',
+      status: 503,
+      error: 'Binary file upload storage is not configured on this server. Save an external link (kind: "external_link") instead, or configure SUPABASE_STORAGE_BUCKET.'
+    };
+  }
+
   const sizeBytes = Math.floor(Number(input.sizeBytes));
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
-    return { ok: false, error: 'File sizeBytes must be a positive integer.', status: 400 };
+    return { ok: false, error: 'File sizeBytes must be a positive integer.', status: 400, code: 'invalid_file_size' };
   }
   if (input.url && !isValidHttpUrl(input.url)) {
-    return { ok: false, error: 'File URL must be a valid http/https URL.', status: 400 };
+    return { ok: false, error: 'File URL must be a valid http/https URL.', status: 400, code: 'invalid_url' };
   }
   const quota = checkPersonalQuota(userId, 'personal_storage_bytes', { bytesToAdd: sizeBytes });
   if (!quota.ok) {
-    return { ok: false, error: quota.error, status: 429 };
+    return { ok: false, error: quota.error, status: 429, code: 'quota_exceeded' };
   }
   const file: PersonalStorageFileMeta = {
     id: makeId('pfile'),
@@ -566,6 +617,8 @@ export function registerPersonalFileMeta(
     fileName,
     mimeType: String(input.mimeType || 'application/octet-stream').trim().slice(0, 100),
     sizeBytes,
+    kind: 'uploaded_file',
+    storageBackend: 'supabase_storage',
     url: input.url ? String(input.url).trim().slice(0, 500) : undefined,
     createdAt: new Date().toISOString()
   };
@@ -1109,17 +1162,32 @@ export function grantCredits(input: {
   relatedAction?: string;
   meta?: Record<string, any>;
   now?: Date;
-}): { ok: true; transaction: CreditTransaction; duplicate: boolean } | { ok: false; error: string } {
+}): { ok: true; transaction: CreditTransaction; duplicate: boolean } | { ok: false; error: string; code?: 'invalid_amount' | 'idempotency_conflict' | 'user_not_found' } {
   const db = getDatabase();
   ensureEconomyArrays(db);
   const amt = Math.floor(Number(input.amount));
   if (!Number.isFinite(amt) || amt <= 0) {
-    return { ok: false, error: 'Credit grant amount must be a positive integer.' };
+    return { ok: false, code: 'invalid_amount', error: 'Credit grant amount must be a positive integer.' };
   }
   const existing = db.creditTransactions!.find((t) => t.idempotencyKey === input.idempotencyKey);
-  if (existing) return { ok: true, transaction: existing, duplicate: true };
+  if (existing) {
+    const sameBinding =
+      existing.userId === input.userId &&
+      existing.type === 'grant' &&
+      existing.amount === amt &&
+      existing.source === input.source &&
+      (existing.relatedAction || '') === (input.relatedAction || '');
+    if (!sameBinding) {
+      return {
+        ok: false,
+        code: 'idempotency_conflict',
+        error: 'Idempotency key is already bound to a different user, amount, source, or action.'
+      };
+    }
+    return { ok: true, transaction: existing, duplicate: true };
+  }
   if (!db.users.some((u) => u.id === input.userId)) {
-    return { ok: false, error: 'Recipient user not found.' };
+    return { ok: false, code: 'user_not_found', error: 'Recipient user not found.' };
   }
   const nowIso = (input.now || new Date()).toISOString();
   const tx: CreditTransaction = {
@@ -1258,7 +1326,8 @@ export function commitCreditReservation(reservationId: string, now: Date = new D
   const tx = db.creditTransactions!.find((t) => t.id === reservationId);
   if (!tx) return null;
   if (tx.type === 'commit' && tx.status === 'committed') return tx;
-  if (tx.type !== 'reserve' || tx.status !== 'reserved') return tx;
+  // Never silently pretend a refunded, expired, or grant transaction was committed!
+  if (tx.type !== 'reserve' || tx.status !== 'reserved') return null;
   tx.type = 'commit';
   tx.status = 'committed';
   tx.updatedAt = now.toISOString();
@@ -1275,19 +1344,18 @@ export function refundCreditReservation(
   ensureEconomyArrays(db);
   const tx = db.creditTransactions!.find((t) => t.id === reservationId);
   if (!tx) return null;
-  if (tx.status === 'refunded') return tx;
+  // Only reserve/commit rows may be refunded; reject grants, expirations, and refund rows!
+  if (tx.type !== 'reserve' && tx.type !== 'commit') return null;
+  const refundKey = `refund:${tx.id}`;
+  const existingRefund = db.creditTransactions!.find((t) => t.idempotencyKey === refundKey);
+  if (existingRefund) return existingRefund;
+  if (tx.status === 'refunded') return null;
+
   const nowIso = now.toISOString();
   const refundAmount = Math.abs(tx.amount);
   tx.status = 'refunded';
   tx.updatedAt = nowIso;
   tx.meta = { ...(tx.meta || {}), refundReason: reason };
-
-  const refundKey = `refund:${tx.id}`;
-  const existingRefund = db.creditTransactions!.find((t) => t.idempotencyKey === refundKey);
-  if (existingRefund) {
-    saveDatabase(db);
-    return existingRefund;
-  }
 
   const refundEntry: CreditTransaction = {
     id: makeId('ctx'),
@@ -1533,10 +1601,17 @@ export function runPaidPersonalOperation(
     }
 
     const committed = commitCreditReservation(reserve.reservation.id, now);
-    if (committed) {
-      committed.meta = { ...(committed.meta || {}), cachedResult: result };
-      saveDatabase(getDatabase());
+    if (!committed) {
+      return {
+        ok: false,
+        code: 'reservation_commit_failed',
+        error: 'Could not finalize credit reservation because it is no longer in a reserved state.',
+        status: 409,
+        wallet: getCreditWalletSummary(userId, now)
+      };
     }
+    committed.meta = { ...(committed.meta || {}), cachedResult: result };
+    saveDatabase(getDatabase());
     return {
       ok: true,
       operation,
@@ -1783,16 +1858,10 @@ export function tryGrantReferralBoost(
     status: 'active',
     rewardCycleId: cycleId
   };
-  db.personalBoosts!.unshift(boost);
-  for (const r of selected) {
-    r.rewardCycleId = cycleId;
-    r.updatedAt = now.toISOString();
-  }
-  saveDatabase(db);
 
-  // Grant 100 promotional credits expiring at boost.expiresAt (20/day spend cap, non-cash, no Workspace Pro bleed)
+  // Atomically verify & grant promotional credits BEFORE finalizing referral consumption and boost activation!
   if (cfg.referralRewardCredits > 0) {
-    grantCredits({
+    const grantRes = grantCredits({
       userId: referrerUserId,
       amount: cfg.referralRewardCredits,
       source: 'referral_reward',
@@ -1803,7 +1872,19 @@ export function tryGrantReferralBoost(
       meta: { boostId: boost.id, cycleId, dailyCreditLimit: cfg.boostDailySpendLimit },
       now
     });
+    if (!grantRes.ok) {
+      return { granted: false, reason: `credit_grant_failed:${grantRes.code || grantRes.error}` };
+    }
   }
+
+  if (!db.personalBoosts!.some((b) => b.rewardCycleId === cycleId)) {
+    db.personalBoosts!.unshift(boost);
+  }
+  for (const r of selected) {
+    r.rewardCycleId = cycleId;
+    r.updatedAt = now.toISOString();
+  }
+  saveDatabase(db);
   return { granted: true, boost };
 }
 
@@ -1924,6 +2005,7 @@ export function getPersonalEconomySnapshot(userId: string, now: Date = new Date(
     wallet,
     referrals,
     files,
+    storageBackendConfigured: isPersonalStorageBackendConfigured(),
     scopes: {
       personal: 'personal_space_free_with_editable_limits',
       public: 'public_platform_free_with_rate_limits',

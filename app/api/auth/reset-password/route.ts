@@ -35,7 +35,16 @@ export async function POST(req: NextRequest, _context?: any) {
     if (!result.success) {
       return NextResponse.json({ success: false, error: result.error }, { status: 400 });
     }
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: persistRes.error || 'Unable to save password reset and revoke prior sessions. Please try again.'
+        },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

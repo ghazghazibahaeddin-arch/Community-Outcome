@@ -1,0 +1,955 @@
+COMMUNITY OUTCOME — FULL CODEBASE REPAIR ORDER
+
+Mandatory implementation, not an audit report
+
+You are operating on the actual Community Outcome repository.
+
+Your task is to inspect, repair, and verify the implementation directly. Do not merely describe problems. Do not return a list of recommendations and stop. Do not ask me questions, request clarification, or wait for approval.
+
+You are authorized to make the necessary code changes, add or modify tests, add forward-only database migrations, refactor inconsistent logic, and update UI/API/database integrations.
+
+The project is a multi-tenant SaaS with:
+
+- Telegram bots and Telegram Mini App
+- Discord bot and OAuth integration
+- Multiple independent community workspaces
+- Free and Pro subscriptions
+- Whop checkout, subscriptions, payment webhooks, cancellations, refunds and renewals
+- Monthly Active Members (MAM) tracking and limits
+- Personal credits, usage quotas, referral rewards and boosts
+- Workspace-level entitlements and connection management
+
+The most important requirement is correctness across the complete data flow. A feature is not fixed merely because its UI looks correct. Its database state, API behavior, webhook handling, bot behavior, entitlement enforcement, and tests must agree.
+
+---
+
+1. NON-NEGOTIABLE EXECUTION RULES
+
+1. Do not ask questions. Make reasonable engineering decisions from the existing product behavior, code, types, configuration, migrations, and UI copy.
+2. Do not stop after the audit. Implement the fixes.
+3. Do not replace real functionality with mocks, placeholders, hardcoded success states, fake data, or disabled buttons.
+4. Do not conceal an error by swallowing it and returning a successful response.
+5. Do not silently fall back to another tenant, community, workspace, subscription, or billing scope.
+6. Do not invent a price, payment amount, currency, billing interval, subscription end date, provider ID, MAM count, or successful payment state.
+7. Do not make a feature look active in the UI when its corresponding server-side behavior is not actually active.
+8. Do not trust client-submitted prices, plan names, entitlements, MAM counts, account IDs, owner IDs, community IDs, or platform connection IDs.
+9. Do not delete existing user data or overwrite production-like seed data to make tests pass.
+10. Do not rewrite the entire architecture unnecessarily. Preserve existing product behavior where it is coherent, and repair the underlying implementation where it is not.
+11. Do not remove backward compatibility without examining existing records and safely migrating them.
+12. Use forward-only, reversible or recoverable database migrations. Do not edit old migration files in a way that would make an already-migrated production database inconsistent.
+13. Do not expose secrets, tokens, webhook signatures, API keys, or full environment values in logs or test output.
+14. Do not use production payment credentials or send real charges during tests. Use mocks or provider sandbox credentials if available.
+15. When a third-party integration cannot be verified without external credentials, finish the local implementation, add realistic contract tests, and clearly report the remaining external verification requirement.
+16. Do not claim that a test, build, migration, checkout, or webhook succeeded unless you actually executed it and observed the result.
+17. Do not leave TODO comments in place of required fixes.
+18. Do not stop at the first error. Continue repairing independent issues and report any genuine blocker precisely.
+
+You must inspect all references to the functions and data structures you modify. Search the entire repository for callers, duplicate implementations, compatibility paths, old field names, and direct database access that could bypass the fix.
+
+---
+
+2. ESTABLISH ONE CANONICAL BILLING AND TENANT MODEL
+
+Inspect and repair at minimum:
+
+- "lib/plans.ts"
+- "lib/services/subscriptionService.ts"
+- "lib/services/paymentService.ts"
+- "lib/db/store.ts"
+- "lib/db/supabase.ts"
+- "lib/types/index.ts"
+- "app/api/billing/subscription/route.ts"
+- "app/api/data/route.ts"
+- "components/PricingPlansSection.tsx"
+- All webhook, Telegram, Discord, onboarding, and entitlement callers
+- All relevant Supabase migrations
+
+Create a single canonical representation of a billable target.
+
+Every billable target must have an unambiguous identity containing the necessary information:
+
+- owner/account ID
+- community/workspace ID
+- platform or target type
+- external Telegram group ID or Discord guild ID, when applicable
+- canonical scope key
+
+A "scopeKey" by itself must never be treated as sufficient proof of ownership.
+
+Create or centralize shared helpers for:
+
+- building canonical scope keys
+- parsing scope keys
+- validating scope keys
+- resolving a target to its owner and community
+- checking whether a target is actually connected
+- finding its subscription
+- determining effective entitlements
+- calculating its MAM usage
+
+Use the same canonical helpers in API routes, webhook handlers, bot entry points, background operations, UI data responses, and database access.
+
+Strict scope validation
+
+Inspect "parseBillingScopeKey()" and every caller.
+
+- Reject malformed, unsupported, empty, or ambiguous explicit scope keys.
+- Do not silently convert an invalid scope into "community:<id>".
+- Return a clear validation error for invalid client requests.
+- Legacy records may be supported only through an explicit, safe compatibility resolver.
+- Never use a legacy fallback if it could select more than one possible tenant.
+- Validate the community, owner, external connection, and scope together.
+
+Enforce tenant ownership in the database layer, not only in the UI or API route.
+
+Where appropriate, use composite database constraints and indexes that reflect the true tenant identity.
+
+---
+
+3. FIX SUBSCRIPTION LOOKUPS AND CROSS-TENANT ISOLATION
+
+Inspect "applySubscriptionUpdate()" and every subscription lookup.
+
+Current code paths can find a subscription by "scopeKey" or external platform ID without consistently requiring the correct "communityId".
+
+Repair this so that a webhook or billing operation can only update the exact subscription belonging to the validated:
+
+- owner
+- community
+- platform
+- external target
+- provider subscription or membership identifier
+
+Never mutate a subscription just because another subscription uses the same external ID or scope string.
+
+Apply the same isolation to:
+
+- "getCommunitySubscription()"
+- "getScopedPaymentHistory()"
+- entitlement verification
+- cancellation
+- renewal
+- refund
+- dispute
+- checkout completion
+- pending checkout lookup
+- connection movement
+- MAM ledger access
+- credit and referral records where account identity is relevant
+
+Add tests proving that two different communities cannot read, modify, cancel, complete, or receive the payment history of each other's subscriptions, even if they contain similar or identical scope strings.
+
+---
+
+4. REPAIR PENDING CHECKOUT CORRELATION
+
+Inspect:
+
+- "findPendingCheckoutForWebhook()"
+- "completePendingCheckout()"
+- "createWhopCheckoutSession()"
+- all checkout creation endpoints
+- all webhook correlation logic
+
+A provider webhook must resolve to one exact pending checkout, not every checkout sharing a scope key.
+
+Required behavior:
+
+1. Generate and persist a unique internal checkout ID.
+2. Store the exact provider checkout/configuration ID when returned.
+3. Attach verified, server-generated metadata that identifies the correct owner, community, scope and checkout.
+4. Correlate webhook events with the exact provider object and internal checkout.
+5. Validate that the pending checkout still belongs to that tenant.
+6. Complete only the exact matching checkout row.
+7. Make repeated delivery of the same event idempotent.
+8. Reject ambiguous matches rather than guessing.
+9. Never activate a subscription for another community because its "scopeKey" happens to match.
+10. Prevent concurrent checkout requests from creating inconsistent duplicate pending records.
+
+If a secure checkout cannot be created or securely correlated, fail with an explicit error. Do not silently fall back to a generic purchase URL if doing so loses the metadata needed to associate the subsequent payment with the correct tenant.
+
+Add tests for:
+
+- two communities with equivalent scope values
+- two pending checkouts for one owner
+- repeated provider webhook delivery
+- out-of-order webhook delivery
+- unmatched checkout ID
+- mismatched provider configuration ID
+- ambiguous scope-only match
+- checkout belonging to a moved connection
+
+---
+
+5. REPAIR WHOP PRICING AND BILLING INTERVALS
+
+Inspect "getWhopPlanPricing()" and every consumer of its result.
+
+The current implementation can read "one_time" billing but still expose the amount as "priceMonthlyUsd" and format the price as "/mo". It can also substitute a default amount while claiming that the source is live.
+
+Replace this with an explicit and correctly typed price model.
+
+The model must distinguish at minimum:
+
+- amount
+- currency
+- currency minor-unit or decimal representation
+- billing interval: monthly, yearly, one-time, or another explicitly supported interval
+- billing type
+- provider plan ID
+- provider formatted price, when authoritative
+- data source
+- last successful fetch time
+- availability or error state
+
+Requirements:
+
+1. Never label a one-time purchase as monthly recurring.
+2. Never append "/mo" to a one-time purchase.
+3. Never call a non-USD amount "priceMonthlyUsd".
+4. Do not infer currency from a symbol or display string if structured currency data is available.
+5. Do not treat a missing, zero, negative, NaN, or malformed provider amount as a valid live price.
+6. Do not return "priceSource: "whop_live"" when the amount actually came from a local fallback.
+7. Do not silently substitute "$15" for an invalid provider price and present it as the actual provider price.
+8. If the provider is unavailable, show an explicit unavailable or last-known price state. Do not fabricate freshness.
+9. If a fallback price is genuinely part of the product's configured pricing policy, identify it as a configured fallback, not provider-confirmed live pricing.
+10. Keep historical subscription pricing separate from current advertised pricing.
+11. Never overwrite the customer's historical paid amount when the advertised plan price changes.
+12. Represent the amount and currency actually charged by the provider, not an assumed USD equivalent.
+
+Verify the actual Whop SDK response shape used by the installed package and update the types accordingly. Avoid broad "any" casts where a typed integration model is possible.
+
+Add tests for:
+
+- monthly renewal
+- yearly renewal, if supported
+- one-time billing
+- missing renewal price
+- zero price
+- invalid numeric value
+- non-USD currency
+- provider timeout
+- provider authentication failure
+- fallback price state
+- historical price differing from current plan price
+
+---
+
+6. REPAIR THE PRICING UI AND BILLING DATA FLOW
+
+Inspect "components/PricingPlansSection.tsx" from data loading through selection, rendering, checkout, cancellation, and refresh.
+
+The UI must reflect the selected target's actual server-returned billing data.
+
+Fix all of the following:
+
+- Do not fabricate target entries when the API returns no targets.
+- Do not copy the owner's generic subscription tier/status onto every Telegram group or Discord server.
+- Do not silently substitute a parent community's subscription for a selected target's missing subscription.
+- Do not retain stale billing data after switching scopes.
+- Do not hide API failures with empty ".catch(() => {})" handlers.
+- Do not render old pricing as current after a failed refresh without identifying it as stale.
+- Do not treat unknown subscription status as "Active".
+- Do not interpret missing or zero prices as the configured Pro price.
+- Do not render a one-time price as a monthly amount.
+- Do not confuse current advertised pricing with the actual price on an existing subscription.
+- Do not show usage bars as real plan limits when the API has returned current usage in the limit field.
+- Do not make a checkout button available for a target that the server cannot validate as connected and owned.
+- Do not display success after an action that failed at the provider or database layer.
+
+Implement distinct UI states for:
+
+- loading
+- valid data
+- no billable target
+- target not connected
+- plan unavailable
+- price unavailable
+- provider temporarily unavailable
+- unknown subscription status
+- payment pending
+- active
+- past due
+- cancellation requested
+- cancellation confirmed
+- suspended
+- expired
+- failed action
+
+When changing "activeScopeKey", refresh all scope-dependent state and clear or invalidate old data. Make the selected target the only source for the displayed subscription, payment history, usage, plan limits and checkout metadata.
+
+If a target cannot be validated, show a useful error and disable checkout.
+
+Add UI tests for switching between two communities, a Telegram group, and a Discord guild, including delayed and failed API responses to detect stale-state bugs.
+
+---
+
+7. UNIFY CONNECTION RESOLUTION BETWEEN BILLING AND BOT LOGIC
+
+Inspect:
+
+- "app/api/billing/subscription/route.ts"
+- "lib/db/store.ts"
+- "lib/services/subscriptionService.ts"
+- Telegram connection handlers
+- Discord OAuth and interaction handlers
+- bot processors
+- "communityConnections"
+- "connectedTelegramGroups"
+- "connectedDiscordServers"
+- platform configuration records
+
+The same connection can currently be recognized through one data source and rejected by another.
+
+For example, billing validation may consider "communityConnections" while the connection readiness check relies on the community's direct platform configuration or arrays.
+
+Create one authoritative connection resolver.
+
+It must verify:
+
+- that the connection exists
+- that the connection is active
+- which community owns it
+- which owner owns that community
+- which platform it belongs to
+- whether the required credentials and bot permissions are actually configured
+- which canonical scope key it uses
+
+Use this resolver in billing GET and POST, onboarding, target enumeration, connection management, and bot entry points.
+
+Do not show a target as billable if the checkout endpoint will reject it as disconnected.
+
+Do not allow a target to be used by a different community simply because a stale connection record exists.
+
+Add tests for targets stored in each supported connection representation and for inconsistent or orphaned records.
+
+---
+
+8. MAKE ACTIVE CONNECTION LIMITS REAL
+
+Inspect:
+
+- "setWorkspaceActiveConnections()"
+- "getWorkspaceConnectionPauseState()"
+- "isExternalConnectionPausedForCommunity()"
+- "PricingPlansSection.tsx"
+- all Telegram and Discord entry points
+- all MAM counting entry points
+
+The UI allows owners to select active groups/servers, but the server-side pause logic does not currently use those saved lists consistently.
+
+Choose one coherent policy based on the existing product configuration and UI promises. Do not invent a different billing model just to make a test pass.
+
+Requirements:
+
+1. Define whether a limit is per workspace, per platform, or per owner.
+2. Keep plan configuration, UI copy, API validation, bot enforcement and database state consistent with that rule.
+3. If the UI promises that excess connections are paused but preserved, implement actual pause enforcement.
+4. Never delete an excess connection merely because it is not active.
+5. Make pause decisions using the exact community and scope, not owner-wide status alone.
+6. Ensure every bot entry point enforces the same pause policy before granting access or counting MAM.
+7. Ensure reconnecting or changing the active selection updates the real server-side state.
+8. Define safe defaults for missing active-connection records.
+9. Do not use an arbitrary minimum such as 100 as a substitute for a real plan limit.
+10. Avoid a race where concurrent requests activate more connections than the allowed maximum.
+
+If the intended product behavior does not actually support pausing excess connections, remove the misleading UI promise and implement the correct, explicit restriction instead.
+
+Create tests proving that an inactive connection is genuinely blocked at every relevant entry point while its configuration and historical data remain intact.
+
+---
+
+9. FIX MAM SCOPING, ATOMICITY AND DUPLICATE RECORDS
+
+Inspect:
+
+- "lib/services/subscriptionService.ts"
+- "lib/db/supabase.ts"
+- all MAM-related SQL functions
+- "monthly_active_members_ledger"
+- all Telegram and Discord entry points
+- "scripts/verify_workspace_billing_isolation.mjs"
+
+The TypeScript and PostgreSQL implementations must calculate identical results.
+
+SQL scoping
+
+Every relevant MAM lookup, identity upgrade, update, duplicate check and count must use the same canonical scope rules.
+
+Where MAM is scoped per billable workspace/connection:
+
+- use the exact "scope_key"
+- do not count other Telegram groups or Discord guilds under the same owner
+- do not upgrade an external identity from another scope
+- do not update a record in a different scope
+- do not return a workspace-wide count when the application expects a target-specific count
+
+If the actual product policy is workspace-wide MAM rather than target-specific MAM, apply that policy consistently in both TypeScript and SQL and update the UI labels. Do not mix the two models.
+
+Missing scope propagation
+
+Audit every call to the MAM tracking functions.
+
+At minimum, repair the missing or incorrectly cached scope propagation in:
+
+- "app/api/auth/telegram/entry/route.ts"
+- "app/api/discord/callback/route.ts"
+
+For Discord, do not cache MAM results solely by owner ID when multiple communities or guilds are involved. Cache keys must include all identity dimensions required by the counting policy.
+
+Atomic recording
+
+The SQL function must return the persisted identity and row ID needed by the caller.
+
+Do not:
+
+- insert one database record and then independently invent a different local record ID
+- silently create duplicate local and remote entries
+- rely on in-memory deduplication as a replacement for a database unique constraint
+- accept a legacy scope-less RPC result as proof of a scoped MAM operation
+
+Make RPC behavior, TypeScript behavior, unique indexes and conflict targets match exactly.
+
+If the existing legacy RPC fallback can discard "scope_key", remove it from scoped enforcement. Preserve legacy support only where the target can be uniquely and safely resolved.
+
+MAM concurrency tests
+
+Add tests for:
+
+- same person entering Telegram and Discord
+- same person in two different Telegram groups
+- same person in two different Discord guilds
+- linked external identity upgraded to canonical user identity
+- two simultaneous first-time member entries
+- simultaneous requests at the MAM cap
+- two communities owned by the same account
+- legacy MAM records without a scope
+- RPC conflict handling
+- failed persistence after a successful RPC
+
+The database result and displayed count must agree.
+
+---
+
+10. FIX DISCORD AND TELEGRAM IDENTITY MAPPING
+
+Inspect Telegram OAuth/Mini App, Telegram bot entry, Discord OAuth callback, Discord interactions, and community connection records.
+
+Every platform identity must be resolved to the correct internal user, community, owner, and external connection.
+
+Do not use:
+
+- owner-only caches for community-specific results
+- guild-only caches if the same guild can be moved or reconnected under a different community
+- an external platform ID as proof of ownership without validating its relationship record
+- implicit defaults that convert an unresolved scope into another community
+
+Ensure all MAM tracking, membership checks, billing operations and entitlement checks receive the canonical target context.
+
+Add regression tests for account linking, unlinking, reconnecting, and multiple communities using different guilds/groups under one owner.
+
+---
+
+11. REPAIR PAYMENT WEBHOOK SECURITY AND LIFECYCLE
+
+Inspect "lib/services/paymentService.ts" and every route that accepts provider webhooks.
+
+Signature verification
+
+Confirm the exact supported Whop signature format from the installed SDK or provider documentation.
+
+- Verify the signature against the exact raw request body.
+- Validate the relevant webhook ID and timestamp according to the provider protocol.
+- Enforce the allowed timestamp tolerance.
+- Prevent replay of the same event.
+- Never accept a fallback signature algorithm that removes an important signed field from a request using the current signature format.
+- If a legacy format must remain supported, gate it explicitly by a documented legacy configuration or version.
+- Never silently treat an invalid or unverifiable signature as valid.
+
+Add tests for invalid signatures, altered payloads, altered webhook IDs, expired timestamps, duplicate events and legacy compatibility.
+
+Provider identifiers
+
+Do not treat a generic "data.id" or "payload.id" as a subscription/membership ID without checking the actual event schema.
+
+Model separate provider identifiers for:
+
+- event
+- checkout/configuration
+- membership/subscription
+- payment
+- invoice
+- refund or dispute
+
+Only call a provider subscription cancellation endpoint with a confirmed subscription/membership identifier.
+
+Activation rules
+
+Do not activate Pro solely because an event name sounds like a successful payment.
+
+Verify:
+
+- the event signature
+- exact checkout
+- correct tenant
+- expected product/plan
+- successful payment or active membership state
+- correct provider membership ID
+- amount and currency when required
+- current event ordering and idempotency
+
+Separate one-time purchases from recurring subscriptions.
+
+A one-time purchase must not automatically become a monthly renewable subscription unless the provider contract explicitly says so.
+
+Event ordering and refunds
+
+Implement event idempotency using a durable unique provider event ID.
+
+For out-of-order events:
+
+- do not let an old payment event overwrite a newer subscription period
+- tie refunds and disputes to the exact payment and affected billing period
+- recalculate effective entitlements based on the full current subscription/payment state
+- do not downgrade a newer valid renewal because of an unrelated old refund event
+
+Add concurrency tests for duplicate and out-of-order webhooks.
+
+---
+
+12. FIX GRACE PERIOD, EXPIRY AND CANCELLATION SEMANTICS
+
+Inspect:
+
+- "isSubscriptionProEffective()"
+- "processVerifiedPaymentEvent()"
+- "applySubscriptionUpdate()"
+- "cancelScopedSubscription()"
+- billing API cancellation routes
+- Pricing UI cancellation states
+
+Use explicit persisted fields for:
+
+- provider-confirmed subscription status
+- billing interval
+- current period start
+- current period end
+- cancellation requested time
+- provider-confirmed cancellation time
+- cancel-at-period-end
+- grace period start and end, if supported
+- last verified provider state
+
+Do not invent a 31-day period when the provider did not provide one.
+
+Do not force "billingInterval = "month"" for a one-time plan.
+
+Do not change a missing amount into the default advertised price and record it as an actual payment.
+
+Past due
+
+The current logic is inconsistent: one path attempts to preserve Pro during a grace period while the effective entitlement function rejects "past_due".
+
+Implement one explicit grace policy:
+
+- exact start and end time
+- whether Pro entitlements remain available
+- what happens at grace expiry
+- how successful payment restores active state
+- what the UI tells the owner
+
+Do not leave "past_due" partially treated as active.
+
+Cancellation
+
+Distinguish:
+
+- cancellation request created
+- cancellation request accepted by Whop
+- cancellation confirmed by Whop
+- renewal actually disabled
+- subscription remains active until period end
+- provider cancellation failed
+- local state awaiting reconciliation
+
+If the provider call fails, do not report that automatic renewal was successfully disabled.
+
+Do not irreversibly downgrade the local subscription while the provider is still renewing it.
+
+Add tests for provider timeout, provider error, no API key, already-canceled membership, period-end cancellation, immediate cancellation and repeated cancellation requests.
+
+---
+
+13. FIX PAYMENT AMOUNTS AND PAYMENT HISTORY
+
+Inspect payment parsing in "paymentService.ts" and "getScopedPaymentHistory()".
+
+Replace heuristic amount parsing with provider-schema-based parsing.
+
+Use a canonical amount model:
+
+- integer minor units
+- ISO currency
+- decimal display amount derived from currency precision
+- exact payment ID
+- exact subscription/membership ID
+- exact billing period
+- event ID
+- payment state
+
+Do not guess whether a numeric value is cents by checking whether it is greater than an arbitrary threshold.
+
+Do not display raw minor units as full currency units.
+
+Do not call a foreign-currency amount USD.
+
+Do not report the current plan price as the historical amount paid.
+
+Ensure payment history:
+
+- belongs to the selected community and target
+- is sorted correctly
+- has deterministic pagination if pagination exists
+- deduplicates provider events
+- distinguishes payments from refunds
+- represents failed and pending payments accurately
+- cannot expose another tenant's transactions
+
+Add tests for USD, zero-decimal currencies if supported, currencies with different minor-unit precision, refunds, negative adjustments, missing amounts and provider strings.
+
+---
+
+14. SAFELY HANDLE CONNECTION MOVEMENT BETWEEN COMMUNITIES
+
+Inspect "moveConnectionToCommunity()".
+
+Moving a Telegram group or Discord server must not leave its billing and identity records orphaned or attached to the old community.
+
+Create a safe, atomic movement strategy for:
+
+- connection record
+- platform configuration
+- external membership mapping
+- subscription relationship
+- MAM ledger association
+- payment history ownership references, without changing historical payment facts
+- pending checkout records
+- active connection selection
+- cached entitlement state
+
+Only allow movement when the actor owns both the source and destination as required by the product's authorization model.
+
+Do not silently transfer a paid subscription to another tenant.
+
+Do not destroy the old tenant's payment history.
+
+If a pending checkout cannot safely move, invalidate it explicitly and require a new checkout rather than attaching a later webhook to the wrong workspace.
+
+If a complete atomic movement cannot be guaranteed with the existing storage model, reject the movement before mutating anything.
+
+Add tests for moving a free target, a paid target, a suspended target, a target with payment history, and a target with a pending checkout.
+
+---
+
+15. FIX PERSONAL CREDITS AND USAGE QUOTAS
+
+Inspect "lib/services/personalEconomyService.ts" and the credit-related Supabase schema.
+
+The credit ledger must be reliable under concurrent requests and serverless execution.
+
+Credit grants
+
+"grantCredits()" must bind an idempotency key to:
+
+- user ID
+- amount
+- source
+- transaction type
+- related action or referral
+- intended account
+
+If an existing key is reused with conflicting parameters, reject it explicitly. Do not return another user's prior transaction as if it were valid.
+
+Credit reservations
+
+Make balance validation and reservation one atomic database transaction.
+
+A request must never allow two concurrent reservations to spend the same available balance.
+
+Use a database-side transaction or RPC with the appropriate row locking and unique idempotency constraints.
+
+Commit and refund
+
+Commit and refund operations must:
+
+- target the exact reservation
+- be idempotent
+- reject invalid state transitions
+- never refund twice
+- never commit a refunded reservation
+- remain correct when the same operation is received concurrently
+
+Usage quotas
+
+Inspect all check-then-record quota paths.
+
+Do not check a monthly quota and record usage in separate non-atomic operations if concurrent calls can exceed the quota.
+
+Implement an atomic usage reservation or transaction appropriate to the existing storage design.
+
+Referral rewards
+
+Inspect "tryGrantReferralBoost()".
+
+The referral reward must not be marked as fully consumed when only part of the reward succeeded.
+
+The boost, referral-consumption state and credit grant must either:
+
+- succeed together in one transaction, or
+- use an explicit recoverable state machine that retries failed components without double granting.
+
+Do not return "granted: true" when the required credits were not actually granted.
+
+Add tests for:
+
+- duplicate referral processing
+- same idempotency key used by two users
+- conflicting grant amount
+- simultaneous spends
+- insufficient balance
+- double commit
+- double refund
+- grant failure after referral selection
+- partial reward recovery
+- monthly usage concurrency
+
+---
+
+16. RECONCILE PLAN DEFINITIONS AND ENTITLEMENT LIMITS
+
+Inspect "lib/plans.ts" and every use of:
+
+- "MAX_FREE_WORKSPACES_PER_OWNER"
+- "MAX_COMMUNITIES_PRO"
+- "maxCommunities"
+- Telegram group limits
+- Discord server limits
+- MAM limits
+- feature entitlements
+
+There must be one source of truth for each limit.
+
+Do not leave constants defined with conflicting values or unused values that imply a different product policy.
+
+A workspace and a connected platform target are not automatically the same thing. Preserve the intended distinction between:
+
+- one independent workspace
+- one Telegram group connected to a workspace
+- one Discord server connected to a workspace
+- an additional separately billed workspace
+- a unified workspace containing multiple connections
+
+The Free and Pro rules must be expressed explicitly and enforced identically by:
+
+- server-side entitlement checks
+- onboarding
+- connection creation
+- billing target listing
+- MAM counting
+- bot access
+- Pricing UI
+
+Do not count the same target twice because it appears in multiple storage collections.
+
+Do not count another owner's target.
+
+Do not grant another workspace Pro because one sibling workspace has Pro.
+
+If a limit is per workspace, do not enforce it globally per owner. If it is per owner, enforce it consistently for every relevant workspace. Document the resulting rule in code comments and tests.
+
+---
+
+17. DATABASE MIGRATIONS AND DATA SAFETY
+
+Inspect all relevant migrations, especially the consolidated growth/workspace billing migration.
+
+Add a new forward migration for every required schema or RPC correction.
+
+Requirements:
+
+- preserve existing user records
+- preserve payment history
+- preserve subscription identifiers
+- backfill missing scope keys only when they can be derived safely
+- leave ambiguous records untouched and report them
+- introduce or repair unique constraints for true idempotency boundaries
+- ensure RPC function signatures exactly match their TypeScript callers
+- add the necessary indexes
+- review Row Level Security policies
+- grant execution only to the intended application roles
+- revoke unsafe public access
+- ensure SQL functions cannot update another tenant's records
+- make migration execution safe when some indexes or columns already exist
+- include validation queries or checks for backfilled data
+- never drop a ledger, payment, user, or subscription table to simplify the repair
+
+Do not edit production-like JSON seed data simply to make the test suite pass.
+
+---
+
+18. BUILD A REAL REGRESSION TEST SUITE
+
+Extend the existing tests, including:
+
+- "scripts/verify_workspace_billing_isolation.mjs"
+- related billing, MAM, webhook, credits and integration tests
+
+Do not just update expected results to match broken behavior.
+
+Add tests for all issues described above.
+
+At minimum, verify these end-to-end flows:
+
+Flow A — Independent workspaces
+
+1. Owner A creates workspace A.
+2. Owner A creates workspace B, if allowed by the actual plan policy.
+3. Workspace A has Pro and workspace B does not.
+4. Workspace B never inherits A's Pro.
+5. Workspace B's usage and payment history never show A's data.
+
+Flow B — Unified connections
+
+1. Owner A connects more than one platform target to one unified workspace, where allowed.
+2. All targets resolve to the same intended workspace.
+3. Each target has the correct canonical scope.
+4. MAM and active-connection limits follow the documented policy.
+5. No target is counted twice.
+
+Flow C — Separate connections
+
+1. Connect Telegram group A and Discord guild B.
+2. Verify each resolves to the correct separate target/workspace.
+3. Subscribe to one target only.
+4. Verify the other remains unchanged.
+
+Flow D — Checkout and payment
+
+1. Start a checkout for one target.
+2. Verify the exact pending checkout is stored.
+3. Process a valid webhook.
+4. Activate only the correct subscription.
+5. Replay the webhook.
+6. Verify there is no duplicate subscription or transaction.
+7. Process an unrelated payment event.
+8. Verify it cannot activate the target.
+
+Flow E — MAM
+
+1. Enter Telegram group A.
+2. Enter Telegram group B.
+3. Enter Discord guild C.
+4. Use the same linked user identity where appropriate.
+5. Verify exact MAM counts under the documented scope policy.
+6. Test concurrent entry at the cap.
+7. Verify TypeScript, SQL and UI results agree.
+
+Flow F — Subscription lifecycle
+
+Test:
+
+- active
+- past due
+- grace period
+- successful recovery
+- cancellation requested
+- provider-confirmed cancellation
+- cancellation failure
+- renewal
+- expiry
+- refund
+- dispute
+- out-of-order event
+
+Flow G — Credits and referrals
+
+Test:
+
+- simultaneous reserve operations
+- duplicate grants
+- conflicting idempotency keys
+- commit and refund
+- referral boost and credits
+- partial failure and retry
+
+Flow H — UI consistency
+
+Test:
+
+- switching active billing targets
+- slow response from the previous scope arriving late
+- API failure
+- no targets
+- unknown subscription state
+- missing price
+- non-USD currency
+- one-time plan
+- pending checkout
+- failed cancellation
+
+---
+
+19. RUN VERIFICATION — NEVER FAKE SUCCESS
+
+After implementing the changes:
+
+1. Install dependencies using the repository's package manager and lockfile.
+2. Run formatting checks if configured.
+3. Run lint.
+4. Run TypeScript type checking.
+5. Run unit tests.
+6. Run the new regression tests.
+7. Run the production build.
+8. Validate SQL migration syntax and function signatures.
+9. Run database tests against a disposable test database if available.
+10. Run provider contract tests with mocks or sandbox credentials.
+11. Search the whole repository for old unsafe implementations and outdated field names.
+12. Confirm that no production credentials were used.
+
+If a command fails:
+
+- inspect the actual error
+- fix errors caused by your modifications
+- rerun the command
+- distinguish environment failures from repository failures
+
+Do not mark a test as passed if it was skipped, blocked, or not executed.
+
+Do not mark a migration as applied unless it was actually applied to a database.
+
+Do not mark a Whop checkout or webhook as live-tested if it was tested only with a mock.
+
+---
+
+20. REQUIRED FINAL DELIVERABLE
+
+You must modify the repository, not just provide instructions.
+
+At completion, report:
+
+1. Every critical bug fixed.
+2. Every high-priority bug fixed.
+3. Every file modified.
+4. Every new migration created.
+5. Every new or expanded test added.
+6. Commands actually executed.
+7. Actual result of each command.
+8. Any remaining issue that genuinely requires external Whop, Supabase, Telegram or Discord credentials.
+9. Any legacy data that needs explicit reconciliation.
+10. Any risk you could not resolve safely.
+
+For each remaining issue, identify the exact file, function, data condition and reason it remains unresolved.
+
+Do not say "everything is fixed" unless the evidence supports it.
+
+Start by inspecting the complete repository and tracing all affected call sites. Then immediately implement the repairs in the codebase. Do not stop after producing an audit, do not ask me anything, and do not wait for confirmation.

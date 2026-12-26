@@ -94,14 +94,19 @@ export async function POST(req: NextRequest, _context?: any) {
     ) {
       const dispatched = await dispatchTelegramReply(token, reply, env);
       if (!dispatched.sent) {
+        if (dedupeKey) {
+          await dbOperations.releaseWebhookInteractionIdAsync(dedupeKey, env).catch(() => {});
+        }
         console.error('[Telegram Webhook] reply dispatch failed:', dispatched.error || 'unknown error');
-        return NextResponse.json({
-          ok: true,
-          dispatched: false,
-          method: reply.method,
-          reply_markup: reply.reply_markup,
-          error: dispatched.error || 'dispatch_failed'
-        });
+        return NextResponse.json(
+          {
+            ok: false,
+            dispatched: false,
+            method: reply.method,
+            error: dispatched.error || 'dispatch_failed'
+          },
+          { status: 502 }
+        );
       }
       return NextResponse.json({
         ok: true,
