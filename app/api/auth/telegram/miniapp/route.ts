@@ -378,7 +378,13 @@ export async function POST(req: NextRequest, _context?: any) {
               memberStatus === 'kicked' ? 'removed' : 'left',
               memberStatus === 'kicked' ? 'Removed from Telegram group' : 'Not an active member of Telegram group'
             );
-            await persistDatabaseNow(env, { scope: 'auth' });
+            const revokePersistRes = await persistDatabaseNow(env, { scope: 'auth' });
+            if (!revokePersistRes.ok) {
+              return NextResponse.json(
+                { success: false, error: revokePersistRes.error || 'Failed to persist membership revocation.' },
+                { status: 503 }
+              );
+            }
           }
           return NextResponse.json(
             {
@@ -482,7 +488,13 @@ export async function POST(req: NextRequest, _context?: any) {
     }
   }
 
-  await persistDatabaseNow(env, { scope: 'auth' });
+  const persistAuthRes = await persistDatabaseNow(env, { scope: 'auth' });
+  if (!persistAuthRes.ok) {
+    return NextResponse.json(
+      { success: false, error: persistAuthRes.error || 'Failed to persist authenticated session.' },
+      { status: 503 }
+    );
+  }
 
   const res = NextResponse.json({
     success: true,

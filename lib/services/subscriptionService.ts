@@ -1916,7 +1916,17 @@ export async function createWhopCheckoutSession(params: {
     targetSub.updatedAt = new Date().toISOString();
   }
   saveDatabase(getDatabase());
-  await persistDatabaseNow(env);
+  const persistRes = await persistDatabaseNow(env);
+  if (!persistRes.ok) {
+    if (stored) {
+      stored.status = 'invalidated';
+      stored.invalidatedReason = `pending_checkout_persist_failed: ${persistRes.error || 'database sync failed'}`;
+      saveDatabase(getDatabase());
+    }
+    throw new Error(
+      `Failed to persist pending checkout before redirect: ${persistRes.error || 'database sync failed'}`
+    );
+  }
 
   return {
     checkoutId: tempRecord.id,

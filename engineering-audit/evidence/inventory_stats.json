@@ -1,0 +1,20 @@
+{
+  "total": 244,
+  "text": 224,
+  "source": 156,
+  "config": 11,
+  "sql": 11,
+  "test": 20,
+  "binary": 14,
+  "generated": 6,
+  "linesReviewedFull": 2170,
+  "linesTotalText": 154634,
+  "byStatus": {
+    "CONFIG_REVIEWED": 8,
+    "NOT_REVIEWED": 178,
+    "REVIEWED_LINE_BY_LINE": 5,
+    "REVIEWED_STRUCTURALLY": 11,
+    "GENERATED_OR_VENDOR": 41,
+    "TEST_REVIEWED": 1
+  }
+}

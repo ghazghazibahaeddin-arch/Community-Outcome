@@ -362,7 +362,13 @@ export async function POST(req: NextRequest, _context?: any) {
         lastE2eTestedAt: comm.discordConfig.lastE2eTestedAt
       };
     }
-    await persistDatabaseNow(env, { scope: 'auth' });
+    const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Failed to persist Discord server connection.' },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

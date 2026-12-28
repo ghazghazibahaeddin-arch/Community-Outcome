@@ -119,7 +119,16 @@ export async function GET(req: NextRequest, _context?: any) {
       verificationMethod: 'telegram_group_check',
       reason: 'Bot token not configured for live group membership verification'
     });
-    await persistDatabaseNow(env, { scope: 'auth' });
+    const persistPending = await persistDatabaseNow(env, { scope: 'auth' });
+    if (!persistPending.ok) {
+      return clearPendingCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
+            persistPending.error || 'Failed to persist pending Telegram membership status.'
+          )}`
+        )
+      );
+    }
     return clearPendingCookie(
       NextResponse.redirect(
         `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
@@ -150,7 +159,16 @@ export async function GET(req: NextRequest, _context?: any) {
         verificationMethod: 'telegram_group_check',
         reason: desc
       });
-      await persistDatabaseNow(env, { scope: 'auth' });
+      const persistPendingErr = await persistDatabaseNow(env, { scope: 'auth' });
+      if (!persistPendingErr.ok) {
+        return clearPendingCookie(
+          NextResponse.redirect(
+            `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
+              persistPendingErr.error || 'Failed to persist pending Telegram membership check.'
+            )}`
+          )
+        );
+      }
       return clearPendingCookie(
         NextResponse.redirect(
           `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
@@ -192,7 +210,16 @@ export async function GET(req: NextRequest, _context?: any) {
             ? 'Removed or banned from the linked Telegram group'
             : 'No longer a member of the linked Telegram group'
       });
-      await persistDatabaseNow(env, { scope: 'auth' });
+      const persistRevoked = await persistDatabaseNow(env, { scope: 'auth' });
+      if (!persistRevoked.ok) {
+        return clearPendingCookie(
+          NextResponse.redirect(
+            `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
+              persistRevoked.error || 'Failed to persist updated Telegram membership status.'
+            )}`
+          )
+        );
+      }
       return clearPendingCookie(
         NextResponse.redirect(
           `${appUrl}/?tab=member&discovery=none&entry_status=${revokedStatus}&auth_error=${encodeURIComponent(
@@ -231,7 +258,16 @@ export async function GET(req: NextRequest, _context?: any) {
       status: 'verified',
       verificationMethod: 'telegram_group_check'
     });
-    await persistDatabaseNow(env, { scope: 'auth' });
+    const persistVerified = await persistDatabaseNow(env, { scope: 'auth' });
+    if (!persistVerified.ok) {
+      return clearPendingCookie(
+        NextResponse.redirect(
+          `${appUrl}/?tab=member&discovery=none&entry_status=pending&auth_error=${encodeURIComponent(
+            persistVerified.error || 'Membership verified with Telegram, but failed to persist session state. Please retry.'
+          )}`
+        )
+      );
+    }
 
     if (upsertRes.denied) {
       return clearPendingCookie(

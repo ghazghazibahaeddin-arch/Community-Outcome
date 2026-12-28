@@ -258,42 +258,88 @@ export async function deleteMembershipFromSupabase(
   }
 }
 
+export type SupabaseDeleteResult = { ok: boolean; error?: string };
+
 export async function deleteExternalAuthFromSupabase(
   userId: string,
   provider: 'discord' | 'telegram',
   explicitEnv?: CloudflareEnv
-): Promise<void> {
+): Promise<SupabaseDeleteResult> {
   const client = getSupabaseClient(explicitEnv);
-  if (!client || !userId || !provider) return;
+  if (!client || !userId || !provider) return { ok: true };
   try {
-    await client.from('external_auth_accounts').delete().eq('user_id', userId).eq('provider', provider);
+    const { error } = await client
+      .from('external_auth_accounts')
+      .delete()
+      .eq('user_id', userId)
+      .eq('provider', provider);
+    if (error) {
+      const msg = `external_auth_accounts delete failed: ${error.message}`;
+      console.warn('[Supabase External Auth Delete Warning]:', msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   } catch (err: any) {
-    console.warn('[Supabase External Auth Delete Warning]:', err?.message || err);
+    const msg = String(err?.message || err);
+    console.warn('[Supabase External Auth Delete Warning]:', msg);
+    return { ok: false, error: msg };
   }
 }
 
-export async function deleteUserFromSupabase(userId: string, explicitEnv?: CloudflareEnv): Promise<void> {
+export async function deleteUserFromSupabase(
+  userId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<SupabaseDeleteResult> {
   const client = getSupabaseClient(explicitEnv);
-  if (!client || !userId) return;
-  try {
-    await client.from('auth_sessions').delete().eq('user_id', userId);
-    await client.from('auth_accounts').delete().eq('user_id', userId);
-    await client.from('memberships').delete().eq('user_id', userId);
-    await client.from('identity_challenges').delete().eq('user_id', userId);
-    await client.from('notifications').delete().eq('user_id', userId);
-    await client.from('users').delete().eq('id', userId);
-  } catch (err: any) {
-    console.warn('[Supabase User Delete Warning]:', err?.message || err);
+  if (!client || !userId) return { ok: true };
+  const steps: Array<{ table: string; column: string }> = [
+    { table: 'auth_sessions', column: 'user_id' },
+    { table: 'external_auth_accounts', column: 'user_id' },
+    { table: 'auth_accounts', column: 'user_id' },
+    { table: 'memberships', column: 'user_id' },
+    { table: 'identity_challenges', column: 'user_id' },
+    { table: 'notifications', column: 'user_id' },
+    { table: 'users', column: 'id' }
+  ];
+  const errors: string[] = [];
+  for (const step of steps) {
+    try {
+      const { error } = await client.from(step.table).delete().eq(step.column, userId);
+      if (error) {
+        const msg = `${step.table}: ${error.message}`;
+        console.warn('[Supabase User Delete Warning]:', msg);
+        errors.push(msg);
+      }
+    } catch (err: any) {
+      const msg = `${step.table}: ${err?.message || err}`;
+      console.warn('[Supabase User Delete Warning]:', msg);
+      errors.push(msg);
+    }
   }
+  if (errors.length > 0) {
+    return { ok: false, error: errors.join('; ') };
+  }
+  return { ok: true };
 }
 
-export async function deleteWebhookFromSupabase(webhookId: string, explicitEnv?: CloudflareEnv): Promise<void> {
+export async function deleteWebhookFromSupabase(
+  webhookId: string,
+  explicitEnv?: CloudflareEnv
+): Promise<SupabaseDeleteResult> {
   const client = getSupabaseClient(explicitEnv);
-  if (!client || !webhookId) return;
+  if (!client || !webhookId) return { ok: true };
   try {
-    await client.from('outbound_webhooks').delete().eq('id', webhookId);
+    const { error } = await client.from('outbound_webhooks').delete().eq('id', webhookId);
+    if (error) {
+      const msg = `outbound_webhooks delete failed: ${error.message}`;
+      console.warn('[Supabase Webhook Delete Warning]:', msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   } catch (err: any) {
-    console.warn('[Supabase Webhook Delete Warning]:', err?.message || err);
+    const msg = String(err?.message || err);
+    console.warn('[Supabase Webhook Delete Warning]:', msg);
+    return { ok: false, error: msg };
   }
 }
 
@@ -336,13 +382,21 @@ export async function releaseBotWebhookDedupeInSupabase(
 export async function deleteBotConversationStateFromSupabase(
   stateId: string,
   explicitEnv?: CloudflareEnv
-): Promise<void> {
+): Promise<SupabaseDeleteResult> {
   const client = getSupabaseClient(explicitEnv);
-  if (!client || !stateId) return;
+  if (!client || !stateId) return { ok: true };
   try {
-    await client.from('bot_conversation_states').delete().eq('id', stateId);
+    const { error } = await client.from('bot_conversation_states').delete().eq('id', stateId);
+    if (error) {
+      const msg = `bot_conversation_states delete failed: ${error.message}`;
+      console.warn('[Supabase Bot State Delete Warning]:', msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   } catch (err: any) {
-    console.warn('[Supabase Bot State Delete Warning]:', err?.message || err);
+    const msg = String(err?.message || err);
+    console.warn('[Supabase Bot State Delete Warning]:', msg);
+    return { ok: false, error: msg };
   }
 }
 
@@ -408,17 +462,25 @@ export async function deleteCommunityConnectionFromSupabase(
   platform: 'discord' | 'telegram',
   externalChatId: string,
   explicitEnv?: CloudflareEnv
-): Promise<void> {
+): Promise<SupabaseDeleteResult> {
   const client = getSupabaseClient(explicitEnv);
-  if (!client || !externalChatId) return;
+  if (!client || !externalChatId) return { ok: true };
   try {
-    await client
+    const { error } = await client
       .from('community_connections')
       .delete()
       .eq('platform', platform)
       .eq('external_chat_id', externalChatId);
+    if (error) {
+      const msg = `community_connections delete failed: ${error.message}`;
+      console.warn('[Supabase Connection Delete Warning]:', msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   } catch (err: any) {
-    console.warn('[Supabase Connection Delete Warning]:', err?.message || err);
+    const msg = String(err?.message || err);
+    console.warn('[Supabase Connection Delete Warning]:', msg);
+    return { ok: false, error: msg };
   }
 }
 
@@ -1127,7 +1189,7 @@ export async function syncDatabaseToSupabase(
           cancel_requested_at: s.cancelRequestedAt || null,
           provider_canceled_at: s.providerCanceledAt || null,
           canceled_at: s.canceledAt || null,
-          amount_usd: Number.isFinite(Number(s.amountUsd)) ? Number(s.amountUsd) : 0.0,
+          amount_usd: typeof s.amountUsd === 'number' && Number.isFinite(s.amountUsd) ? s.amountUsd : 0.0,
           paid_amount_minor_units: Number.isInteger(s.paidAmountMinorUnits) ? s.paidAmountMinorUnits : null,
           paid_currency: s.paidCurrency || null,
           currency: s.currency || '',
@@ -1162,8 +1224,12 @@ export async function syncDatabaseToSupabase(
             current_period_end: w.currentPeriodEnd || new Date(Date.now() + 365 * 86400000).toISOString(),
             cancel_at_period_end: Boolean(w.cancelAtPeriodEnd),
             canceled_at: w.canceledAt || null,
+            grace_period_start: w.gracePeriodStart || null,
+            grace_period_end: w.gracePeriodEnd || null,
             last_payment_event_id: w.lastPaymentEventId || null,
             last_payment_at: w.lastPaymentAt || null,
+            last_payment_event_at: w.lastPaymentEventAt || null,
+            last_payment_status: w.lastPaymentStatus || null,
             community_mode: w.communityMode || 'unified',
             active_telegram_group_ids: w.activeTelegramGroupIds || [],
             active_discord_server_ids: w.activeDiscordServerIds || [],
@@ -1731,12 +1797,19 @@ export async function syncDatabaseToSupabase(
         .map((p: any) => ({
           id: p.id,
           community_id: p.communityId,
+          scope_key: p.scopeKey || null,
           author_id: p.authorId,
           title: p.title,
           message: p.message,
           channels: p.channels || {},
           scheduled_for: p.scheduledFor,
           status: p.status || 'scheduled',
+          processing_started_at: p.processingStartedAt || null,
+          claim_id: p.claimId || null,
+          attempts: typeof p.attempts === 'number' && Number.isFinite(p.attempts) ? p.attempts : 0,
+          max_attempts: typeof p.maxAttempts === 'number' && Number.isFinite(p.maxAttempts) ? p.maxAttempts : 3,
+          next_retry_at: p.nextRetryAt || null,
+          delivery_status: p.deliveryStatus || null,
           published_at: p.publishedAt || null,
           error: p.error || null,
           created_at: p.createdAt || new Date().toISOString()
@@ -1749,6 +1822,7 @@ export async function syncDatabaseToSupabase(
         .map((k: any) => ({
           id: k.id,
           community_id: k.communityId,
+          scope_key: k.scopeKey || null,
           name: k.name,
           key_prefix: k.keyPrefix,
           key_hash: k.keyHash,
@@ -1766,6 +1840,7 @@ export async function syncDatabaseToSupabase(
         .map((w: any) => ({
           id: w.id,
           community_id: w.communityId,
+          scope_key: w.scopeKey || null,
           name: w.name,
           url: w.url,
           secret_hash: w.secretHash,
@@ -1810,7 +1885,7 @@ export async function syncDatabaseToSupabase(
         provider_checkout_config_id: e.providerCheckoutConfigId || null,
         amount_minor_units: Number.isInteger(e.amountMinorUnits) ? e.amountMinorUnits : null,
         currency_decimals: Number.isInteger(e.currencyDecimals) ? e.currencyDecimals : null,
-        amount_usd: Number.isFinite(Number(e.amountUsd)) ? Number(e.amountUsd) : null,
+        amount_usd: typeof e.amountUsd === 'number' && Number.isFinite(e.amountUsd) ? e.amountUsd : null,
         currency: e.currency || null,
         payment_status: e.paymentStatus || null,
         payload: e.payload || {},
@@ -2536,8 +2611,12 @@ export async function hydrateDatabaseFromSupabase(
       currentPeriodEnd: w.current_period_end,
       cancelAtPeriodEnd: Boolean(w.cancel_at_period_end),
       canceledAt: w.canceled_at || undefined,
+      gracePeriodStart: w.grace_period_start || undefined,
+      gracePeriodEnd: w.grace_period_end || undefined,
       lastPaymentEventId: w.last_payment_event_id || undefined,
       lastPaymentAt: w.last_payment_at || undefined,
+      lastPaymentEventAt: w.last_payment_event_at || undefined,
+      lastPaymentStatus: w.last_payment_status || undefined,
       communityMode: w.community_mode || 'unified',
       activeTelegramGroupIds: Array.isArray(w.active_telegram_group_ids) ? w.active_telegram_group_ids : [],
       activeDiscordServerIds: Array.isArray(w.active_discord_server_ids) ? w.active_discord_server_ids : [],
@@ -2625,7 +2704,12 @@ export async function hydrateDatabaseFromSupabase(
         'billingType'
       ]
     );
-    const mergedBillingWorkspaces = mergePreferNewer(snapObj?.billingWorkspaces, mappedBillingWorkspaces, 'updatedAt');
+    const mergedBillingWorkspaces = mergePreferNewer(
+      snapObj?.billingWorkspaces,
+      mappedBillingWorkspaces,
+      'updatedAt',
+      ['gracePeriodStart', 'gracePeriodEnd', 'lastPaymentStatus', 'lastPaymentEventAt']
+    );
     const mergedMamLedger = dedupComposite(
       mergePreferNewer(snapObj?.monthlyActiveMembersLedger, mappedMamLedger, 'lastSeenAt', ['scopeKey']),
       (e) => `${e.workspaceId}:${e.monthKey}:${e.identityKey}:${e.scopeKey || ''}`,
@@ -3155,12 +3239,19 @@ export async function hydrateDatabaseFromSupabase(
       scheduledPosts: scheduledPostsRows.map((p: any) => ({
         id: p.id,
         communityId: p.community_id,
+        scopeKey: p.scope_key || undefined,
         authorId: p.author_id,
         title: p.title,
         message: p.message,
         channels: p.channels || { inApp: true, discord: false, telegram: false },
         scheduledFor: p.scheduled_for,
         status: p.status || 'scheduled',
+        processingStartedAt: p.processing_started_at || undefined,
+        claimId: p.claim_id || undefined,
+        attempts: typeof p.attempts === 'number' && Number.isFinite(p.attempts) ? p.attempts : undefined,
+        maxAttempts: typeof p.max_attempts === 'number' && Number.isFinite(p.max_attempts) ? p.max_attempts : undefined,
+        nextRetryAt: p.next_retry_at || undefined,
+        deliveryStatus: p.delivery_status || undefined,
         publishedAt: p.published_at || undefined,
         error: p.error || undefined,
         createdAt: p.created_at
@@ -3168,6 +3259,7 @@ export async function hydrateDatabaseFromSupabase(
       communityApiKeys: apiKeysRows.map((k: any) => ({
         id: k.id,
         communityId: k.community_id,
+        scopeKey: k.scope_key || undefined,
         name: k.name,
         keyPrefix: k.key_prefix,
         keyHash: k.key_hash,
@@ -3180,6 +3272,7 @@ export async function hydrateDatabaseFromSupabase(
       outboundWebhooks: outboundWebhooksRows.map((w: any) => ({
         id: w.id,
         communityId: w.community_id,
+        scopeKey: w.scope_key || undefined,
         name: w.name,
         url: w.url,
         secretHash: w.secret_hash,

@@ -43,7 +43,10 @@ export async function GET(req: NextRequest, _context?: any) {
     if (!result.success || !result.referral) {
       return NextResponse.json({ success: false, error: 'Referral code not found' }, { status: 404 });
     }
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+    }
 
     const appUrl = getVerifiedAppUrl(env);
     const ref = result.referral;
@@ -67,9 +70,18 @@ export async function GET(req: NextRequest, _context?: any) {
       return NextResponse.redirect(`${appUrl}${targetPath}`);
     }
 
+    const publicReferral = {
+      referralCode: ref.referralCode,
+      targetType: ref.targetType,
+      targetId: ref.targetId,
+      communityId: ref.communityId,
+      clicksCount: ref.clicksCount,
+      conversionsCount: ref.conversionsCount
+    };
+
     return NextResponse.json({
       success: true,
-      referral: ref,
+      referral: publicReferral,
       targetUrl: `${appUrl}${targetPath}`
     });
   } catch (err: unknown) {

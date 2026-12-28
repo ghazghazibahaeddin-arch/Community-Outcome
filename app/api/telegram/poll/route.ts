@@ -17,6 +17,16 @@ const globalPollState = globalThis as unknown as {
 
 export async function GET(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
+  await ensureDatabaseHydrated(env);
+  const authUser = await getAuthenticatedUserFromRequest(req, env);
+  if (!authUser) {
+    return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+  }
+  const db = getDatabase();
+  const ownsCommunity = db.communities.some((c) => c.ownerId === authUser.id);
+  if (!['platform_admin', 'community_owner'].includes(authUser.platformRole) && !ownsCommunity) {
+    return NextResponse.json({ success: false, error: 'Owner or admin access required' }, { status: 403 });
+  }
   const token = (env.TELEGRAM_BOT_TOKEN || '').trim();
   if (!token) {
     return NextResponse.json({ success: false, configured: false, error: 'TELEGRAM_BOT_TOKEN missing' }, { status: 400 });
@@ -163,7 +173,13 @@ export async function POST(req: NextRequest, _context?: any) {
     }
 
     if (processedCount > 0) {
-      await persistDatabaseNow(env);
+      const persistRes = await persistDatabaseNow(env);
+      if (!persistRes.ok) {
+        return NextResponse.json(
+          { success: false, error: persistRes.error || 'Failed to persist processed Telegram updates.' },
+          { status: 503 }
+        );
+      }
     }
 
     return NextResponse.json({

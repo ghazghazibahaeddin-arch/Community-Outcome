@@ -1,0 +1,75 @@
+=== EMPTY CATCH HANDLERS ===
+app/api/discord/interactions/route.ts:2002:            await syncDiscordMemberRoles({ community, user: verifyRes.user, explicitEnv: env }).catch(() => {});
+app/api/discord/interactions/route.ts:5052:      await dbOperations.releaseWebhookInteractionIdAsync(dedupeKey, env).catch(() => {});
+app/api/data/route.ts:1757:            }).catch(() => {});
+app/api/data/route.ts:1793:            ).catch(() => {});
+app/api/data/route.ts:1810:            ).catch(() => {});
+app/api/data/route.ts:1882:            ).catch(() => {});
+app/api/data/route.ts:1909:            ).catch(() => {});
+app/api/data/route.ts:1954:            ).catch(() => {});
+app/api/data/route.ts:1983:            ).catch(() => {});
+app/api/data/route.ts:2071:            }).catch(() => {});
+app/api/data/route.ts:2097:            }).catch(() => {});
+app/api/data/route.ts:2143:            }).catch(() => {});
+app/api/data/route.ts:2209:            ).catch(() => {});
+app/api/data/route.ts:2226:            ).catch(() => {});
+app/api/data/route.ts:3179:            await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
+app/api/data/route.ts:3221:            await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
+app/api/data/route.ts:3836:          await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
+app/api/data/route.ts:3881:            }).catch(() => {});
+app/api/data/route.ts:3891:                ).catch(() => {});
+app/api/data/route.ts:3915:                ).catch(() => {});
+app/api/data/route.ts:3988:            ).catch(() => {});
+app/api/data/route.ts:4005:            ).catch(() => {});
+app/api/data/route.ts:4047:            }).catch(() => {});
+app/api/data/route.ts:4129:          await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
+app/api/data/route.ts:4677:        await persistDatabaseNow(env).catch(() => {});
+app/api/telegram/miniapp-agent/route.ts:237:    await persistDatabaseNow(env).catch(() => {});
+app/api/telegram/poll/route.ts:162:      await fetch(`${tgBase}/bot${token}/getUpdates?offset=${globalPollState.__tgPollOffset}&limit=1&timeout=0`).catch(() => {});
+app/api/telegram/webhook/route.ts:98:          await dbOperations.releaseWebhookInteractionIdAsync(dedupeKey, env).catch(() => {});
+app/api/telegram/webhook/route.ts:123:      await dbOperations.releaseWebhookInteractionIdAsync(dedupeKey, env).catch(() => {});
+app/miniapp/page.tsx:2001:                        await navigator.clipboard?.writeText(json.data.shareUrl).catch(() => {});
+app/room/[roomId]/RoomPublicClient.tsx:86:      }).catch(() => {});
+app/recap/[userId]/RecapPublicClient.tsx:54:      .catch(() => {})
+app/achievement/[userId]/AchievementPublicClient.tsx:57:      .catch(() => {})
+app/page.tsx:343:            fetch(`/api/referrals?code=${encodeURIComponent(refParam)}`, { cache: 'no-store' }).catch(() => {});
+components/MiniAppOpenRoomsTab.tsx:273:                    }).catch(() => {});
+components/MiniAppOpenRoomsTab.tsx:283:                    navigator.clipboard?.writeText(url).catch(() => {});
+components/MiniAppOpenRoomsTab.tsx:289:                    }).catch(() => {});
+lib/services/auth.ts:850:    const p = deleteUserFromSupabase(userId, explicitEnv).catch(() => {});
+lib/services/botDomainService.ts:956:      ).catch(() => {});
+lib/services/botDomainService.ts:1027:  }).catch(() => {});
+lib/services/botDomainService.ts:1197:      ).catch(() => {});
+lib/services/botDomainService.ts:1227:      ).catch(() => {});
+lib/services/botDomainService.ts:1240:        ).catch(() => {});
+lib/services/botDomainService.ts:1258:        ).catch(() => {});
+lib/services/botDomainService.ts:1284:    ).catch(() => {});
+lib/services/botDomainService.ts:1301:    ).catch(() => {});
+lib/services/botDomainService.ts:1377:      ).catch(() => {});
+lib/services/botDomainService.ts:1398:      ).catch(() => {});
+lib/services/botDomainService.ts:1538:  }).catch(() => {});
+lib/services/botDomainService.ts:1638:    }).catch(() => {});
+lib/services/botDomainService.ts:1999:    ).catch(() => {});
+lib/services/botDomainService.ts:2023:    ).catch(() => {});
+lib/services/botDomainService.ts:2133:      ).catch(() => {});
+lib/services/botDomainService.ts:2148:      ).catch(() => {});
+lib/services/botDomainService.ts:2378:      ).catch(() => {});
+lib/services/botDomainService.ts:2393:      ).catch(() => {});
+lib/services/botDomainService.ts:2443:    await syncDiscordMemberRoles({ community: input.community, user: target, explicitEnv: input.explicitEnv }).catch(() => {});
+lib/services/botDomainService.ts:2582:  }).catch(() => {});
+lib/db/store.ts:1861:      .catch(() => {});
+lib/db/store.ts:4347:          const p = deleteBotConversationStateFromSupabase(r.id, explicitEnv).catch(() => {});
+lib/db/store.ts:5635:          const p = deleteCommunityConnectionFromSupabase(platform, remId).catch(() => {});
+lib/db/store.ts:7718:      const p = deleteWebhookFromSupabase(webhookId, explicitEnv).catch(() => {});
+
+=== UNSAFE HTML / EVAL ===
+app/miniapp/page.tsx:125: * without dangerouslySetInnerHTML.
+
+=== HARDCODED SECRET PATTERNS ===
+
+=== TODO / FIXME / HACK ===
+
+=== WINDOW.ALERT / CONFIRM / PROMPT ===
+
+=== LEGACY GUMROAD REFERENCES ===
+lib/types/index.ts:904:export type PaymentProvider = 'whop' | 'gumroad' | 'manual';

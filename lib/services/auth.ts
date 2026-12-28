@@ -805,24 +805,39 @@ export function isUserAuthorized(
 }
 
 /**
- * Permanently delete or anonymize a user account, revoking all active sessions and credentials.
+ * Pre-check whether a user account may be deleted (exists and is not sole owner of a community).
  */
-export function deleteUserAccount(
-  userId: string,
-  explicitEnv?: CloudflareEnv
-): { success: boolean; error?: string } {
+export function canDeleteUserAccount(userId: string): { success: boolean; error?: string } {
   const db = getDatabase();
   const userIndex = db.users.findIndex((u) => u.id === userId);
   if (userIndex === -1) {
     return { success: false, error: 'User account not found' };
   }
-
   const ownedCommunities = (db.communities || []).filter((c) => c.ownerId === userId);
   if (ownedCommunities.length > 0) {
     return {
       success: false,
       error: `Cannot delete account while you are sole owner of ${ownedCommunities.map((c) => c.name).join(', ')}. Transfer community ownership first.`
     };
+  }
+  return { success: true };
+}
+
+/**
+ * Permanently delete or anonymize a user account, revoking all active sessions and credentials.
+ */
+export function deleteUserAccount(
+  userId: string,
+  explicitEnv?: CloudflareEnv,
+  options?: { skipRemoteDelete?: boolean }
+): { success: boolean; error?: string } {
+  const check = canDeleteUserAccount(userId);
+  if (!check.success) return check;
+
+  const db = getDatabase();
+  const userIndex = db.users.findIndex((u) => u.id === userId);
+  if (userIndex === -1) {
+    return { success: false, error: 'User account not found' };
   }
 
   destroyAllUserSessions(userId, explicitEnv);
@@ -846,8 +861,14 @@ export function deleteUserAccount(
   }
 
   db.users.splice(userIndex, 1);
-  if (isSupabaseConfigured(explicitEnv)) {
-    const p = deleteUserFromSupabase(userId, explicitEnv).catch(() => {});
+  if (!options?.skipRemoteDelete && isSupabaseConfigured(explicitEnv)) {
+    const p = deleteUserFromSupabase(userId, explicitEnv)
+      .then((res) => {
+        if (!res.ok) console.warn('[deleteUserAccount] remote delete failed:', userId, res.error);
+      })
+      .catch((err) => {
+        console.warn('[deleteUserAccount] remote delete threw:', userId, err?.message || err);
+      });
     const cfCtx = getCloudflareExecutionContext();
     if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
   }

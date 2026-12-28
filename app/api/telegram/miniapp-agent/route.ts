@@ -234,7 +234,14 @@ export async function GET(req: NextRequest, _context?: any) {
       payload: { communityId: requestedCommId },
       ttlMinutes: 60 * 24 * 30
     });
-    await persistDatabaseNow(env).catch(() => {});
+    try {
+      const prefPersistRes = await persistDatabaseNow(env);
+      if (!prefPersistRes.ok) {
+        console.warn('[miniapp-agent] failed to persist active community preference:', prefPersistRes.error);
+      }
+    } catch (err) {
+      console.warn('[miniapp-agent] persist active community preference threw:', err instanceof Error ? err.message : err);
+    }
   }
 
   const actorKey = String(authUser.identities?.telegramId || `miniapp_${authUser.id}`);

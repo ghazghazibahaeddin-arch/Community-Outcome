@@ -375,7 +375,13 @@ export async function DELETE(req: NextRequest, _context?: any) {
       return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
     dbOperations.clearBotConversationState('telegram', authUser.id, 'tg_picker', env);
-    await persistDatabaseNow(env, { scope: 'auth' });
+    const persistRes = await persistDatabaseNow(env, { scope: 'auth' });
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Failed to persist Telegram chat picker state.' },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     return NextResponse.json(

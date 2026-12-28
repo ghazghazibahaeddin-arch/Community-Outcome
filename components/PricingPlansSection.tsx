@@ -996,20 +996,24 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                 activeSubscription?.lastPaymentStatus ||
                 effectiveWorkspace?.lastPaymentStatus ||
                 (subStatus === 'past_due' ? 'failed' : isPro ? 'paid' : 'free');
-              const histCurrency = (activeSubscription?.paidCurrency || activeSubscription?.currency || effectiveWorkspace?.currency || 'USD').toUpperCase();
+              const histCurrency = String(
+                activeSubscription?.paidCurrency || activeSubscription?.currency || effectiveWorkspace?.currency || ''
+              )
+                .trim()
+                .toUpperCase();
               const formattedHistorical =
-                typeof activeSubscription?.paidAmountMinorUnits === 'number'
+                typeof activeSubscription?.paidAmountMinorUnits === 'number' && histCurrency
                   ? formatMoney(
                       activeSubscription.paidAmountMinorUnits / Math.pow(10, getCurrencyDecimals(histCurrency)),
                       histCurrency
                     )
                   : typeof activeSubscription?.amountUsd === 'number'
-                    ? `${activeSubscription.amountUsd.toFixed(2)} ${histCurrency}`
+                    ? `${activeSubscription.amountUsd.toFixed(2)}${histCurrency ? ` ${histCurrency}` : ''}`
                     : typeof effectiveWorkspace?.amountUsd === 'number'
-                      ? `${effectiveWorkspace.amountUsd.toFixed(2)} ${histCurrency}`
+                      ? `${effectiveWorkspace.amountUsd.toFixed(2)}${histCurrency ? ` ${histCurrency}` : ''}`
                       : isPro
-                        ? livePricing.formattedPrice
-                        : '0.00 USD';
+                        ? (isRtl ? 'المبلغ التاريخي غير مسجّل' : 'Historical amount not recorded')
+                        : '0.00';
               const payLabel =
                 paymentStatus === 'paid'
                   ? isRtl ? 'مدفوع' : 'Paid'
@@ -1581,13 +1585,13 @@ export const PricingPlansSection: React.FC<PricingPlansSectionProps> = ({
                           <td className="py-2.5 font-mono text-end tabular-nums text-white">
                             {item.formattedAmount
                               ? item.formattedAmount
-                              : typeof item.amountMinorUnits === 'number'
+                              : typeof item.amountMinorUnits === 'number' && item.currency
                                 ? formatMoney(
-                                    item.amountMinorUnits / Math.pow(10, getCurrencyDecimals(item.currency || 'USD')),
-                                    item.currency || 'USD'
+                                    item.amountMinorUnits / Math.pow(10, getCurrencyDecimals(item.currency)),
+                                    item.currency
                                   )
                                 : typeof item.amountUsd === 'number'
-                                  ? `${item.amountUsd.toFixed(2)} ${item.currency || 'USD'}`
+                                  ? `${item.amountUsd.toFixed(2)}${item.currency ? ` ${item.currency}` : ''}`
                                   : '—'}
                           </td>
                         </tr>

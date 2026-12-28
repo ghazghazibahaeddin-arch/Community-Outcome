@@ -63,6 +63,7 @@ export async function GET(req: NextRequest, _context?: any) {
     const authUser = await getAuthenticatedUserFromRequest(req, env);
     const pricing = await getWhopPlanPricing(env);
     const baseCheckoutUrl = pricing.status === 'unavailable' ? '' : (pricing.checkoutUrl || '');
+    const allowDirectCheckout = String(env.WHOP_ALLOW_DIRECT_CHECKOUT || '').toLowerCase() === 'true';
     const providerConfigured = Boolean(getWhopApiKey(env) || env.WHOP_WEBHOOK_SECRET);
 
     const dynamicPlans = {
@@ -103,7 +104,7 @@ export async function GET(req: NextRequest, _context?: any) {
           pricingStatus: pricing.status,
           productName: 'Community OS Pro',
           productUrl: WHOP_PRO_PRODUCT_URL,
-          checkoutUrl: pricing.status === 'unavailable' ? '' : baseCheckoutUrl,
+          checkoutUrl: !allowDirectCheckout || pricing.status === 'unavailable' ? '' : baseCheckoutUrl,
           providerConfigured
         }
       });
@@ -258,14 +259,15 @@ export async function GET(req: NextRequest, _context?: any) {
     const paymentHistory = getScopedPaymentHistory(resolvedCommunityId, parsedScope.scopeKey);
     const ownerCommunities = (db.communities || []).filter((c) => c.ownerId === ownerId);
 
-    const checkoutUrl = isOwner
-      ? appendCheckoutParams(baseCheckoutUrl, {
-          custom_community_id: resolvedCommunityId,
-          custom_scope_key: parsedScope.canonicalKey,
-          custom_owner_id: ownerId,
-          email: authUser.email || ''
-        })
-      : '';
+    const checkoutUrl =
+      isOwner && allowDirectCheckout && baseCheckoutUrl
+        ? appendCheckoutParams(baseCheckoutUrl, {
+            custom_community_id: resolvedCommunityId,
+            custom_scope_key: parsedScope.canonicalKey,
+            custom_owner_id: ownerId,
+            email: authUser.email || ''
+          })
+        : '';
 
     return jsonNoStore({
       success: true,

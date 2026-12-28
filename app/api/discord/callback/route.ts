@@ -527,9 +527,9 @@ export async function GET(req: NextRequest, _context?: any) {
       );
     }
 
-    const matchedCommunity = db.communities.find(
-      (c) => (storedStateObj?.communityId && c.id === storedStateObj.communityId) || state.includes(`_${c.id}_`)
-    );
+    const matchedCommunity = storedStateObj?.communityId
+      ? db.communities.find((c) => c.id === storedStateObj.communityId)
+      : undefined;
 
     // If owner chose createNew flow (no target community yet), verify bot presence and persist pending guild selection for explicit Link vs Create confirmation
     if (!matchedCommunity && storedStateObj?.createNew) {
@@ -571,7 +571,16 @@ export async function GET(req: NextRequest, _context?: any) {
         },
         ttlMinutes: 30
       });
-      await persistDatabaseNow(env, { scope: 'auth' });
+      const persistPendingRes = await persistDatabaseNow(env, { scope: 'auth' });
+      if (!persistPendingRes.ok) {
+        return clearStateCookie(
+          NextResponse.redirect(
+            `${appUrl}/?tab=owner&section=connect&discord_error=${encodeURIComponent(
+              persistPendingRes.error || 'Failed to persist pending Discord server selection.'
+            )}`
+          )
+        );
+      }
       return clearStateCookie(
         NextResponse.redirect(
           `${appUrl}/?tab=owner&section=connect&discord_pending_guild=${encodeURIComponent(guildId)}&discord_pending_name=${encodeURIComponent(pendingName)}`

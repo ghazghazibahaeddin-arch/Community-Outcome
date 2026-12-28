@@ -1,0 +1,276 @@
+=== BILLING ROUTE CHECKOUT & CANCEL (250-305 & 350-440) ===
+   250	    const workspaceSummary = getBillingWorkspaceSummary(ownerId, {
+   251	      communityId: resolvedCommunityId,
+   252	      scopeKey: parsedScope.scopeKey
+   253	    });
+   254	    const targets = getBillingTargetsForOwner(ownerId, pricing.priceMonthlyUsd, pricing.currency ?? undefined, {
+   255	      billingInterval: pricing.billingInterval,
+   256	      billingType: pricing.billingType
+   257	    });
+   258	    const paymentHistory = getScopedPaymentHistory(resolvedCommunityId, parsedScope.scopeKey);
+   259	    const ownerCommunities = (db.communities || []).filter((c) => c.ownerId === ownerId);
+   260	
+   261	    const checkoutUrl = isOwner
+   262	      ? appendCheckoutParams(baseCheckoutUrl, {
+   263	          custom_community_id: resolvedCommunityId,
+   264	          custom_scope_key: parsedScope.canonicalKey,
+   265	          custom_owner_id: ownerId,
+   266	          email: authUser.email || ''
+   267	        })
+   268	      : '';
+   269	
+   270	    return jsonNoStore({
+   271	      success: true,
+   272	      communityId: resolvedCommunityId,
+   273	      scopeKey: parsedScope.canonicalKey,
+   274	      isOwner,
+   275	      userRole,
+   276	      subscription,
+   277	      entitlements,
+   278	      pricing,
+   279	      workspaceSummary,
+   280	      targets,
+   281	      paymentHistory,
+   282	      connectionReady,
+   283	      connectionReadyReason: connectionReadyReason || null,
+   284	      ownedCommunities: ownerCommunities,
+   285	      plans: dynamicPlans,
+   286	      checkout: isOwner
+   287	        ? {
+   288	            provider: 'whop',
+   289	            planId: getWhopProPlanId(env),
+   290	            priceMonthlyUsd: pricing.priceMonthlyUsd,
+   291	            currency: pricing.currency,
+   292	            formattedPrice: pricing.formattedPrice,
+   293	            billingInterval: pricing.billingInterval,
+   294	            billingType: pricing.billingType,
+   295	            priceSource: pricing.priceSource,
+---
+   350	        return jsonNoStore({ success: false, error: 'Only community owners can manage workspace billing mode' }, { status: 403 });
+   351	      }
+   352	      const requestedMode = body.communityMode === 'separate' ? 'separate' : 'unified';
+   353	      const res = dbOperations.setWorkspaceCommunityMode(authUser.id, requestedMode);
+   354	      const persistRes = await persistDatabaseNow(env);
+   355	      if (!persistRes.ok) {
+   356	        return jsonNoStore(
+   357	          { success: false, error: persistRes.error || 'Persistent database sync failed' },
+   358	          { status: 503 }
+   359	        );
+   360	      }
+   361	      return jsonNoStore({
+   362	        success: true,
+   363	        workspace: res.workspace,
+   364	        workspaceSummary: getBillingWorkspaceSummary(authUser.id),
+   365	        ownedCommunities: res.ownerCommunities
+   366	      });
+   367	    }
+   368	
+   369	    if (action === 'select_active_connections') {
+   370	      const db = getDatabase();
+   371	      const owned = (db.communities || []).filter((c) => c.ownerId === authUser.id);
+   372	      if (owned.length === 0 && authUser.platformRole !== 'community_owner' && authUser.platformRole !== 'platform_admin') {
+   373	        return jsonNoStore({ success: false, error: 'Only community owners can manage active platform connections' }, { status: 403 });
+   374	      }
+   375	      const updateRes = dbOperations.setWorkspaceActiveConnections(authUser.id, {
+   376	        activeTelegramGroupIds: Array.isArray(body.activeTelegramGroupIds) ? body.activeTelegramGroupIds : undefined,
+   377	        activeDiscordServerIds: Array.isArray(body.activeDiscordServerIds) ? body.activeDiscordServerIds : undefined
+   378	      });
+   379	      if (!updateRes.success) {
+   380	        return jsonNoStore({ success: false, error: updateRes.error || 'Failed to update active connections' }, { status: 400 });
+   381	      }
+   382	      const persistRes = await persistDatabaseNow(env);
+   383	      if (!persistRes.ok) {
+   384	        return jsonNoStore(
+   385	          { success: false, error: persistRes.error || 'Persistent database sync failed' },
+   386	          { status: 503 }
+   387	        );
+   388	      }
+   389	      return jsonNoStore({
+   390	        success: true,
+   391	        workspace: updateRes.workspace,
+   392	        workspaceSummary: getBillingWorkspaceSummary(authUser.id)
+   393	      });
+   394	    }
+   395	
+   396	    if (action === 'cancel_subscription') {
+   397	      const communityId = String(body.communityId || '').trim();
+   398	      if (!communityId) {
+   399	        return jsonNoStore({ success: false, error: 'communityId is required' }, { status: 400 });
+   400	      }
+   401	      const community = dbOperations.getCommunityById(communityId);
+   402	      if (!community) {
+   403	        return jsonNoStore({ success: false, error: 'Community not found' }, { status: 404 });
+   404	      }
+   405	      const isActualOwner = authUser.platformRole === 'platform_admin' || community.ownerId === authUser.id;
+   406	      if (!isActualOwner) {
+   407	        return jsonNoStore(
+   408	          { success: false, error: 'Only the workspace owner can cancel this subscription' },
+   409	          { status: 403 }
+   410	        );
+   411	      }
+   412	      const parsedScopeRes = parseBillingScopeKeyStrict(communityId, body.scopeKey ? String(body.scopeKey).trim() : undefined);
+   413	      if (!parsedScopeRes.ok) {
+   414	        return jsonNoStore({ success: false, error: parsedScopeRes.error }, { status: 400 });
+   415	      }
+   416	      const parsedScope = parsedScopeRes.target;
+   417	      const cancelRes = await cancelScopedSubscription({
+   418	        communityId,
+   419	        scopeKey: parsedScope.scopeKey,
+   420	        ownerUserId: community.ownerId || authUser.id,
+   421	        explicitEnv: env
+   422	      });
+   423	      const persistRes = await persistDatabaseNow(env);
+   424	      if (!persistRes.ok) {
+   425	        return jsonNoStore(
+   426	          { success: false, error: persistRes.error || 'Persistent database sync failed' },
+   427	          { status: 503 }
+   428	        );
+   429	      }
+   430	      const cancelHttpStatus =
+   431	        cancelRes.cancelOutcome === 'provider_failed'
+   432	          ? 502
+   433	          : cancelRes.cancelOutcome === 'no_api_key_pending_reconciliation'
+   434	            ? 409
+   435	            : 200;
+
+=== TELEGRAM MINIAPP PERSIST CALLS ===
+4-import { setSessionCookie } from '@/lib/services/auth';
+5-import { completeVerifiedTelegramAuth } from '@/lib/services/telegramAuthSession';
+6-import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
+7-import { safeParseJsonBody } from '@/lib/services/validation';
+8-import { trackMonthlyActiveMemberForCommunity } from '@/lib/services/subscriptionService';
+9:import { dbOperations, ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
+10-import { findCommunityForExternalChat } from '@/lib/services/botDomainService';
+11-
+12-function toHex(buf: ArrayBuffer): string {
+13-  return Array.from(new Uint8Array(buf))
+14-    .map((b) => b.toString(16).padStart(2, '0'))
+--
+376-              linkedGroupId,
+377-              verification.user.id,
+378-              memberStatus === 'kicked' ? 'removed' : 'left',
+379-              memberStatus === 'kicked' ? 'Removed from Telegram group' : 'Not an active member of Telegram group'
+380-            );
+381:            await persistDatabaseNow(env, { scope: 'auth' });
+382-          }
+383-          return NextResponse.json(
+384-            {
+385-              success: false,
+386-              error: `Live Telegram check confirms you are not currently a member of "${targetCommunity.telegramConfig?.groupTitle || targetCommunity.name}". Join the group first and reopen the Mini App.`
+--
+480-        );
+481-      }
+482-    }
+483-  }
+484-
+485:  await persistDatabaseNow(env, { scope: 'auth' });
+486-
+487-  const res = NextResponse.json({
+488-    success: true,
+489-    authMethod: 'telegram_miniapp_initdata',
+490-    user: outcome.user,
+
+=== REFERRALS PERSIST CALLS ===
+1-import { NextRequest, NextResponse } from 'next/server';
+2-import { createOrGetReferral, trackReferralEvent } from '@/lib/services/subscriptionService';
+3:import { ensureDatabaseHydrated, getDatabase, isMembershipActive, persistDatabaseNow } from '@/lib/db/store';
+4-import { getAuthenticatedUserFromRequest } from '@/lib/services/auth';
+5-import { getVerifiedAppUrl, verifyCsrfProtection } from '@/lib/services/securityConfig';
+6-import { resolveRuntimeEnvAsync } from '@/lib/env';
+7-import { safeParseJsonBody } from '@/lib/services/validation';
+8-
+--
+41-
+42-    const result = trackReferralEvent(code, 'click');
+43-    if (!result.success || !result.referral) {
+44-      return NextResponse.json({ success: false, error: 'Referral code not found' }, { status: 404 });
+45-    }
+46:    await persistDatabaseNow(env);
+47-
+48-    const appUrl = getVerifiedAppUrl(env);
+49-    const ref = result.referral;
+50-
+51-    let targetPath = `/?ref=${encodeURIComponent(code)}`;
+--
+153-      communityId: effectiveCommId,
+154-      referrerUserId: authUser.id,
+155-      targetType,
+156-      targetId: effectiveTargetId
+157-    });
+158:    const persistRes = await persistDatabaseNow(env);
+159-    if (!persistRes.ok) {
+160-      return NextResponse.json({ success: false, error: 'Database persistence failed' }, { status: 503 });
+161-    }
+162-
+163-    const appUrl = getVerifiedAppUrl(env);
+
+=== DISCORD CONNECT PERSIST CALLS ===
+1-// Community OS — Real Discord Server Connection, Permission Bitfield & Channel Verification Handler
+2-import crypto from 'crypto';
+3-import { NextRequest, NextResponse } from 'next/server';
+4:import { dbOperations, ensureDatabaseHydrated, getDatabase, persistDatabaseNow } from '@/lib/db/store';
+5-import { getAuthenticatedUserFromRequest, getUserRoleInCommunity, isHttpsRequest } from '@/lib/services/auth';
+6-import {
+7-  DISCORD_OAUTH_COOKIE_NAME,
+8-  generatePkcePair,
+9-  getDiscordRedirectUri,
+--
+360-        mappingValid: Boolean(cleanServerId && resolvedChannelId),
+361-        e2eTested: comm.discordConfig.readiness?.e2eTested ?? false,
+362-        lastE2eTestedAt: comm.discordConfig.lastE2eTestedAt
+363-      };
+364-    }
+365:    await persistDatabaseNow(env, { scope: 'auth' });
+366-
+367-    return NextResponse.json({
+368-      success: true,
+369-      community: result.community,
+370-      server: {
+
+=== AUTH.TS PASSWORD HASHING / SESSION ===
+18:  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+22:  return crypto.createHash('sha256').update(String(rawToken || '').trim()).digest('hex');
+81:    secure?: boolean;
+88:  const secure = options?.secure ?? (options?.req ? isHttpsRequest(options.req) : true);
+103:    httpOnly: true,
+104:    secure: isCrossSite ? true : secure,
+105:    sameSite: isCrossSite ? 'none' : 'lax',
+117:  options?: { isCrossSite?: boolean; secure?: boolean; req?: NextRequest }
+120:  const secure = options?.secure ?? (options?.req ? isHttpsRequest(options.req) : true);
+124:    httpOnly: true,
+125:    secure: isCrossSite ? true : secure,
+126:    sameSite: isCrossSite ? 'none' : 'lax',
+197:  const secretKey = crypto.createHash('sha256').update(token).digest();
+198:  const expectedHmac = crypto.createHmac('sha256', secretKey).update(checkString).digest('hex');
+201:    const isValid = crypto.timingSafeEqual(Buffer.from(rawHash, 'hex'), Buffer.from(expectedHmac, 'hex'));
+212: * Hash a password using scrypt with salt
+215:  const salt = crypto.randomBytes(16).toString('hex');
+216:  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+225:    const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+226:    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(storedHash, 'hex'));
+261:  const userId = `usr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+357:  const rawToken = crypto.randomBytes(32).toString('base64url');
+370:    id: `sess_${nowMs}_${crypto.randomBytes(6).toString('hex')}`,
+566: * Create a cryptographically secure, single-use, time-limited password reset token.
+598:  const resetToken = crypto.randomBytes(32).toString('hex');
+
+=== FORGOT-PASSWORD PERSIST CALLS ===
+1-import { NextRequest, NextResponse } from 'next/server';
+2:import { ensureDatabaseHydrated, persistDatabaseNow } from '@/lib/db/store';
+3-import { requestPasswordReset } from '@/lib/services/auth';
+4-import { resolveRuntimeEnvAsync } from '@/lib/env';
+5-import { checkRateLimitAsync, getClientIp } from '@/lib/services/rateLimit';
+6-import { getVerifiedAppUrl } from '@/lib/services/securityConfig';
+7-import { safeParseJsonBody } from '@/lib/services/validation';
+--
+29-    }
+30-
+31-    await ensureDatabaseHydrated(env);
+32-    const appUrl = getVerifiedAppUrl(env);
+33-    const result = await requestPasswordReset(email, appUrl, env);
+34:    await persistDatabaseNow(env);
+35-
+36-    return NextResponse.json(result);
+37-  } catch (err: unknown) {
+38-    const message = err instanceof Error ? err.message : String(err);
+39-    return NextResponse.json({ success: false, error: message }, { status: 500 });

@@ -1,0 +1,107 @@
+=== TIMESTAMP ===
+2026-12-27T03:52:05Z
+=== PWD ===
+/app/applet
+=== VERSIONS ===
+node=v22.24.0
+npm=10.9.9
+bun=1.4.5
+=== GIT STATUS ===
+NO .git directory present in workspace
+=== ENV FILES (NAMES ONLY) ===
+-rw-r--r-- 1 root root 3355 Dec 27 03:49 .env.example
+=== SHELL ENV VAR NAMES MATCHING APP SERVICES (NO VALUES) ===
+APP_URL
+NEXT_TELEMETRY_DISABLED
+NODE_ENV
+=== TOP LEVEL ===
+total 2034
+drwxr-xr-x 1 appuser appuser    660 Dec 27 03:52 .
+drwxr-xr-x 1 root    root        80 Dec 27 03:51 ..
+drwxr-xr-x 1 root    root        60 Dec 27 03:49 .aistudio
+drwxr-xr-x 1 root    root       660 Dec 27 03:49 app
+-rw-r--r-- 1 root    root     22625 Dec 27 03:49 AUDIT_AND_REPAIR_REPORT.md
+-rw-r--r-- 1 root    root    193517 Dec 27 03:49 bun.lock
+drwxr-xr-x 1 root    root       700 Dec 27 03:49 components
+-rw-r--r-- 1 root    root     17929 Dec 27 03:49 CUSTOMER_READY_RELEASE_REPORT.md
+drwxr-xr-x 1 root    root        80 Dec 27 03:49 data
+drwxr-xr-x 1 root    root        60 Dec 27 03:52 engineering-audit
+-rw-r--r-- 1 root    root      3355 Dec 27 03:49 .env.example
+-rw-r--r-- 1 root    root       294 Dec 27 03:49 eslint.config.mjs
+-rw-r--r-- 1 root    root        24 Dec 27 03:50 .eslintrc.json
+-rw-r--r-- 1 root    root       142 Dec 27 03:49 fetch.d.ts
+-rw-r--r-- 1 root    root       119 Dec 27 03:49 .gitignore
+drwxr-xr-x 1 root    root        60 Dec 27 03:49 hooks
+drwxr-xr-x 1 root    root       220 Dec 27 03:49 lib
+-rw-r--r-- 1 root    root       314 Dec 27 03:49 metadata.json
+drwxr-xr-x 1 root    root       260 Dec 27 03:52 .next
+-rw-r--r-- 1 root    root      1646 Dec 27 03:49 next.config.ts
+-rw-r--r-- 1 root    root       262 Dec 27 03:49 next-env.d.ts
+drwxr-xr-x 1 root    root      8800 Dec 27 03:49 node_modules
+-rw-r--r-- 1 root    root       191 Dec 27 03:49 open-next.config.ts
+-rw-r--r-- 1 root    root      1409 Dec 27 03:49 package.json
+-rw-r--r-- 1 root    root    395268 Dec 27 03:49 package-lock.json
+-rw-r--r-- 1 root    root       168 Dec 27 03:49 postcss.config.mjs
+drwxr-xr-x 1 root    root        60 Dec 27 03:49 public
+drwxr-xr-x 1 root    root       580 Dec 27 03:50 scripts
+drwxr-xr-x 1 root    root        60 Dec 27 03:49 supabase
+-rw-r--r-- 1 root    root       842 Dec 27 03:49 tsconfig.json
+-rw-r--r-- 1 root    root    811308 Dec 27 03:49 tsconfig.tsbuildinfo
+-rw-r--r-- 1 root    root    626534 Dec 27 03:49 worker-configuration.d.ts
+-rw-r--r-- 1 root    root      1245 Dec 27 03:49 wrangler.jsonc
+=== MIGRATIONS ===
+total 124
+drwxr-xr-x 1 root root   260 Dec 27 03:49 .
+drwxr-xr-x 1 root root    60 Dec 27 03:49 ..
+-rw-r--r-- 1 root root  9649 Dec 27 03:49 20261101_init_schema.sql
+-rw-r--r-- 1 root root 19498 Dec 27 03:49 20261120_production_authoritative_rls.sql
+-rw-r--r-- 1 root root  1785 Dec 27 03:49 20261128_bot_states_and_logs.sql
+-rw-r--r-- 1 root root  5840 Dec 27 03:49 20261129_member_identity_discovery_routing.sql
+-rw-r--r-- 1 root root  1975 Dec 27 03:49 20261201_telegram_widget_hashed_sessions.sql
+-rw-r--r-- 1 root root  9438 Dec 27 03:49 20261203_billing_workspaces_mam_whop.sql
+-rw-r--r-- 1 root root  2113 Dec 27 03:49 20261208_fix_service_role_table_grants.sql
+-rw-r--r-- 1 root root  8682 Dec 27 03:49 20261216_community_experience.sql
+-rw-r--r-- 1 root root 37333 Dec 27 03:49 20261224_consolidated_growth_and_workspace_billing.sql
+-rw-r--r-- 1 root root 23108 Dec 27 03:49 20261225_canonical_billing_mam_credits_repair.sql
+-rw-r--r-- 1 root root  4802 Dec 27 03:49 20261226_multi_scope_subscriptions_sync.sql
+=== SCRIPTS ===
+total 595
+drwxr-xr-x 1 root    root      580 Dec 27 03:50 .
+drwxr-xr-x 1 appuser appuser   660 Dec 27 03:52 ..
+-rw-r--r-- 1 root    root    44739 Dec 27 03:49 bot_service_runner.mjs
+-rw-r--r-- 1 root    root     6883 Dec 27 03:49 migrate_to_supabase.mjs
+-rw-r--r-- 1 root    root     9557 Dec 27 03:49 register_discord_commands.mjs
+-rw-r--r-- 1 root    root     8131 Dec 27 03:49 register_telegram_webhook.mjs
+-rw-r--r-- 1 root    root     7149 Dec 27 03:49 repair_platform.mjs
+-rw-r--r-- 1 root    root     3577 Dec 27 03:49 rotate_secrets.mjs
+-rw-r--r-- 1 root    root     2966 Dec 27 03:49 test_discord_interactions.mjs
+-rw-r--r-- 1 root    root    41090 Dec 27 03:49 verify_all_journeys.mjs
+-rw-r--r-- 1 root    root    45872 Dec 27 03:49 verify_billing_and_workspace_e2e.mjs
+-rw-r--r-- 1 root    root    54098 Dec 27 03:49 verify_bot_repairs.mjs
+-rw-r--r-- 1 root    root     4858 Dec 27 03:49 verify_cloudflare_workers_migration.mjs
+-rw-r--r-- 1 root    root    18782 Dec 27 03:49 verify_discovery_linking.mjs
+-rw-r--r-- 1 root    root    20528 Dec 27 03:49 verify_economy_and_referrals.mjs
+-rw-r--r-- 1 root    root    19557 Dec 27 03:49 verify_entitlements_limits_credits.mjs
+-rw-r--r-- 1 root    root     8778 Dec 27 03:49 verify_fix_01_reset_community.mjs
+-rw-r--r-- 1 root    root    29165 Dec 27 03:49 verify_forensic_audit_repairs.mjs
+-rw-r--r-- 1 root    root    33745 Dec 27 03:49 verify_full_acceptance.mjs
+-rw-r--r-- 1 root    root    33658 Dec 27 03:49 verify_full_audit.mjs
+-rw-r--r-- 1 root    root    25909 Dec 27 03:49 verify_full_repair_order.mjs
+-rw-r--r-- 1 root    root    71945 Dec 27 03:49 verify_identity_membership_routing.mjs
+-rw-r--r-- 1 root    root    16831 Dec 27 03:49 verify_master_hardening.mjs
+-rw-r--r-- 1 root    root    22368 Dec 27 03:49 verify_member_growth_engine.mjs
+-rw-r--r-- 1 root    root    17778 Dec 27 03:49 verify_organic_growth_engine.mjs
+-rw-r--r-- 1 root    root     7297 Dec 27 03:49 verify_production_security.mjs
+-rw-r--r-- 1 root    root     5469 Dec 27 03:50 verify_protocol_audit_repairs.mjs
+-rw-r--r-- 1 root    root    21160 Dec 27 03:49 verify_remediation_e2e.mjs
+-rw-r--r-- 1 root    root    21407 Dec 27 03:49 verify_workspace_billing_isolation.mjs
+=== LOCKFILES ===
+-rw-r--r-- 1 root root 193517 Dec 27 03:49 bun.lock
+-rw-r--r-- 1 root root 395268 Dec 27 03:49 package-lock.json
+=== ESLINT CONFIGS ===
+-rw-r--r-- 1 root root 294 Dec 27 03:49 eslint.config.mjs
+-rw-r--r-- 1 root root  24 Dec 27 03:50 .eslintrc.json
+=== HEALTH LIVE ===
+{"status":"alive","probe":"liveness","environment":"development","runtime":"nodejs","timestamp":"2026-12-27T03:52:11.345Z"}
+=== HEALTH READY ===
+{"status":"ok","probe":"readiness","environment":"development","runtime":"nodejs","dataMode":"production","persistenceMode":"local_memory","supabaseConfigured":false,"supabaseUrlConfigured":false,"supabaseSecretKeyConfigured":false,"supabaseConnected":false,"supabaseSchemaReady":false,"supabaseLatencyMs":null,"supabaseError":null,"integrations":{"discordConfigured":true,"discordBotTokenConfigured":true,"discordOAuthSecretConfigured":false,"telegramBotConfigured":true,"telegramWebhookSecretConfigured":true,"telegramOidcConfigured":true,"telegramOidcCodeFlowConfigured":false,"whopWebhookSecretConfigured":false,"emailProviderConfigured":false},"timestamp":"2026-12-27T03:52:11.420Z"}

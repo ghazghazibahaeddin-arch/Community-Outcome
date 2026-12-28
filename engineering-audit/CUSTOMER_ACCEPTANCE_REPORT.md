@@ -1,0 +1,18 @@
+# CUSTOMER_ACCEPTANCE_REPORT.md — Stage 12 Role-Based Acceptance Matrix
+
+| Customer Role | Tested Scope | Automated Proof | Live External Proof | Status | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **New Customer** | Signup, cookie security (no `sessionToken` leak), privacy defaults, forgot-password fail-closed | `verify_master_hardening`, `verify_protocol_audit_repairs` | Email reset delivery (`Resend`) unconfigured | **PARTIAL / EXTERNAL_BLOCKED** | Signup/login local OK; live email reset blocked without `RESEND_API_KEY` |
+| **Free Customer** | 0-community personal goals, portfolio honesty, credits ledger, referral anti-self-claim, workspace limits | `verify_member_growth_engine` (11/11), `verify_economy_and_referrals` (9/9), `verify_entitlements_limits_credits` (14/14) | Live Supabase DB not connected | **AUTOMATED_PASS / LIVE_DB_BLOCKED** | Core free rules enforced server-side |
+| **Paid Customer (Pro)** | Whop checkout metadata & persistence fail-closed, webhook HMAC/idempotency/refunds, historical price truthfulness | `verify_workspace_billing_isolation` (18/18), `verify_full_repair_order` (14/14), `verify_forensic_audit_repairs` (17/17), `verify_protocol_audit_repairs` (#5,#6,#9) | Whop API/webhook secret absent | **AUTOMATED_PASS / LIVE_WHOP_BLOCKED** | Must verify live Whop sandbox checkout, renewal, cancel & refund before charging customers |
+| **Community Owner** | Create/manage community, scoped `reset_to_clean_production`, Agent Kit approval gate, connection center, active limits | `verify_fix_01_reset_community` (8/8), `verify_master_hardening` (12/12), `verify_full_acceptance` (9/9) | Live browser click-through & Supabase DB blocked | **PARTIAL / LIVE_BLOCKED** | `delete_account`, `discord/connect`, `telegram/poll` hardened |
+| **Community Member** | Action Links (26 types), Open Rooms, Skill Proofs, Idea Garden, cross-tenant isolation, `link_platform` blocked | `verify_organic_growth_engine` (10/10), `verify_full_acceptance` (9/9), `verify_protocol_audit_repairs` (#1) | Live Telegram/Discord OAuth blocked | **AUTOMATED_PASS / LIVE_BLOCKED** | Direct unverified platform ID binding closed (`403`) |
+| **Discord Scope** | Ed25519 signature check, per-guild `scopeKey` isolation, pause enforcement, strict OAuth state matching | `verify_workspace_billing_isolation`, `verify_full_acceptance`, `verify_protocol_audit_repairs` (#8,#11) | `DISCORD_CLIENT_SECRET` absent; no live guild E2E | **PARTIAL / LIVE_OAUTH_BLOCKED** | Guild OAuth login/install requires `DISCORD_CLIENT_SECRET` |
+| **Telegram Scope** | Webhook secret (`403`), per-group `scopeKey` MAM, single-use entry ticket persistence fail-closed, Mini App `initData` reject | `verify_full_acceptance` (`initData`), `verify_protocol_audit_repairs` (#4,#7) | `TELEGRAM_OIDC_CLIENT_SECRET` absent; no live group E2E | **PARTIAL / LIVE_OIDC_BLOCKED** | Authenticated `GET /api/telegram/poll` enforced |
+| **Platform Admin** | Admin RBAC checks (`403` on non-admin), health probes, cron fail-closed | `verify_entitlements_limits_credits`, `verify_master_hardening` | Dedicated live admin E2E not executed | **PARTIAL** | Role checks enforced server-side; full admin UI browser QA still pending |
+
+## Acceptance Gate Summary
+- **Security Gate:** PASS (automated/static; live Supabase RLS test `BLOCKED`)
+- **Data Persistence Gate:** PASS (fail-closed code; live Postgres persistence/restart test `BLOCKED`)
+- **Billing Integrity Gate:** PASS (contract/mock tests; live Whop Sandbox `BLOCKED`)
+- **Quality Gate:** **BLOCKED** (`npx tsc --noEmit` & targeted ESLint PASS, `148/148` automated tests PASS, but full `npm run lint` and `next build` timed out in sandbox container)

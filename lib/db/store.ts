@@ -4344,7 +4344,13 @@ export const dbOperations = {
       );
       if (isSupabaseConfigured(explicitEnv)) {
         for (const r of removed) {
-          const p = deleteBotConversationStateFromSupabase(r.id, explicitEnv).catch(() => {});
+          const p = deleteBotConversationStateFromSupabase(r.id, explicitEnv)
+            .then((res) => {
+              if (!res.ok) console.warn('[clearBotConversationState] remote delete failed:', r.id, res.error);
+            })
+            .catch((err) => {
+              console.warn('[clearBotConversationState] remote delete threw:', r.id, err?.message || err);
+            });
           const cfCtx = getCloudflareExecutionContext();
           if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
         }
@@ -5076,7 +5082,22 @@ export const dbOperations = {
 
   // Community Role Management (Part 3.1)
   updateCommunityMemberRole: (communityId: string, userId: string, role: UserRole, actorId = 'usr_sarah') => {
+    const ALLOWED_COMMUNITY_ROLES: readonly string[] = [
+      'community_owner',
+      'admin',
+      'moderator',
+      'reviewer',
+      'task_manager',
+      'member'
+    ];
+    if (!ALLOWED_COMMUNITY_ROLES.includes(String(role || ''))) {
+      throw new Error(`Invalid community role: ${String(role || '')}`);
+    }
     const db = getDatabase();
+    const userExists = (db.users || []).some(u => u.id === userId);
+    if (!userExists) {
+      throw new Error(`Cannot assign role: user ${userId} not found`);
+    }
     const nowIso = new Date().toISOString();
     let membership = db.memberships.find(m => m.communityId === communityId && m.userId === userId);
     if (!membership) {
@@ -5632,7 +5653,13 @@ export const dbOperations = {
       );
       if (isSupabaseConfigured()) {
         for (const remId of removedIds) {
-          const p = deleteCommunityConnectionFromSupabase(platform, remId).catch(() => {});
+          const p = deleteCommunityConnectionFromSupabase(platform, remId)
+            .then((res) => {
+              if (!res.ok) console.warn('[disconnectPlatform] remote delete failed:', platform, remId, res.error);
+            })
+            .catch((err) => {
+              console.warn('[disconnectPlatform] remote delete threw:', platform, remId, err?.message || err);
+            });
           const cfCtx = getCloudflareExecutionContext();
           if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
         }
@@ -7715,7 +7742,13 @@ export const dbOperations = {
     const [removed] = list.splice(idx, 1);
     db.outboundWebhooks = list;
     if (isSupabaseConfigured(explicitEnv)) {
-      const p = deleteWebhookFromSupabase(webhookId, explicitEnv).catch(() => {});
+      const p = deleteWebhookFromSupabase(webhookId, explicitEnv)
+        .then((res) => {
+          if (!res.ok) console.warn('[deleteOutboundWebhook] remote delete failed:', webhookId, res.error);
+        })
+        .catch((err) => {
+          console.warn('[deleteOutboundWebhook] remote delete threw:', webhookId, err?.message || err);
+        });
       const cfCtx = getCloudflareExecutionContext();
       if (cfCtx?.waitUntil) cfCtx.waitUntil(p);
     }

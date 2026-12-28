@@ -6,6 +6,7 @@ import { getDisplayEmail, isValidSocialHandle } from '@/lib/utils/identityDispla
 import { computeCommunityAnalytics } from '@/lib/services/analytics';
 import { runAllJourneyVerifications } from '@/lib/services/testingSuite';
 import {
+  canDeleteUserAccount,
   clearSessionCookie,
   deleteUserAccount,
   getAuthenticatedUserFromRequest,
@@ -31,6 +32,7 @@ import {
   redeemInviteAtomicInSupabase,
   acceptOfferAtomicInSupabase,
   deleteExternalAuthFromSupabase,
+  deleteUserFromSupabase,
   deleteCommunityWorkspaceDataFromSupabase,
   isSupabaseConfigured
 } from '@/lib/db/supabase';
@@ -2619,30 +2621,44 @@ export async function POST(req: NextRequest, _context?: any) {
       }
 
       case 'delete_account': {
-        const delRes = deleteUserAccount(authUser!.id, env);
+        const preCheck = canDeleteUserAccount(authUser!.id);
+        if (!preCheck.success) {
+          return NextResponse.json({ success: false, error: preCheck.error }, { status: 400 });
+        }
+        if (isSupabaseConfigured(env)) {
+          const remoteDel = await deleteUserFromSupabase(authUser!.id, env);
+          if (!remoteDel.ok) {
+            return NextResponse.json(
+              { success: false, error: remoteDel.error || 'Failed to delete account from production database.' },
+              { status: 503 }
+            );
+          }
+        }
+        const delRes = deleteUserAccount(authUser!.id, env, { skipRemoteDelete: true });
         if (!delRes.success) {
           return NextResponse.json({ success: false, error: delRes.error }, { status: 400 });
         }
-        await persistDatabaseNow(env);
+        const persistRes = await persistDatabaseNow(env);
+        if (!persistRes.ok) {
+          return NextResponse.json(
+            { success: false, error: persistRes.error || 'Failed to persist account deletion to production database.' },
+            { status: 503 }
+          );
+        }
         const res = NextResponse.json({ success: true, result: { deleted: true } });
         clearSessionCookie(res, { req });
         return res;
       }
 
       case 'link_platform': {
-        const targetUserId = authUser!.id;
-        if (payload.platform !== 'discord' && payload.platform !== 'telegram') {
-          return NextResponse.json({ success: false, error: 'Invalid platform specified' }, { status: 400 });
-        }
-        if (!String(payload.id || '').trim()) {
-          return NextResponse.json({ success: false, error: 'Platform ID is required' }, { status: 400 });
-        }
-        const linkRes = dbOperations.linkPlatformIdentity(targetUserId, payload.platform, String(payload.id), String(payload.username || ''));
-        if (linkRes && 'error' in linkRes) {
-          return NextResponse.json({ success: false, error: linkRes.error }, { status: 409 });
-        }
-        result = linkRes;
-        break;
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              'Direct unverified platform linking is disabled. Connect Discord via OAuth (/api/discord/connect) or Telegram via verified OIDC/Mini App sign-in.'
+          },
+          { status: 403 }
+        );
       }
 
       case 'unlink_platform': {
@@ -2650,8 +2666,16 @@ export async function POST(req: NextRequest, _context?: any) {
         if (payload.platform !== 'discord' && payload.platform !== 'telegram') {
           return NextResponse.json({ success: false, error: 'Invalid platform specified' }, { status: 400 });
         }
+        if (isSupabaseConfigured(env)) {
+          const remoteDel = await deleteExternalAuthFromSupabase(targetUserId, payload.platform, env);
+          if (!remoteDel.ok) {
+            return NextResponse.json(
+              { success: false, error: remoteDel.error || 'Failed to remove linked identity from production database.' },
+              { status: 503 }
+            );
+          }
+        }
         result = dbOperations.unlinkPlatformIdentity(targetUserId, payload.platform);
-        await deleteExternalAuthFromSupabase(targetUserId, payload.platform, env);
         break;
       }
 
@@ -3155,8 +3179,10 @@ export async function POST(req: NextRequest, _context?: any) {
       case 'update_member_role': {
         const actorId = authUser!.id;
         const commId = String(payload.communityId || '').trim();
-        if (!commId) {
-          return NextResponse.json({ success: false, error: 'communityId is required' }, { status: 400 });
+        const targetUserId = String(payload.userId || '').trim();
+        const requestedRole = String(payload.role || '').trim();
+        if (!commId || !targetUserId) {
+          return NextResponse.json({ success: false, error: 'communityId and userId are required' }, { status: 400 });
         }
         const role = getUserRoleInCommunity(actorId, commId);
         if (!['platform_admin', 'community_owner', 'admin'].includes(role)) {
@@ -3165,18 +3191,41 @@ export async function POST(req: NextRequest, _context?: any) {
             { status: 403 }
           );
         }
-        if ((payload.role === 'platform_admin' || payload.role === 'community_owner') && role !== 'platform_admin' && role !== 'community_owner') {
-          return NextResponse.json({ success: false, error: 'Only community owner can assign owner role.' }, { status: 403 });
+        if (requestedRole === 'platform_admin') {
+          return NextResponse.json(
+            { success: false, error: 'platform_admin role cannot be assigned through community role management.' },
+            { status: 403 }
+          );
         }
-        if (payload.userId === actorId && role === 'member') {
-          return NextResponse.json({ success: false, error: 'Cannot elevate your own role.' }, { status: 403 });
+        const ALLOWED_COMMUNITY_ROLES = ['community_owner', 'admin', 'moderator', 'reviewer', 'task_manager', 'member'];
+        if (!ALLOWED_COMMUNITY_ROLES.includes(requestedRole)) {
+          return NextResponse.json({ success: false, error: 'Invalid community role.' }, { status: 400 });
         }
-        result = dbOperations.updateCommunityMemberRole(commId, payload.userId, payload.role, actorId);
+        if (requestedRole === 'community_owner' && role !== 'platform_admin') {
+          return NextResponse.json(
+            { success: false, error: 'Only platform administrators can assign the community_owner role directly.' },
+            { status: 403 }
+          );
+        }
+        const targetCurrentRole = getUserRoleInCommunity(targetUserId, commId);
+        if ((targetCurrentRole === 'community_owner' || targetCurrentRole === 'platform_admin') && role !== 'platform_admin') {
+          return NextResponse.json(
+            { success: false, error: 'Cannot modify the role of a community owner or platform administrator.' },
+            { status: 403 }
+          );
+        }
+        const targetUserExists = (db.users || []).some((u) => u.id === targetUserId);
+        if (!targetUserExists) {
+          return NextResponse.json({ success: false, error: 'Target user not found' }, { status: 404 });
+        }
+        result = dbOperations.updateCommunityMemberRole(commId, targetUserId, requestedRole as any, actorId);
         {
           const comm = db.communities.find((c) => c.id === commId);
-          const targetUser = db.users.find((u) => u.id === payload.userId);
+          const targetUser = db.users.find((u) => u.id === targetUserId);
           if (comm && targetUser && comm.discordConfig?.autoRoleSync !== false) {
-            await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch(() => {});
+            await syncDiscordMemberRoles({ community: comm, user: targetUser, explicitEnv: env }).catch((err) => {
+              console.warn('[update_member_role] Discord role sync warning:', err?.message || err);
+            });
           }
         }
         break;
@@ -4674,7 +4723,6 @@ export async function POST(req: NextRequest, _context?: any) {
           );
         }
         const testRes = await sendOwnerBotTestMessage(commId, platform, authUser!.id, env);
-        await persistDatabaseNow(env).catch(() => {});
         const refreshedComm = getDatabase().communities.find((c) => c.id === commId) || null;
         if (!testRes.ok) {
           return NextResponse.json(

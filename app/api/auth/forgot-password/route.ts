@@ -31,7 +31,13 @@ export async function POST(req: NextRequest, _context?: any) {
     await ensureDatabaseHydrated(env);
     const appUrl = getVerifiedAppUrl(env);
     const result = await requestPasswordReset(email, appUrl, env);
-    await persistDatabaseNow(env);
+    const persistRes = await persistDatabaseNow(env);
+    if (!persistRes.ok) {
+      return NextResponse.json(
+        { success: false, error: persistRes.error || 'Failed to persist password reset request.' },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json(result);
   } catch (err: unknown) {
