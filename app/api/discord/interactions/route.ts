@@ -1963,6 +1963,7 @@ export async function POST(req: NextRequest, _context?: any) {
                       '• `/experts` — Browse community experts & book 1:1 office hours\n' +
                       '• `/polls` & `/poll` — Vote & create Poll2Plan decisions\n' +
                       '• `/events` & `/event-create` — View events, RSVP & schedule events\n' +
+                      '• `/discover`, `/checkin`, `/qotd`, `/kudos`, `/leaderboard` — Play, check-in & recognition\n' +
                       '• `/notifications` — Private unread inbox notifications\n' +
                       '• `/sync-roles` — Sync Discord server roles & verified skill roles\n' +
                       '• `/info` — Community overview & rules\n' +

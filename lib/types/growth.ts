@@ -62,7 +62,7 @@ export interface OpenProject {
   summary: string;
   goal: string;
   tags: string[];
-  status: 'active' | 'seeking_help' | 'completed' | 'archived';
+  status: 'draft' | 'active' | 'paused' | 'seeking_help' | 'completed' | 'archived';
   steps: ProjectStep[];
   links: ProjectLink[];
   progressLog: ProjectProgressEntry[];
@@ -136,7 +136,10 @@ export interface OpenRoom {
   responses: OpenRoomResponse[];
   allowGuestVote: boolean;
   allowGuestComment: boolean;
-  status: 'open' | 'closed' | 'archived';
+  allowReason?: boolean;
+  allowVoteChange?: boolean;
+  resultsVisibility?: 'always' | 'after_vote' | 'after_close';
+  status: 'draft' | 'open' | 'closed' | 'archived';
   expiresAt?: string;
   viewCount: number;
   shareClicks: number;
@@ -154,6 +157,7 @@ export type SkillProofStatus =
   | 'self_declared'
   | 'evidence_submitted'
   | 'peer_reviewed'
+  | 'revision_requested'
   | 'verified';
 
 export type SkillDomain =
@@ -186,6 +190,7 @@ export interface SkillProofReview {
   rating: 1 | 2 | 3 | 4 | 5;
   feedback: string;
   recommendsVerify: boolean;
+  decision?: 'peer_approve' | 'request_revision' | 'reject' | 'verify';
   createdAt: string;
 }
 
@@ -231,7 +236,19 @@ export interface SkillExchangeListing {
   description: string;
   skills: string[];
   interests: string[];
-  helpType: 'skill' | 'review' | 'mentoring' | 'consultation' | 'partner' | 'knowledge';
+  helpType:
+    | 'skill'
+    | 'service'
+    | 'review'
+    | 'mentoring'
+    | 'consultation'
+    | 'partner'
+    | 'knowledge'
+    | 'help'
+    | 'project_collab'
+    | 'coaching'
+    | 'expert_opinion'
+    | 'experience';
   availability: string;
   locationMode: 'remote' | 'local' | 'hybrid';
   location?: string;
@@ -248,15 +265,27 @@ export interface SkillExchangeMatch {
   initiatorId: string;
   recipientId: string;
   message: string;
-  status: 'pending' | 'accepted' | 'declined' | 'completed';
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'disputed' | 'completed';
   mutualConsentAt?: string;
   outcomeSummary?: string;
   outcomeUrl?: string;
   initiatorCompletedAt?: string;
   recipientCompletedAt?: string;
+  initiatorAddToPortfolio?: boolean;
+  initiatorPortfolioIsPublic?: boolean;
+  recipientAddToPortfolio?: boolean;
+  recipientPortfolioIsPublic?: boolean;
   completedAt?: string;
   initiatorPortfolioItemId?: string;
   recipientPortfolioItemId?: string;
+  initiatorWeeklyStoryConsent?: boolean;
+  recipientWeeklyStoryConsent?: boolean;
+  weeklyStorySharedAt?: string;
+  cancelledByUserId?: string;
+  cancelReason?: string;
+  disputedByUserId?: string;
+  disputeReason?: string;
+  disputedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -269,6 +298,7 @@ export type RelayChallengeCategory =
   | 'skill'
   | 'educational'
   | 'scientific'
+  | 'quick'
   | 'fun'
   | 'project'
   | 'group';
@@ -280,6 +310,10 @@ export interface RelaySubmission {
   summary: string;
   evidenceUrl?: string;
   promotedToProofId?: string;
+  reviewStatus?: 'pending' | 'verified' | 'revision_requested' | 'rejected';
+  reviewerNote?: string;
+  reviewedByUserId?: string;
+  reviewedAt?: string;
   createdAt: string;
 }
 
@@ -294,7 +328,9 @@ export interface RelayChallenge {
   category: RelayChallengeCategory;
   difficulty: 'easy' | 'medium' | 'hard';
   skillTags: string[];
+  requiredSkills?: string[];
   durationDays?: number;
+  submissionMethod?: 'link' | 'text' | 'file' | 'mixed';
   submissionGuide: string;
   participantIds: string[];
   submissions: RelaySubmission[];
@@ -302,11 +338,13 @@ export interface RelayChallenge {
   parentChallengeId?: string;
   rootChallengeId?: string;
   originalAuthorId?: string;
+  contributorIds?: string[];
+  isRemix?: boolean;
   sourceProjectId?: string;
   forkCount: number;
   invitePassCount: number;
   viewCount: number;
-  status: 'active' | 'closed';
+  status: 'active' | 'closed' | 'archived';
   createdAt: string;
   updatedAt: string;
 }
@@ -366,6 +404,7 @@ export interface IdeaEntry {
   authorId: string;
   scope: ResourceScope; // 'personal' (private) | 'public' | 'community'
   visibility?: 'private' | 'unlisted' | 'public';
+  status?: 'open' | 'seeking_collaborator' | 'converted' | 'closed' | 'archived';
   communityId?: string;
   kind: IdeaEntryKind;
   title: string;
@@ -398,9 +437,13 @@ export interface FocusSprint {
   taskNote: string;
   durationMinutes: FocusDuration;
   participantIds: string[];
-  status: 'active' | 'completed' | 'cancelled';
+  status: 'active' | 'paused' | 'completed' | 'cancelled' | 'expired';
   startedAt: string;
   endsAt: string;
+  pausedAt?: string;
+  remainingSecondsOnPause?: number;
+  projectId?: string;
+  goalId?: string;
   outcomesByUser: Record<string, { summary: string; completedAt: string }>;
 }
 
@@ -447,6 +490,7 @@ export interface GrowthFunnelEvent {
     | 'project_forked'
     | 'challenge_created'
     | 'challenge_forked'
+    | 'challenge_passed'
     | 'challenge_submitted'
     | 'proof_submitted'
     | 'feedback_created'
@@ -532,9 +576,32 @@ export interface PersonalUsageLedgerEntry {
   createdAt: string;
 }
 
+export type WalletScope = 'personal' | 'workspace';
+export type CreditCategory = 'purchased' | 'trial' | 'promotional' | 'referral';
+
+export type WorkspaceCreditOperationKey =
+  | 'scheduled_announcement'
+  | 'advanced_matching'
+  | 'contribution_verification_batch'
+  | 'advanced_analytics_report'
+  | 'extra_automation_run'
+  | 'advanced_report_export';
+
+export interface CreditPackOffer {
+  id: 'pack_250' | 'pack_600' | 'pack_1400';
+  credits: number;
+  proposedPriceUsd: number;
+  billingType: 'one_time';
+  checkoutStatus: 'requires_whop_checkout_setup';
+  allowedWalletScopes: WalletScope[];
+}
+
 export interface CreditTransaction {
   id: string;
   userId: string;
+  walletScope?: WalletScope; // Defaults to 'personal' for legacy rows
+  workspaceId?: string; // Required when walletScope === 'workspace'
+  creditCategory?: CreditCategory;
   amount: number; // positive integer for grant/refund/expire(released), negative for reserve/commit delta tracking
   type: 'grant' | 'reserve' | 'commit' | 'refund' | 'expire';
   status: 'granted' | 'reserved' | 'committed' | 'refunded' | 'expired';
@@ -563,6 +630,9 @@ export interface QualifiedReferralRecord {
   id: string;
   referrerUserId: string;
   referredUserId: string; // Immutable 1:1 attribution
+  walletScope?: WalletScope; // Defaults to 'personal'
+  workspaceId?: string; // Bound target workspace when walletScope === 'workspace'
+  workspaceMembershipVerified?: boolean;
   roomId?: string;
   emailNormalized?: string;
   identityVerified: boolean;
@@ -578,6 +648,48 @@ export interface QualifiedReferralRecord {
   createdAt: string;
   qualifiedAt?: string;
   updatedAt: string;
+}
+
+export interface WorkspaceProTrialRecord {
+  id: string;
+  workspaceId: string;
+  activatedByUserId: string;
+  costCredits: number;
+  startedAt: string;
+  expiresAt: string;
+  scheduledPostsLimit: number;
+  scheduledPostsUsed: number;
+  advancedReportsLimit: number;
+  advancedReportsUsed: number;
+  automationRunsLimit: number;
+  automationRunsUsed: number;
+  status: 'active' | 'expired';
+}
+
+export interface ShareLinkSlotAddon {
+  id: string;
+  userId: string;
+  extraSlots: number;
+  costCredits: number;
+  startedAt: string;
+  expiresAt: string;
+  idempotencyKey: string;
+}
+
+export interface PromoPostSubmission {
+  id: string;
+  workspaceId: string;
+  submittedByUserId: string;
+  platform: 'x' | 'telegram' | 'discord' | 'linkedin' | 'youtube' | 'other';
+  postUrl: string;
+  campaignCode: string;
+  status: 'pending_verification' | 'verified' | 'rejected';
+  rewardCredits: number;
+  creditTransactionId?: string;
+  reviewedByUserId?: string;
+  reviewNote?: string;
+  submittedAt: string;
+  reviewedAt?: string;
 }
 
 export interface PersonalStorageFileMeta {

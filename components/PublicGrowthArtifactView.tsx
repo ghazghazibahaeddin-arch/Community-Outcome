@@ -129,12 +129,22 @@ export function PublicGrowthArtifactView({ kind, data }: PublicGrowthArtifactVie
             {data.question || data.summary || data.description || data.body || data.explanation}
           </p>
 
-          {(data.goal || data.contextSummary || data.rules) && (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-300 space-y-1">
-              <div className="font-semibold text-slate-200">
-                {kind === 'project' ? 'Goal' : kind === 'relay' ? 'Rules' : 'Context'}
-              </div>
-              <p className="whitespace-pre-wrap">{data.goal || data.rules || data.contextSummary}</p>
+          {(data.goal || data.contextSummary || data.rules || data.submissionGuide) && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-300 space-y-1.5">
+              {(data.goal || data.rules || data.contextSummary) && (
+                <div>
+                  <div className="font-semibold text-slate-200">
+                    {kind === 'project' ? 'Goal' : kind === 'relay' ? `Rules${data.difficulty ? ` · ${data.difficulty}` : ''}` : 'Context'}
+                  </div>
+                  <p className="whitespace-pre-wrap">{data.goal || data.rules || data.contextSummary}</p>
+                </div>
+              )}
+              {kind === 'relay' && data.submissionGuide && (
+                <div className="pt-1 border-t border-slate-800/80">
+                  <div className="font-semibold text-slate-200">How to submit</div>
+                  <p className="whitespace-pre-wrap text-slate-400">{data.submissionGuide}</p>
+                </div>
+              )}
             </div>
           )}
 
@@ -176,11 +186,20 @@ export function PublicGrowthArtifactView({ kind, data }: PublicGrowthArtifactVie
                 <button
                   type="button"
                   disabled={busy}
+                  onClick={() => callGrowth('pass_relay_challenge', { challengeId: data.id }, 'Challenge passed! Share link copied.')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-sky-300 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Pass Challenge</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
                   onClick={() => callGrowth('fork_relay_challenge', { challengeId: data.id }, 'Challenge remixed with original author credit!')}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                 >
                   <GitFork className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Remix &amp; Pass</span>
+                  <span>Remix Challenge</span>
                 </button>
               </>
             )}

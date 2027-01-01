@@ -3195,6 +3195,29 @@ export const CommunityConnectionCenter: React.FC<CommunityConnectionCenterProps>
               </a>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+              <div className="rounded-lg border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-sky-200">
+                <span className="font-bold block">
+                  {isRtl ? 'مجموعة / Supergroup (تفاعلي)' : 'Telegram Group / Supergroup (Interactive)'}
+                </span>
+                <span className="text-slate-300">
+                  {isRtl
+                    ? 'يدعم الأوامر، الطلبات، المهام، التصويتات، مواضيع المنتدى (Forum Topics)، والحماية (Shield).'
+                    : 'Supports bot commands, requests, tasks, polls, Forum Topics, and Community Shield moderation.'}
+                </span>
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-amber-200">
+                <span className="font-bold block">
+                  {isRtl ? 'قناة بث (Broadcast Channel)' : 'Telegram Broadcast Channel (One-Way)'}
+                </span>
+                <span className="text-slate-300">
+                  {isRtl
+                    ? 'مخصصة لبث الإعلانات والمنشورات فقط ولا تعمل كمساحة أوامر تفاعلية أو نقاش.'
+                    : 'Used strictly for one-way announcement broadcasts; not an interactive command or moderation group.'}
+                </span>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <div>
                 <label className="text-[11px] font-mono text-slate-400 block mb-1">

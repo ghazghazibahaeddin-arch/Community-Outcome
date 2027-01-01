@@ -1,98 +1,108 @@
-===== scripts/verify_deep_round2_repairs.mjs =====
-=== DEEP ROUND 2 REPAIRS VERIFICATION ===
-  PASS  Non-admin community owner, member, and community fixtures exist in local store
-  PASS  F-NEW-22a: updateCommunityMemberRole rejects platform_admin assignment
-  PASS  F-NEW-22b: updateCommunityMemberRole rejects unknown role
-  PASS  F-NEW-22c: updateCommunityMemberRole rejects non-existent userId
-  PASS  F-NEW-22d: POST /api/data update_member_role blocks community_owner -> platform_admin (403)
-  PASS  F-NEW-22e: POST /api/data update_member_role blocks community_owner -> community_owner (403)
-  PASS  F-NEW-22f: POST /api/data update_member_role rejects invalid role (400)
-  PASS  F-NEW-20: public GET /api/referrals?code= keeps clicksCount and strips private user IDs
-  PASS  F-NEW-13a: GET /api/billing/subscription preview emits empty checkoutUrl by default
-  PASS  F-NEW-13b: GET /api/billing/subscription owner response emits empty checkoutUrl by default
-  PASS  F-NEW-15a: canDeleteUserAccount blocks deleting sole community owner
-  PASS  F-NEW-15b: all 5 Supabase delete helpers inspect PostgREST { error } and return SupabaseDeleteResult
-  PASS  F-NEW-15c: delete_account & unlink_platform await Supabase delete before local mutation and return 503 on failure
-  PASS  F-NEW-09a: migration 20261227 covers scope_key, grace/payment columns, scheduled lease/retry columns, CHECK, RLS
-  PASS  F-NEW-09b: supabase.ts upserts and hydrates scope_key & scheduled_posts lease/retry fields symmetrically
-  PASS  F-NEW-09c: supabase.ts upserts, hydrates, and merges billing_workspaces grace & payment event fields
-  PASS  F-NEW-19/21: telegram miniapp, chat-picker DELETE, poll POST fail closed (503) and miniapp-agent logs warnings
+=== RUN scripts/verify_full_economy_and_workflows.mjs ===
+=== FULL ECONOMY, 4-SCOPE ISOLATION & WORKFLOW VERIFICATION ===
+  PASS  CSRF fix: POST /api/growth rejects untrusted Origin with 403 under prod env
+  PASS  Project #1 created (HTTP 201)
+  PASS  Project #2 created (HTTP 201)
+  PASS  Project #3 created (HTTP 201)
+  PASS  Project #4 blocked with HTTP 429 quota_exceeded
+  PASS  Open Room #1 created (HTTP 201)
+  PASS  Open Room #2 created (HTTP 201)
+  PASS  Open Room #3 blocked with HTTP 429 quota_exceeded
+  PASS  Open Room #1 reached exactly 30 responses
+  PASS  Direct response #31 blocked with HTTP 429 quota_exceeded
+  PASS  BUG #1 FIXED: Vote with reason (vote_note) #31 blocked with HTTP 429 quota_exceeded
+  PASS  Open Room response count stayed at 30 after blocked vote_note
+  PASS  Vote WITHOUT note still succeeds even when response cap is 30
+  PASS  Public guest cookie-clear burst blocked with 429 vote_burst_limited
+  PASS  Relay Challenge #1 created (HTTP 201)
+  PASS  Relay Challenge #2 created (HTTP 201)
+  PASS  Relay Challenge #3 blocked with HTTP 429 quota_exceeded
+  PASS  GAP FIXED: pass_relay_challenge increments invitePassCount and returns sharePath
+  PASS  passRelayChallenge rejects closed challenges
+  PASS  Self-referral is disqualified
+  PASS  Duplicate identity referral is disqualified
+  PASS  Friend #1 with shared IP/device hash is NOT auto-disqualified
+  PASS  Friend #2 with shared IP/device hash is NOT auto-disqualified
+  PASS  Friend #3 with shared IP/device hash is NOT auto-disqualified
+  PASS  Friend #4 with shared IP/device hash is NOT auto-disqualified
+  PASS  Friend #5 with shared IP/device hash is NOT auto-disqualified
+  PASS  5 qualified referrals automatically grant 7-day Personal Boost
+  PASS  5 qualified referrals grant exactly 100 Promotional Credits
+  PASS  Referral reward explicitly grantsWorkspacePro=false & cardRequired=false
+  PASS  Second Boost within 60-day cooldown is blocked (non-stacking)
+  PASS  Medium operation spends 5 credits -> balance 95
+  PASS  Duplicate idempotencyKey does NOT double-charge
+  PASS  Heavy operation spends 10 credits -> balance 85
+  PASS  Daily Boost credit spend cap (20/day) blocks spending 25 total in one day
+  PASS  After +8 days Personal Boost is expired
+  PASS  After +8 days unused promo credits expire cleanly to 0
+  PASS  Existing 3 user projects remain preserved after Boost expiration
+  PASS  Owner B TG Group B workspace is Pro
+  PASS  Owner B DC Server C workspace stays Free (strict per-workspace billing)
+  PASS  BUG #2 FIXED: buildMyNextMoves returns at most 3 items
+  PASS  BUG #3 FIXED: buildMyNextMoves excludes help requests from left/revoked communities
+  PASS  All 26 Action Link types present in lib/types/index.ts
+  PASS  Core Discover & Play features wired in DiscoverPlaySection.tsx
 
-RESULT: 17/17 PASSED (0 FAILED)
-EXIT=0 (scripts/verify_deep_round2_repairs.mjs)
-===== scripts/verify_protocol_audit_repairs.mjs =====
-=== PROTOCOL AUDIT REPAIRS VERIFICATION ===
-  PASS  F-NEW-01: direct unverified link_platform returns 403 and does not call linkPlatformIdentity
-  PASS  F-NEW-07a: delete_account fails closed with 503 when persistDatabaseNow fails
-  PASS  F-NEW-07b: redundant swallowed persistDatabaseNow(.catch(() => {})) removed from data route
-  PASS  F-NEW-02: all persistDatabaseNow calls in telegram/entry fail closed on !ok
-  PASS  F-NEW-03: createWhopCheckoutSession invalidates pending checkout and throws if DB sync fails
-  PASS  F-NEW-04: supabase.ts preserves null for missing webhook amount_usd instead of coercing null -> 0
-  PASS  F-NEW-05: GET /api/telegram/poll requires authenticated owner or platform_admin
-  PASS  F-NEW-06: Discord callback removes substring community match and checks pending guild persistence
-  PASS  F-NEW-08: PricingPlansSection preserves unknown historical currency/amount instead of stamping USD or live price
-  PASS  F-NEW-10a: redundant legacy .eslintrc.json removed; flat eslint.config.mjs kept
-  PASS  F-NEW-11: discord/connect fails closed with 503 if connection persistence fails
-  PASS  F-NEW-12: forgot-password fails closed with 503 if reset token persistence fails
+Summary: 43 passed, 0 failed
+=== RUN scripts/verify_economy_and_referrals.mjs ===
+PASS: 1. Central PersonalLimitsConfig & CreditPricingConfig defaults + platform_admin-only edit RBAC
+PASS: 2. Open Projects cap (3), archive frees slot with data retention, unarchive blocked over cap
+PASS: 3. Open Rooms active + monthly creation quota anti-bypass & UTC reset timestamps
+PASS: 4. Open Room 30 valid responses cap enforced cleanly
+PASS: 5. Skill Proofs (2/mo), Skill Exchange (1 offer + 1 need), and Challenges (2/mo) enforced
+PASS: 6. Personal storage max file (10 MB), quota tracking, and 503 unconfigured check enforced
+PASS: 7. Entitlement gate (403 even with credits) + atomic ledger (idempotent, auto-refund, non-negative, real DB ops)
+PASS: 8. Referral Reward (5 qualified -> 7d Boost + 100 promo, 20/day cap, shared IP allowed, expiry clean, 60d cooldown, non-PII)
+PASS: 9. Strict 4-scope separation & 1 Free Workspace per owner verified (TG Pro never covers DC)
 
-RESULT: 12/12 PASSED (0 FAILED)
-EXIT=0 (scripts/verify_protocol_audit_repairs.mjs)
-===== scripts/verify_master_hardening.mjs =====
-PASS 1: Auth routes (login, signup, telegram/login) do not leak sessionToken in JSON responses
-PASS 2: reset-password verifies persistence result and fails closed with 503
-PASS 3: v1/community enforces scopeKey isolation, safe JSON parsing, and persistence verification
-PASS 4: Outbound webhook URL validator blocks obfuscated IPs, CGNAT, multicast, IPv6 loopback/mapped, and credentials
-PASS 5: Outbound webhook encryption fails closed without configured key outside test mode
-PASS 6: deliverSignedWebhook aborts on decrypt failure and blocks HTTP 3xx redirects
-PASS 7: Telegram webhook releases dedupeKey and returns 502 on reply dispatch failure
-PASS 8: Cron endpoint fails closed (503) when CRON_SECRET is unset and NODE_ENV is omitted
-PASS 9: executeAgentKit blocks paused kits and enforces requiresHumanApproval
-PASS 10: processDueScheduledPosts enforces atomic lease claim, scopeKey channel isolation, partially_published, retry_scheduled, and failed
-PASS 11: Health endpoint separates liveness (200) and production readiness (503 when DB unconfigured)
-PASS 12: Legal Refund Policy (EN/AR) and .env.example documentation verified
+ALL ECONOMY, CREDITS & REFERRAL CHECKS PASSED (9/9)
+=== RUN scripts/verify_entitlements_limits_credits.mjs ===
+PASS: 1. Free user opens and uses free features with 0 Credits deducted
+PASS: 2. Monthly usage limit cannot be bypassed by closing/archiving and preserves data
+PASS: 3. User with 1000 Credits & no personal_advanced Entitlement receives 403 (0 Credits deducted)
+PASS: 4. User with personal_advanced Entitlement + sufficient Credits executes op and deducts atomically
+PASS: 5. Entitlement remains accessible with 0 Credits while paid op returns 402 (canExecute: false)
+PASS: 6. GET /api/economy, preview_operation, and check_feature_access deduct 0 Credits
+PASS: 7. Repeated idempotencyKey replays cached result once with no double deduction
+PASS: 8. Failed operation automatically refunds reserved Credits
+PASS: 9. Expired Boost reverts user cleanly to Free while preserving all projects and files
+PASS: 10. Personal Boost never unlocks Workspace Starter, Pro, API, or Automation
+PASS: 11. Overlapping promo batches replay FIFO accurately (expired batch spend never drains newer batch)
+PASS: 12. Workspace Pro on TG Group A grants zero benefits to TG Group B or Discord Server A
+PASS: 13 & 14. Workspace operations and over-limit blocks never deduct Personal Credits
+PASS: 15. Tampering suite passed (cost/tier/entitlement/userId spoof ignored, 409 on key conflict/refund reuse, 403 admin RBAC, cross-user file delete blocked)
 
-ALL 12/12 MASTER HARDENING CHECKS PASSED!
-EXIT=0 (scripts/verify_master_hardening.mjs)
-===== scripts/verify_forensic_audit_repairs.mjs =====
-PASS 1: Webhook verification fails closed (503) when NODE_ENV is omitted and secret is unset
-PASS 2: Missing WHOP_COMPANY_API_KEY returns unavailable pricing (null/empty URL) and blocks checkout without orphan row
-PASS 3: Central PLAN_CATALOG enforces single-workspace caps and null unverified Pro pricing across all platforms
-PASS 4: Open Projects & Open Rooms validate community membership and preserve community scope
-PASS 5: Skill Proofs default private, separate peer_reviewed from verified, and record verification history
-PASS 6: Skill Exchange validates counter-listing ownership/kind and requires dual-party completion confirmation
-PASS 7: Relay challenge rejects expired submissions and enforces monthly quota on fork/remix
-PASS 8: Feedback & Ideas default private, validate linked resource ownership, and block non-owner fork/contribute/convert
-PASS 9: Public growth route skips bot/prefetch views, deduplicates share clicks, and signs opaque guest voter cookies
-PASS 10: GET /api/billing/subscription returns empty checkoutUrl (no fallback URL) when pricing is unavailable
-PASS 11: getBillingTargetsForOwner keeps missing historical paid amount & currency null/empty instead of substituting advertised price
-PASS 12: Draft/pending_payment workspaces are excluded from active Free workspace count
-PASS 13: No hardcoded WHOP_PRO_CHECKOUT_URL or getWhopCheckoutUrl fallback leaks in API routes or Pricing UI
-PASS 14: forkOpenProject enforces active_open_projects quota (returns 429 on 4th active project)
-PASS 15: joinRelayChallenge blocks expired challenges, feedback enforces privacy & dedup, exchange portfolio defaults private
-PASS 16: Personal file storage excludes external links from quota and returns 503 without storage backend
-PASS 17: Migration 20261226 is non-destructive composite-indexed and supabase.ts syncs all scoped billing & webhook fields
+ALL ENTITLEMENTS, LIMITS, CREDITS & TAMPERING CHECKS PASSED (14/14)
+=== RUN scripts/verify_member_growth_engine.mjs ===
+✅ PASS: Zero-community Personal Goals CRUD & step progress calculation
+✅ PASS: Personal Outcome Portfolio enforces personal_entry honesty (cannot spoof verified)
+✅ PASS: Account-level platform referral blocks self-referral and deduplicates conversions
+✅ PASS: Public community & challenge summaries enforce strict privacy (no invite-only, no internal requests, no emails)
+✅ PASS: Telegram inline_query returns public results only and excludes private entities
+✅ PASS: Telegram /start deep links handle chl_, com_, p_, and ref_ safely
+✅ PASS: Saved Opportunities CRUD & cross-user isolation
+✅ PASS: Notification Preferences, Personal Commitments & Skill Anti-Spoofing
+✅ PASS: Public Achievement Card & Weekly Recap return real metrics only and enforce privacy
+✅ PASS: Supabase full_db_snapshot_v1 includes personalGoals and savedItems
+✅ PASS: Telegram command scopes separate member vs admin commands and enforce RBAC
 
-ALL 17/17 FORENSIC AUDIT REPAIR CHECKS PASSED
-EXIT=0 (scripts/verify_forensic_audit_repairs.mjs)
-===== scripts/verify_full_repair_order.mjs =====
-PASS [1]: Plan single-workspace caps, currency decimals, and one-time formatting invariants hold
-PASS [2]: Strict scopeKey parser rejects malformed/mismatched keys and never silently coerces
-PASS [3]: Cross-tenant subscription & payment history are strictly isolated by (communityId, scopeKey)
-PASS [4]: resolveAuthoritativeConnection unifies all 3 connection sources and checks connectionStatus
-PASS [5]: setWorkspaceActiveConnections enforces real 1-Free + N-Pro caps and pauses omitted connections without deletion
-PASS [6]: Webhook verification strictly binds webhook-id, blocks downgrade fallback, and gates legacy sha256= behind explicit flag
-PASS [7]: Ambiguous pending checkouts return 409 and new checkout creation supersedes stale duplicates
-PASS [8]: Separated provider IDs, non-USD minor units, no >=500 heuristic, and no fabricated periodEnd verified
-PASS [9]: Stale refund guard and bounded past_due grace period verified
-PASS [10]: cancelScopedSubscription fails honestly without API key instead of claiming remote cancellation
-PASS [11]: moveConnectionToCommunity enforces cross-owner isolation and suspends detached paid Pro subscription cleanly
-PASS [12]: Credits idempotency binding and commit/refund transition guards verified
-PASS [13]: tryGrantReferralBoost fails closed without consuming referrals or granting boost on credit error
-PASS [14]: Forward-only SQL migration, TG/DC scopeKey propagation, Supabase fail-closed RPC, and Pricing UI contracts verified
+Member Growth Engine Summary: 11 passed, 0 failed
+=== RUN scripts/verify_organic_growth_engine.mjs ===
+PASS [1]: 1. Personal Onboarding works with zero community
+PASS [2]: 2. Open Rooms: create, public view, guest vote, duplicate vote blocked (409), respond, promote
+PASS [3]: 3. Open Projects: private fork blocked (403), public fork with credit, step toggle, portfolio
+PASS [4]: 4. Skill Proof Lab: honest 4-stage progression, self-review blocked, 2nd verifying review -> verified
+PASS [5]: 5. Skill Exchange: offer & need matching, mutual consent, completion outcome
+PASS [6]: 6. Challenge Relay: create, join, submit w/ Skill Proof promotion, fork/remix attribution
+PASS [7]: 7. Feedback Link: create, respond, mark best, close
+PASS [8]: 8. Idea Garden: create, contribute lineage, fork w/ credit, convert to Open Project
+PASS [9]: 9. Focus Sprints, My Next Move, Discovery Radar, Weekly Story, Owner Proposal & Metrics
+PASS [10]: 10. Cross-module bridges: Project->Challenge, Feedback clarification, Room attribution, Owner Proposal preview, Public /discover catalog
 
-ALL 14/14 REPAIR ORDER CHECKS PASSED.
-EXIT=0 (scripts/verify_full_repair_order.mjs)
-===== scripts/verify_workspace_billing_isolation.mjs =====
+ALL 10/10 ORGANIC GROWTH ENGINE TESTS PASSED!
+Database restored cleanly.
+=== RUN scripts/verify_workspace_billing_isolation.mjs ===
 PASS [1]: 1. Buying TG Group A activates TG Group A ONLY (Pro active, amount $15.00)
 PASS [2]: 2. TG Group B gets ZERO Pro benefit from TG Group A
 PASS [3]: 3. Discord Server A gets ZERO Pro benefit from TG Group A
@@ -113,115 +123,24 @@ PASS [17]: 17. Pro Studio & Experience Pro strictly scoped to Pro DC A, blocked 
 PASS [18]: 18. Scoped scheduled posts publish only for Pro DC A (fail for Free TG B) & API keys persist scopeKey
 
 ALL 18/18 WORKSPACE BILLING ISOLATION CHECKS PASSED!
-EXIT=0 (scripts/verify_workspace_billing_isolation.mjs)
-===== scripts/verify_economy_and_referrals.mjs =====
-PASS: 1. Central PersonalLimitsConfig & CreditPricingConfig defaults + platform_admin-only edit RBAC
-PASS: 2. Open Projects cap (3), archive frees slot with data retention, unarchive blocked over cap
-PASS: 3. Open Rooms active + monthly creation quota anti-bypass & UTC reset timestamps
-PASS: 4. Open Room 30 valid responses cap enforced cleanly
-PASS: 5. Skill Proofs (2/mo), Skill Exchange (1 offer + 1 need), and Challenges (2/mo) enforced
-PASS: 6. Personal storage max file (10 MB), quota tracking, and 503 unconfigured check enforced
-PASS: 7. Entitlement gate (403 even with credits) + atomic ledger (idempotent, auto-refund, non-negative, real DB ops)
-PASS: 8. Referral Reward (5 qualified -> 7d Boost + 100 promo, 20/day cap, shared IP allowed, expiry clean, 60d cooldown, non-PII)
-PASS: 9. Strict 4-scope separation & 1 Free Workspace per owner verified (TG Pro never covers DC)
+=== RUN scripts/verify_deep_round2_repairs.mjs ===
+=== DEEP ROUND 2 REPAIRS VERIFICATION ===
+  PASS  Non-admin community owner, member, and community fixtures exist in local store
+  PASS  F-NEW-22a: updateCommunityMemberRole rejects platform_admin assignment
+  PASS  F-NEW-22b: updateCommunityMemberRole rejects unknown role
+  PASS  F-NEW-22c: updateCommunityMemberRole rejects non-existent userId
+  PASS  F-NEW-22d: POST /api/data update_member_role blocks community_owner -> platform_admin (403)
+  PASS  F-NEW-22e: POST /api/data update_member_role blocks community_owner -> community_owner (403)
+  PASS  F-NEW-22f: POST /api/data update_member_role rejects invalid role (400)
+  PASS  F-NEW-20: public GET /api/referrals?code= keeps clicksCount and strips private user IDs
+  PASS  F-NEW-13a: GET /api/billing/subscription preview emits empty checkoutUrl by default
+  PASS  F-NEW-13b: GET /api/billing/subscription owner response emits empty checkoutUrl by default
+  PASS  F-NEW-15a: canDeleteUserAccount blocks deleting sole community owner
+  PASS  F-NEW-15b: all 5 Supabase delete helpers inspect PostgREST { error } and return SupabaseDeleteResult
+  PASS  F-NEW-15c: delete_account & unlink_platform await Supabase delete before local mutation and return 503 on failure
+  PASS  F-NEW-09a: migration 20261227 covers scope_key, grace/payment columns, scheduled lease/retry columns, CHECK, RLS
+  PASS  F-NEW-09b: supabase.ts upserts and hydrates scope_key & scheduled_posts lease/retry fields symmetrically
+  PASS  F-NEW-09c: supabase.ts upserts, hydrates, and merges billing_workspaces grace & payment event fields
+  PASS  F-NEW-19/21: telegram miniapp, chat-picker DELETE, poll POST fail closed (503) and miniapp-agent logs warnings
 
-ALL ECONOMY, CREDITS & REFERRAL CHECKS PASSED (9/9)
-EXIT=0 (scripts/verify_economy_and_referrals.mjs)
-===== scripts/verify_entitlements_limits_credits.mjs =====
-PASS: 1. Free user opens and uses free features with 0 Credits deducted
-PASS: 2. Monthly usage limit cannot be bypassed by closing/archiving and preserves data
-PASS: 3. User with 1000 Credits & no personal_advanced Entitlement receives 403 (0 Credits deducted)
-PASS: 4. User with personal_advanced Entitlement + sufficient Credits executes op and deducts atomically
-PASS: 5. Entitlement remains accessible with 0 Credits while paid op returns 402 (canExecute: false)
-PASS: 6. GET /api/economy, preview_operation, and check_feature_access deduct 0 Credits
-PASS: 7. Repeated idempotencyKey replays cached result once with no double deduction
-PASS: 8. Failed operation automatically refunds reserved Credits
-PASS: 9. Expired Boost reverts user cleanly to Free while preserving all projects and files
-PASS: 10. Personal Boost never unlocks Workspace Starter, Pro, API, or Automation
-PASS: 11. Overlapping promo batches replay FIFO accurately (expired batch spend never drains newer batch)
-PASS: 12. Workspace Pro on TG Group A grants zero benefits to TG Group B or Discord Server A
-PASS: 13 & 14. Workspace operations and over-limit blocks never deduct Personal Credits
-PASS: 15. Tampering suite passed (cost/tier/entitlement/userId spoof ignored, 409 on key conflict/refund reuse, 403 admin RBAC, cross-user file delete blocked)
-
-ALL ENTITLEMENTS, LIMITS, CREDITS & TAMPERING CHECKS PASSED (14/14)
-EXIT=0 (scripts/verify_entitlements_limits_credits.mjs)
-===== scripts/verify_fix_01_reset_community.mjs =====
-PASS: 1. Cross-community owner receives 403 and cannot wipe another community
-PASS: 2. Empty communityId rejected with 400
-PASS: 3. communityId="all" rejected with 400
-PASS: 4. Non-owner admin receives 403
-PASS: 5. Missing or mismatched confirmCommunityName rejected with 400
-PASS: 6. Store resetToCleanProduction rejects empty and "all" directly
-PASS: 7. Non-existent communityId rejected with 404
-PASS: 8. Authorized owner reset clears only target community and preserves dataMode, other communities, and personal portfolio
-
-ALL FIX #1 CHECKS PASSED (8/8)
-EXIT=0 (scripts/verify_fix_01_reset_community.mjs)
-===== scripts/verify_organic_growth_engine.mjs =====
-PASS [1]: 1. Personal Onboarding works with zero community
-PASS [2]: 2. Open Rooms: create, public view, guest vote, duplicate vote blocked (409), respond, promote
-PASS [3]: 3. Open Projects: private fork blocked (403), public fork with credit, step toggle, portfolio
-PASS [4]: 4. Skill Proof Lab: honest 4-stage progression, self-review blocked, 2nd verifying review -> verified
-PASS [5]: 5. Skill Exchange: offer & need matching, mutual consent, completion outcome
-PASS [6]: 6. Challenge Relay: create, join, submit w/ Skill Proof promotion, fork/remix attribution
-PASS [7]: 7. Feedback Link: create, respond, mark best, close
-PASS [8]: 8. Idea Garden: create, contribute lineage, fork w/ credit, convert to Open Project
-PASS [9]: 9. Focus Sprints, My Next Move, Discovery Radar, Weekly Story, Owner Proposal & Metrics
-PASS [10]: 10. Cross-module bridges: Project->Challenge, Feedback clarification, Room attribution, Owner Proposal preview, Public /discover catalog
-
-ALL 10/10 ORGANIC GROWTH ENGINE TESTS PASSED!
-Database restored cleanly.
-EXIT=0 (scripts/verify_organic_growth_engine.mjs)
-===== scripts/verify_member_growth_engine.mjs =====
-✅ PASS: Zero-community Personal Goals CRUD & step progress calculation
-✅ PASS: Personal Outcome Portfolio enforces personal_entry honesty (cannot spoof verified)
-✅ PASS: Account-level platform referral blocks self-referral and deduplicates conversions
-✅ PASS: Public community & challenge summaries enforce strict privacy (no invite-only, no internal requests, no emails)
-✅ PASS: Telegram inline_query returns public results only and excludes private entities
-✅ PASS: Telegram /start deep links handle chl_, com_, p_, and ref_ safely
-✅ PASS: Saved Opportunities CRUD & cross-user isolation
-✅ PASS: Notification Preferences, Personal Commitments & Skill Anti-Spoofing
-✅ PASS: Public Achievement Card & Weekly Recap return real metrics only and enforce privacy
-✅ PASS: Supabase full_db_snapshot_v1 includes personalGoals and savedItems
-✅ PASS: Telegram command scopes separate member vs admin commands and enforce RBAC
-
-Member Growth Engine Summary: 11 passed, 0 failed
-EXIT=0 (scripts/verify_member_growth_engine.mjs)
-===== scripts/verify_full_acceptance.mjs =====
-PASS: Identity Display & Role Sanitization (Synthetic .local emails & invalid @handles blocked)
-PASS: Action Links Matrix & Security (All 26 Real Types) (26/26 types + UI coverage + expiry/revoke/maxUses/RBAC/removed-member checks)
-PASS: Cross-Channel Lifecycle & Tenant Isolation (Request -> Offer -> Task -> Evidence -> Review -> Passport (0 bleed to other tenant))
-PASS: MAM SQL Migration 20261224 Static Verification (Conflict target, COUNT(DISTINCT), overload drop, grants, rollback comments)
-PASS: Identity Challenge Handle Sanitization (Synthetic tg_<id> stripped; real handle preserved)
-PASS: Whop Webhooks, Ordering & Zero Data Loss (HMAC, stale ts, idempotency, out-of-order guard, cents, refund downgrade)
-PASS: MAM Deduplication & Concurrent Cap (Web+TG+DC=1; 5 concurrent at 99/100 => 1 allowed, 4 blocked)
-PASS: Telegram Mini App initData Reject Check (tampered=401, empty=400)
-PASS: Live Read-Only HTTP Smoke Checks (/health=200, /=200, /miniapp=200, /auth/login=200, /billing unauth=401, /discord bad sig=401, /tg bad secret=403, /api/data unauth=empty, persistence=local_memory)
-
-ALL 9/9 ACCEPTANCE SUITES PASSED
-EXIT=0 (scripts/verify_full_acceptance.mjs)
-===== scripts/verify_cloudflare_workers_migration.mjs =====
-================================================================
-COMMUNITY OS — CLOUDFLARE WORKERS FREE MIGRATION VERIFICATION
-================================================================
-
-[PASS] Workers: open-next.config.ts adapter configuration present
-[PASS] Wrangler: wrangler.jsonc configures .open-next/worker.js, .open-next/assets, and runtime vars including DISCORD_PUBLIC_KEY
-[PASS] Environment: Direct Cloudflare Workers runtime environment accessor (lib/env.ts) present
-[PASS] Wrangler: duplicate wrangler.toml removed
-[PASS] Database: Supabase PostgreSQL provides two-way hydration and sync for edge runtime
-[PASS] Database: Store automatically routes persistence to Supabase PostgreSQL
-[PASS] Telegram Bot: Secure secret token verification, reply dispatch, and distributed update_id deduplication active
-[PASS] Telegram Bot: Automated webhook registration endpoint and CLI script ready
-[PASS] Discord Bot: Native Web Crypto Ed25519 signature verification active for Workers
-[PASS] Next.js Config: images.unoptimized enabled for Cloudflare Workers compatibility
-[PASS] Database Store: Synchronous fs writes guarded out of Cloudflare Workers & production runtime
-[PASS] Operations: Platform repair and secret rotation scripts present
-[PASS] Security: Encrypted Cloudflare Secrets documented for all credentials without hardcoding
-[PASS] Scripts: package.json includes cf:build, cf:preview, cf:deploy, and cf:typegen commands
-
-================================================================
-CLOUDFLARE MIGRATION SUMMARY: 14 PASSED, 0 FAILED
-================================================================
-EXIT=0 (scripts/verify_cloudflare_workers_migration.mjs)
-TOTAL_SUITE_FAILURES=0
+RESULT: 17/17 PASSED (0 FAILED)

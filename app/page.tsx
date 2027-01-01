@@ -86,6 +86,10 @@ const CommandPalette = dynamic(
   () => import('@/components/CommandPalette').then((m) => m.CommandPalette),
   { ssr: false }
 );
+const FeatureDirectoryPanel = dynamic(
+  () => import('@/components/FeatureDirectoryPanel').then((m) => m.FeatureDirectoryPanel),
+  { ssr: false, loading: SectionSkeleton }
+);
 
 import { translations } from '@/lib/i18n';
 import {
@@ -150,18 +154,40 @@ import {
   Compass,
   Vote,
   CalendarClock,
-  UserCheck
+  UserCheck,
+  Plus,
+  Bell,
+  X,
+  FolderKanban,
+  Timer,
+  Lightbulb,
+  MessageSquarePlus,
+  Handshake,
+  Trophy,
+  Sparkles
 } from 'lucide-react';
 
 export default function HomePage() {
   const [lang, setLang] = useState<Language>('en');
   const [darkMode, setDarkMode] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<string>('hub');
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('owner');
-  const [ownerSection, setOwnerSection] = useState<'operations' | 'connect'>('operations');
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('member');
+  const [ownerSection, setOwnerSection] = useState<
+    | 'operations'
+    | 'announcements'
+    | 'requests'
+    | 'reviews'
+    | 'disputes'
+    | 'events'
+    | 'roles'
+    | 'config'
+    | 'audit'
+    | 'pro_studio'
+    | 'connect'
+  >('operations');
   const [memberSubTab, setMemberSubTab] = useState<
     'personal' | 'discover' | 'inbox' | 'feed' | 'communities' | 'events' | 'tasks' | 'commitments' | 'passport' | 'identity'
-  >('inbox');
+  >('personal');
   const explicitTabRef = React.useRef<boolean>(false);
   const explicitWorkspaceIntentRef = React.useRef<'owner' | 'member' | null>(null);
   const explicitDiscoveryRef = React.useRef<'auto' | 'select' | 'none' | null>(null);
@@ -173,6 +199,7 @@ export default function HomePage() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isCreateCommunityOpen, setIsCreateCommunityOpen] = useState<boolean>(false);
+  const [mobileCreateOpen, setMobileCreateOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
   const [pendingEntryTicket, setPendingEntryTicket] = useState<string>('');
@@ -782,10 +809,7 @@ export default function HomePage() {
               setOnboardingInitialPath('member');
               setOnboardingMode('pick_member');
               setIsOnboardingOpen(true);
-            } else if (
-              (wantsOwner || (!explicitTabRef.current && d.authUser.platformRole === 'community_owner')) &&
-              firstOwned
-            ) {
+            } else if (wantsOwner && firstOwned) {
               if (ownedByAuthUser.length > 1 && wantsOwner && !commId) {
                 setWorkspaceMode('owner');
                 setOnboardingInitialPath('owner');
@@ -1208,6 +1232,15 @@ export default function HomePage() {
         isRefreshing={isRefreshing}
         workspaceMode={workspaceMode}
         onSelectWorkspaceMode={setWorkspaceMode}
+        onOpenPersonalSpace={() => {
+          setWorkspaceMode('member');
+          setMemberSubTab('personal');
+        }}
+        onOpenMyCommunities={() => {
+          setWorkspaceMode('member');
+          setMemberSubTab('communities');
+        }}
+        activeMemberSubTab={memberSubTab}
         onSelectOwnerSection={(sec) => setOwnerSection(sec)}
         authUser={authUser}
         currentUserRole={currentUserRole}
@@ -1455,13 +1488,26 @@ export default function HomePage() {
                             ? 'Organized Feature Directory — Collaboration, Trust & Ops'
                             : 'Member Modules — Collaboration, Outcomes & Passport'}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setWorkspaceMode(isActiveOwnerOrAdmin ? 'owner' : 'member')}
-                        className="rounded-md border border-indigo-500/35 bg-indigo-500/10 px-3 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
-                      >
-                        {lang === 'ar' ? 'العودة لمساحة العمل' : 'Back to Workspace'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('directory')}
+                          className={`rounded-md border px-3 py-1.5 text-[11px] font-semibold transition-colors ${
+                            activeTab === 'directory'
+                              ? 'border-indigo-400 bg-indigo-600/30 text-white'
+                              : 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200 hover:bg-emerald-900/40'
+                          }`}
+                        >
+                          {lang === 'ar' ? 'دليل الميزات الكامل (بحث)' : 'Full Feature Directory'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWorkspaceMode(isActiveOwnerOrAdmin ? 'owner' : 'member')}
+                          className="rounded-md border border-indigo-500/35 bg-indigo-500/10 px-3 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+                        >
+                          {lang === 'ar' ? 'العودة لمساحة العمل' : 'Back to Workspace'}
+                        </button>
+                      </div>
                     </div>
                     <div className={`grid grid-cols-1 ${isActiveOwnerOrAdmin ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-2.5`}>
                       {[
@@ -1792,7 +1838,28 @@ export default function HomePage() {
                     />
                   )}
 
-                  {activeTab !== 'hub' && activeTab !== 'passport' && !currentCommunity && (
+                  {/* Tab: Complete Searchable Feature Directory */}
+                  {activeTab === 'directory' && (
+                    <FeatureDirectoryPanel
+                      lang={lang}
+                      onNavigate={(dest) => {
+                        if (dest.kind === 'owner_section' && dest.ownerSection) {
+                          setOwnerSection(dest.ownerSection as typeof ownerSection);
+                          setWorkspaceMode('owner');
+                        } else if (dest.kind === 'member_subtab' && dest.memberSubTab) {
+                          setMemberSubTab(dest.memberSubTab as any);
+                          setWorkspaceMode('member');
+                        } else if (dest.kind === 'module' && dest.tab) {
+                          setActiveTab(dest.tab);
+                          setWorkspaceMode('modules');
+                        } else if (dest.mode) {
+                          setWorkspaceMode(dest.mode);
+                        }
+                      }}
+                    />
+                  )}
+
+                  {activeTab !== 'hub' && activeTab !== 'passport' && activeTab !== 'directory' && !currentCommunity && (
                     <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center space-y-3">
                       <p className="text-xs text-slate-400">
                         {lang === 'ar' ? 'اختر أو أنشئ مجتمعاً أولاً لاستخدام هذا القسم.' : 'Select or create a community first to open this module.'}
@@ -1984,17 +2051,134 @@ export default function HomePage() {
         }}
       />
 
-      {/* Mobile Bottom Thumb Navigation Bar (Role-Aware, min-h-[44px] targets) */}
+      {/* Mobile Contextual Create Bottom Sheet */}
+      {mobileCreateOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/70 backdrop-blur-sm lg:hidden"
+          onClick={() => setMobileCreateOpen(false)}
+        >
+          <div
+            dir={lang === 'ar' ? 'rtl' : 'ltr'}
+            className="w-full rounded-t-2xl border-t border-slate-800 bg-[#0b101d] p-5 pb-8 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">
+                {lang === 'ar' ? 'إنشاء جديد أو انتقال سريع' : 'Create or Jump To'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMobileCreateOpen(false)}
+                className="rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:text-white"
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              {(
+                [
+                  { tab: 'rooms', icon: Vote, en: 'New Open Room', ar: 'غرفة مفتوحة جديدة', cls: 'text-sky-300' },
+                  { tab: 'projects', icon: FolderKanban, en: 'New Project', ar: 'مشروع جديد', cls: 'text-indigo-300' },
+                  { tab: 'relay', icon: Trophy, en: 'New Challenge', ar: 'تحدٍ جديد', cls: 'text-amber-300' },
+                  { tab: 'feedback', icon: MessageSquarePlus, en: 'Ask for Feedback', ar: 'طلب مراجعة', cls: 'text-emerald-300' },
+                  { tab: 'ideas', icon: Lightbulb, en: 'Share an Idea', ar: 'مشاركة فكرة', cls: 'text-yellow-300' },
+                  { tab: 'exchange', icon: Handshake, en: 'Offer / Need Help', ar: 'عرض / طلب مساعدة', cls: 'text-rose-300' },
+                  { tab: 'focus', icon: Timer, en: 'Focus Sprint', ar: 'جلسة تركيز', cls: 'text-cyan-300' },
+                  { tab: 'proofs', icon: Award, en: 'Skill Proof', ar: 'إثبات مهارة', cls: 'text-purple-300' }
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.tab}
+                    type="button"
+                    onClick={() => {
+                      try {
+                        sessionStorage.setItem('cos_growth_tab', item.tab);
+                      } catch {
+                        // ignore
+                      }
+                      setWorkspaceMode('member');
+                      setMemberSubTab('personal');
+                      setTimeout(() => {
+                        window.dispatchEvent(new CustomEvent('cos:open-growth-tab', { detail: { tab: item.tab } }));
+                      }, 40);
+                      setMobileCreateOpen(false);
+                    }}
+                    className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-3 text-start font-semibold text-slate-100 hover:border-indigo-500/60 min-h-[46px]"
+                  >
+                    <Icon className={`h-4 w-4 shrink-0 ${item.cls}`} />
+                    <span className="truncate">{lang === 'ar' ? item.ar : item.en}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMode('modules');
+                  setMobileCreateOpen(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-200"
+              >
+                <LayoutGrid className="h-3.5 w-3.5 text-indigo-300" />
+                <span>{lang === 'ar' ? 'الميزات' : 'Modules'}</span>
+              </button>
+              {authUser && (
+                <Link
+                  href={`/recap/${encodeURIComponent(authUser.id)}`}
+                  onClick={() => setMobileCreateOpen(false)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-700/50 bg-emerald-950/30 px-3 py-2 text-emerald-300"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{lang === 'ar' ? 'القصة الأسبوعية' : 'Weekly Story'}</span>
+                </Link>
+              )}
+              {canViewBilling && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isActiveOwnerOrAdmin && allOwnedComms.length > 0) {
+                      handleSelectCommunity(allOwnedComms[0].id, '');
+                    }
+                    setWorkspaceMode('billing');
+                    setMobileCreateOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-amber-300"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  <span>{lang === 'ar' ? 'الدفع والاشتراك' : 'Billing'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMode('privacy');
+                  setMobileCreateOpen(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-300"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                <span>{lang === 'ar' ? 'الخصوصية' : 'Privacy'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Thumb Navigation Bar (Home / Discover / Create / Inbox / Profile) */}
       <nav
         aria-label={lang === 'ar' ? 'تنقل الهاتف السريع' : 'Mobile quick navigation'}
         className="fixed bottom-0 left-0 right-0 z-40 h-16 border-t border-slate-800 bg-[#090d16]/95 backdrop-blur-md px-2 lg:hidden"
       >
-        <div className={`mx-auto grid h-full max-w-md ${canViewBilling ? 'grid-cols-4' : 'grid-cols-3'} items-center gap-1`}>
+        <div className="mx-auto grid h-full max-w-md grid-cols-5 items-center gap-1">
           <button
             type="button"
             onClick={() => setWorkspaceMode(isActiveOwnerOrAdmin ? 'owner' : 'member')}
             className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold transition-colors ${
-              workspaceMode === 'owner' || workspaceMode === 'member'
+              workspaceMode === 'owner' || (workspaceMode === 'member' && memberSubTab === 'personal')
                 ? 'bg-indigo-500/20 text-indigo-300'
                 : 'text-slate-400 hover:text-white'
             }`}
@@ -2003,44 +2187,56 @@ export default function HomePage() {
             <span className="truncate max-w-full">{lang === 'ar' ? 'الرئيسية' : 'Home'}</span>
           </button>
 
+          <Link
+            href="/discover"
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold text-slate-400 hover:text-white transition-colors"
+          >
+            <Compass className="h-4 w-4 shrink-0" />
+            <span className="truncate max-w-full">{lang === 'ar' ? 'اكتشف' : 'Discover'}</span>
+          </Link>
+
           <button
             type="button"
-            onClick={() => setWorkspaceMode('modules')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold transition-colors ${
-              workspaceMode === 'modules' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-white'
-            }`}
+            onClick={() => setMobileCreateOpen(true)}
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-bold text-white transition-colors"
+            aria-label={lang === 'ar' ? 'إنشاء' : 'Create'}
           >
-            <LayoutGrid className="h-4 w-4 shrink-0" />
-            <span className="truncate max-w-full">{lang === 'ar' ? 'الميزات' : 'Modules'}</span>
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-600 shadow-lg shadow-indigo-900/50">
+              <Plus className="h-4 w-4" />
+            </span>
+            <span className="truncate max-w-full leading-none">{lang === 'ar' ? 'إنشاء' : 'Create'}</span>
           </button>
 
-          {canViewBilling && (
-            <button
-              type="button"
-              onClick={() => {
-                if (!isActiveOwnerOrAdmin && allOwnedComms.length > 0) {
-                  handleSelectCommunity(allOwnedComms[0].id, '');
-                }
-                setWorkspaceMode('billing');
-              }}
-              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold transition-colors ${
-                workspaceMode === 'billing' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <CreditCard className="h-4 w-4 shrink-0" />
-              <span className="truncate max-w-full">{lang === 'ar' ? 'الدفع' : 'Billing'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setWorkspaceMode('member');
+              setMemberSubTab('inbox');
+            }}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold transition-colors ${
+              workspaceMode === 'member' && memberSubTab === 'inbox'
+                ? 'bg-indigo-500/20 text-indigo-300'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Bell className="h-4 w-4 shrink-0" />
+            <span className="truncate max-w-full">{lang === 'ar' ? 'الوارد' : 'Inbox'}</span>
+          </button>
 
           <button
             type="button"
-            onClick={() => setWorkspaceMode('privacy')}
+            onClick={() => {
+              setWorkspaceMode('member');
+              setMemberSubTab('passport');
+            }}
             className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-semibold transition-colors ${
-              workspaceMode === 'privacy' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-white'
+              workspaceMode === 'member' && memberSubTab === 'passport'
+                ? 'bg-indigo-500/20 text-indigo-300'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Lock className="h-4 w-4 shrink-0" />
-            <span className="truncate max-w-full">{lang === 'ar' ? 'الخصوصية' : 'Privacy'}</span>
+            <UserCheck className="h-4 w-4 shrink-0" />
+            <span className="truncate max-w-full">{lang === 'ar' ? 'حسابي' : 'Profile'}</span>
           </button>
         </div>
       </nav>

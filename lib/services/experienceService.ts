@@ -23,6 +23,7 @@ import {
   MemberExperiencePreference,
   QuestionPrompt,
   QuestionResponse,
+  SmallWinRecord,
   User
 } from '@/lib/types';
 import { getDatabase, isMembershipActive, saveDatabase } from '@/lib/db/store';
@@ -978,6 +979,67 @@ export function giveMemberKudos(params: {
   return { ok: true, kudos, newlyEarnedBadges: [...giverBadges, ...receiverBadges] };
 }
 
+export function recordMemberSmallWin(params: {
+  communityId: string;
+  userId: string;
+  title: string;
+  domain?: string;
+  context?: string;
+  linkedUrl?: string;
+}): { ok: true; smallWin: SmallWinRecord } | { ok: false; error: string } {
+  const db = getDatabase();
+  const comm = (db.communities || []).find((c) => c.id === params.communityId);
+  if (!comm) return { ok: false, error: 'Community not found.' };
+
+  const title = String(params.title || '').trim().slice(0, 140);
+  if (title.length < 4) {
+    return { ok: false, error: 'Small win title must be at least 4 characters.' };
+  }
+  const domain = String(params.domain || 'progress').trim().slice(0, 50) || 'progress';
+  const context = params.context ? String(params.context).trim().slice(0, 280) : undefined;
+  let linkedUrl: string | undefined;
+  if (params.linkedUrl && String(params.linkedUrl).trim()) {
+    const rawUrl = String(params.linkedUrl).trim();
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      return { ok: false, error: 'Optional link must start with http:// or https://.' };
+    }
+    linkedUrl = rawUrl.slice(0, 500);
+  }
+
+  if (!db.smallWinRecords) db.smallWinRecords = [];
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const dup = db.smallWinRecords.some(
+    (w) =>
+      w.communityId === params.communityId &&
+      w.userId === params.userId &&
+      w.title.trim().toLowerCase() === title.toLowerCase() &&
+      w.createdAt.slice(0, 10) === todayKey
+  );
+  if (dup) {
+    return { ok: false, error: 'You already recorded this exact small win today.' };
+  }
+  const sentToday = db.smallWinRecords.filter(
+    (w) => w.communityId === params.communityId && w.userId === params.userId && w.createdAt.slice(0, 10) === todayKey
+  ).length;
+  if (sentToday >= 5) {
+    return { ok: false, error: 'Daily small wins limit reached (5 per day per community).' };
+  }
+
+  const smallWin: SmallWinRecord = {
+    id: safeRandomId('win'),
+    communityId: params.communityId,
+    userId: params.userId,
+    title,
+    domain,
+    context: context || undefined,
+    linkedUrl,
+    createdAt: new Date().toISOString()
+  };
+  db.smallWinRecords.unshift(smallWin);
+  saveDatabase(db);
+  return { ok: true, smallWin };
+}
+
 function countMetricForUserInWindow(
   communityId: string,
   userId: string,
@@ -1868,9 +1930,28 @@ export function buildCommunityExperienceState(
       timestamp: t.createdAt
     });
   }
+  const memberRecordedWins = (db.smallWinRecords || [])
+    .filter((w) => w.communityId === communityId)
+    .slice(0, 12);
+  for (const w of memberRecordedWins) {
+    const uname = lookupUserName(w.userId);
+    smallWinsRaw.push({
+      id: w.id,
+      kind: 'member_win',
+      title: w.title,
+      titleAr: w.title,
+      subtitle: w.context || `${uname} logged a small win (${w.domain})`,
+      subtitleAr: w.context || `سجّل ${uname} إنجازاً صغيراً (${w.domain})`,
+      userId: w.userId,
+      userName: uname,
+      domain: w.domain,
+      linkedUrl: w.linkedUrl,
+      timestamp: w.createdAt
+    });
+  }
   const smallWins = smallWinsRaw
     .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
-    .slice(0, 8);
+    .slice(0, 12);
 
   // Community Memory (Knowledge + Verified Outcomes)
   const communityMemory: CommunityExperienceState['communityMemory'] = [

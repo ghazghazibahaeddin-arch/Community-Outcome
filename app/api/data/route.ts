@@ -64,12 +64,14 @@ import {
   giveMemberKudos,
   joinCommunityChallenge,
   performDailyCheckIn,
+  recordMemberSmallWin,
   requestOrRefreshMeetMatch,
   respondMeetMatch,
   submitQotdAnswer,
   updateMemberExperiencePreferences,
   updateOwnerExperienceSettings
 } from '@/lib/services/experienceService';
+import { getPersonalShareLinkSlotSummary } from '@/lib/services/walletAndTrialsService';
 import { resolveRuntimeEnvAsync } from '@/lib/env';
 import { BotServiceSettings, Community, User, UserRole } from '@/lib/types';
 
@@ -4890,6 +4892,26 @@ export async function POST(req: NextRequest, _context?: any) {
         break;
       }
 
+      case 'experience_record_small_win': {
+        const guard = requireActiveMember(payload.communityId);
+        if (!guard.ok) return guard.res;
+        const mamGuard = await enforceMamForMemberAction(guard.communityId);
+        if (mamGuard) return mamGuard;
+        const res = recordMemberSmallWin({
+          communityId: guard.communityId,
+          userId: authUser!.id,
+          title: String(payload.title || ''),
+          domain: payload.domain ? String(payload.domain) : undefined,
+          context: payload.context ? String(payload.context) : undefined,
+          linkedUrl: payload.linkedUrl ? String(payload.linkedUrl) : undefined
+        });
+        if (!res.ok) {
+          return NextResponse.json({ success: false, error: res.error }, { status: 400 });
+        }
+        result = res;
+        break;
+      }
+
       case 'experience_join_challenge': {
         const guard = requireActiveMember(payload.communityId);
         if (!guard.ok) return guard.res;
@@ -5152,6 +5174,20 @@ export async function POST(req: NextRequest, _context?: any) {
         if (title.length < 2) {
           return NextResponse.json({ success: false, error: 'Portfolio entry title is required (min 2 chars).' }, { status: 400 });
         }
+        const willBePublic = payload.isPublic !== false;
+        if (willBePublic) {
+          const slots = getPersonalShareLinkSlotSummary(authUser!.id);
+          if (slots.remainingSlots <= 0) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'share_link_slots_exhausted',
+                error: `Active personal share-link slots reached (${slots.usedSlots}/${slots.totalSlots}). Save as private or unlock +${slots.addonPackSlots} slots for ${slots.addonPackCostCredits} Credits (${slots.addonPackDays} days).`
+              },
+              { status: 429 }
+            );
+          }
+        }
         const safeEvidence =
           payload.evidenceUrl && isValidHttpUrl(String(payload.evidenceUrl))
             ? String(payload.evidenceUrl).trim()
@@ -5166,19 +5202,38 @@ export async function POST(req: NextRequest, _context?: any) {
           category: allowedCats.includes(payload.category) ? payload.category : 'project',
           evidenceUrl: safeEvidence,
           entryDate: payload.entryDate ? String(payload.entryDate) : undefined,
-          isPublic: payload.isPublic !== false
+          isPublic: willBePublic
         });
         break;
       }
 
       case 'update_portfolio_item': {
+        const itemId = String(payload.itemId || '');
+        if (payload.isPublic === true) {
+          const existing = (getDatabase().portfolioItems || []).find(
+            (p) => p.id === itemId && p.userId === authUser!.id
+          );
+          if (existing && !existing.isPublic) {
+            const slots = getPersonalShareLinkSlotSummary(authUser!.id);
+            if (slots.remainingSlots <= 0) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  code: 'share_link_slots_exhausted',
+                  error: `Active personal share-link slots reached (${slots.usedSlots}/${slots.totalSlots}). Make another item private or unlock +${slots.addonPackSlots} slots for ${slots.addonPackCostCredits} Credits (${slots.addonPackDays} days).`
+                },
+                { status: 429 }
+              );
+            }
+          }
+        }
         const safeEvidence =
           payload.evidenceUrl === ''
             ? ''
             : payload.evidenceUrl && isValidHttpUrl(String(payload.evidenceUrl))
               ? String(payload.evidenceUrl).trim()
               : undefined;
-        const updated = dbOperations.updatePersonalPortfolioItem(authUser!.id, String(payload.itemId || ''), {
+        const updated = dbOperations.updatePersonalPortfolioItem(authUser!.id, itemId, {
           title: typeof payload.title === 'string' ? payload.title : undefined,
           description: typeof payload.description === 'string' ? payload.description : undefined,
           roleDescription: typeof payload.roleDescription === 'string' ? payload.roleDescription : undefined,

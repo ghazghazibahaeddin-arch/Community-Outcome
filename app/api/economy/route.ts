@@ -19,7 +19,32 @@ import {
   updateCreditPricingConfig,
   updatePersonalLimitsConfig
 } from '@/lib/services/personalEconomyService';
-import type { CreditPricingTier, PaidPersonalOperationKey, PersonalLimitsConfig } from '@/lib/types';
+import {
+  CREDIT_PACK_CATALOG,
+  WORKSPACE_CREDIT_OPERATIONS,
+  activateWorkspaceProStudioTrial,
+  claimPersonalTrialCredits,
+  claimWorkspaceTrialCredits,
+  computeScopedWalletSummary,
+  getActiveWorkspaceProTrial,
+  getPersonalShareLinkSlotSummary,
+  getScopedRecurringReferralSummary,
+  getWhopCreditPackReadiness,
+  getWorkspaceEconomySnapshot,
+  isWorkspaceManager,
+  purchaseExtraShareLinkSlots,
+  runWorkspaceCreditOperation,
+  submitPromoPostClaim,
+  verifyPromoPostClaim,
+  withWalletLock
+} from '@/lib/services/walletAndTrialsService';
+import type {
+  CreditPricingTier,
+  PaidPersonalOperationKey,
+  PersonalLimitsConfig,
+  PromoPostSubmission,
+  WorkspaceCreditOperationKey
+} from '@/lib/types';
 
 export async function GET(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
@@ -28,13 +53,42 @@ export async function GET(req: NextRequest, _context?: any) {
   if (!authUser) {
     return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
   }
+  const url = new URL(req.url);
+  const workspaceId = String(url.searchParams.get('workspaceId') || '').trim();
   const snapshot = getPersonalEconomySnapshot(authUser.id);
-  return NextResponse.json({ success: true, economy: snapshot });
+  const personalWalletV2 = computeScopedWalletSummary('personal', authUser.id);
+  const shareLinkSlots = getPersonalShareLinkSlotSummary(authUser.id);
+  const personalRecurringReferrals = getScopedRecurringReferralSummary('personal', authUser.id);
+  const whopCreditPackReadiness = getWhopCreditPackReadiness(env);
+  let workspaceWallet: ReturnType<typeof computeScopedWalletSummary> | null = null;
+  let workspaceProTrial: ReturnType<typeof getActiveWorkspaceProTrial> | null = null;
+  let workspaceSnapshot: ReturnType<typeof getWorkspaceEconomySnapshot> | null = null;
+  if (workspaceId) {
+    if (!isWorkspaceManager(authUser.id, workspaceId)) {
+      return NextResponse.json({ success: false, error: 'Owner or admin access required for workspace wallet.' }, { status: 403 });
+    }
+    workspaceSnapshot = getWorkspaceEconomySnapshot(authUser.id, workspaceId, new Date(), env);
+    workspaceWallet = workspaceSnapshot.wallet;
+    workspaceProTrial = workspaceSnapshot.proTrial;
+  }
+  return NextResponse.json({
+    success: true,
+    economy: snapshot,
+    personalWalletV2,
+    personalRecurringReferrals,
+    shareLinkSlots,
+    creditPackCatalog: CREDIT_PACK_CATALOG,
+    whopCreditPackReadiness,
+    workspaceCreditOperations: WORKSPACE_CREDIT_OPERATIONS,
+    workspaceWallet,
+    workspaceProTrial,
+    workspaceSnapshot
+  });
 }
 
 export async function POST(req: NextRequest, _context?: any) {
   const env = await resolveRuntimeEnvAsync(_context?.env || _context);
-  const csrf = verifyCsrfProtection(req);
+  const csrf = verifyCsrfProtection(req, env);
   if (!csrf.valid) {
     return NextResponse.json({ success: false, error: csrf.reason || 'CSRF check failed' }, { status: 403 });
   }
@@ -185,6 +239,92 @@ export async function POST(req: NextRequest, _context?: any) {
       payload = { success: false, code: res.code, error: res.error };
     } else {
       payload = { success: true, transaction: res.transaction, duplicate: res.duplicate };
+    }
+  } else if (action === 'claim_personal_trial') {
+    const res = await withWalletLock(`personal:${authUser.id}`, () => claimPersonalTrialCredits(authUser.id));
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
+    }
+  } else if (action === 'claim_workspace_trial') {
+    const workspaceId = String(body.workspaceId || '').trim();
+    const res = await withWalletLock(`workspace:${workspaceId}`, () => claimWorkspaceTrialCredits(authUser.id, workspaceId));
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
+    }
+  } else if (action === 'buy_share_link_slots') {
+    const res = await withWalletLock(`personal:${authUser.id}`, () =>
+      purchaseExtraShareLinkSlots(authUser.id, {
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0, 120) : undefined
+      })
+    );
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
+    }
+  } else if (action === 'activate_workspace_pro_trial') {
+    const workspaceId = String(body.workspaceId || '').trim();
+    const res = await withWalletLock(`workspace:${workspaceId}`, () =>
+      activateWorkspaceProStudioTrial(authUser.id, workspaceId, {
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0, 120) : undefined
+      })
+    );
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
+    }
+  } else if (action === 'run_workspace_credit_op') {
+    const workspaceId = String(body.workspaceId || '').trim();
+    const operation = String(body.operation || '').trim() as WorkspaceCreditOperationKey;
+    const res = await withWalletLock(`workspace:${workspaceId}`, () =>
+      runWorkspaceCreditOperation(authUser.id, workspaceId, operation, {
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0, 120) : undefined
+      })
+    );
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
+    }
+  } else if (action === 'submit_promo_post') {
+    const workspaceId = String(body.workspaceId || '').trim();
+    const validPlatforms = new Set(['x', 'telegram', 'discord', 'linkedin', 'youtube', 'other']);
+    const platformRaw = String(body.platform || 'x').trim().toLowerCase();
+    const platform = (validPlatforms.has(platformRaw) ? platformRaw : 'other') as PromoPostSubmission['platform'];
+    const res = submitPromoPostClaim(authUser.id, workspaceId, {
+      postUrl: String(body.postUrl || ''),
+      platform,
+      campaignCode: typeof body.campaignCode === 'string' ? body.campaignCode : undefined
+    });
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
+    }
+  } else if (action === 'admin_verify_promo_post') {
+    if (authUser.platformRole !== 'platform_admin') {
+      return NextResponse.json({ success: false, error: 'Platform administrator access required' }, { status: 403 });
+    }
+    const res = verifyPromoPostClaim(authUser.id, String(body.submissionId || '').trim(), {
+      decision: body.decision === 'reject' ? 'reject' : 'approve',
+      reviewNote: typeof body.reviewNote === 'string' ? body.reviewNote : undefined
+    });
+    if (!res.ok) {
+      status = res.status;
+      payload = { success: false, code: res.code, error: res.error };
+    } else {
+      payload = { success: true, ...res };
     }
   } else {
     return NextResponse.json({ success: false, error: `Unsupported economy action: ${action}` }, { status: 400 });

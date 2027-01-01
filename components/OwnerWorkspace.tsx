@@ -34,6 +34,8 @@ import {
 } from '@/lib/types';
 import { OwnerExperiencePanel } from './OwnerExperiencePanel';
 import { GrowthKitCard } from './GrowthKitCard';
+import { WorkspaceWalletPanel } from './WorkspaceWalletPanel';
+import { ProStudioAdvancedPanels } from './ProStudioAdvancedPanels';
 import { formatPlatformIdentityStatus, formatSocialHandle } from '@/lib/utils/identityDisplay';
 import {
   ShieldAlert,
@@ -327,6 +329,14 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     telegram: Boolean(community.telegramConfig?.connected)
   });
 
+  const [newApiKeyName, setNewApiKeyName] = useState<string>('');
+  const [revealedApiKey, setRevealedApiKey] = useState<string | null>(null);
+
+  const [hookName, setHookName] = useState<string>('');
+  const [hookUrl, setHookUrl] = useState<string>('');
+  const [hookEvents, setHookEvents] = useState<string>('contribution.verified,request.created,member.joined,task.completed');
+  const [revealedHookSecret, setRevealedHookSecret] = useState<string | null>(null);
+
   useEffect(() => {
     const t = setTimeout(() => {
       const hasDc = Boolean(community.discordConfig?.connected);
@@ -346,14 +356,6 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
     }, 0);
     return () => clearTimeout(t);
   }, [community.id, community.discordConfig?.connected, community.telegramConfig?.connected]);
-
-  const [newApiKeyName, setNewApiKeyName] = useState<string>('');
-  const [revealedApiKey, setRevealedApiKey] = useState<string | null>(null);
-
-  const [hookName, setHookName] = useState<string>('');
-  const [hookUrl, setHookUrl] = useState<string>('');
-  const [hookEvents, setHookEvents] = useState<string>('contribution.verified,request.created,member.joined,task.completed');
-  const [revealedHookSecret, setRevealedHookSecret] = useState<string | null>(null);
 
   // Audit Log Search
   const [auditSearch, setAuditSearch] = useState<string>('');
@@ -3028,6 +3030,33 @@ export const OwnerWorkspace: React.FC<OwnerWorkspaceProps> = ({
               )}
             </div>
           )}
+
+          {/* 0. Dual-Wallet Workspace Credits, Pro Studio Trial, Referrals & Promo Campaign */}
+          <WorkspaceWalletPanel
+            workspaceId={community.id}
+            workspaceName={community.name}
+            platform={
+              activeTargetSummary?.platform ||
+              (community.discordConfig?.connected && community.telegramConfig?.connected
+                ? 'discord+telegram'
+                : community.discordConfig?.connected
+                  ? 'discord'
+                  : community.telegramConfig?.connected
+                    ? 'telegram'
+                    : 'community')
+            }
+            lang={lang}
+            isPlatformAdmin={currentUser?.platformRole === 'platform_admin' || currentUserRole === 'platform_admin'}
+            currentTier={currentScopeTier === 'pro' ? 'pro' : 'free'}
+            onOpenBilling={onOpenBilling}
+          />
+
+          {/* 0.5. Pro Studio Operational Suites: Matching Builder, TrustGraph Export, Disputes SLA, Audit Export */}
+          <ProStudioAdvancedPanels
+            communityId={community.id}
+            lang={lang}
+            onOpenBilling={onOpenBilling}
+          />
 
           {/* 1. Scheduled Bot Publishing */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

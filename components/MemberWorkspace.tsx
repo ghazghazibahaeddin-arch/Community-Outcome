@@ -972,7 +972,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       <div className="flex overflow-x-auto gap-1.5 border-b border-slate-800/80 pb-2.5 text-xs font-medium text-slate-400 no-scrollbar">
         {[
           { id: 'inbox', label: isRtl ? `الوارد والإشعارات (${unreadCount > 0 ? `${unreadCount} جديد` : myNotifications.length})` : `Inbox & Notices (${unreadCount > 0 ? `${unreadCount} new` : myNotifications.length})` },
-          { id: 'personal', label: isRtl ? `🎯 أهدافي ومحفظتي (${personalGoals.length})` : `🎯 Goals & Portfolio (${personalGoals.length})` },
+          { id: 'personal', label: isRtl ? `🏠 المساحة الشخصية` : `🏠 Personal Space` },
           { id: 'discover', label: isRtl ? '✨ اكتشف والعب' : '✨ Discover & Play' },
           { id: 'feed', label: isRtl ? `الفرص والمكافآت (${opportunityFeed.length + openBounties.length})` : `Opportunities & Bounties (${opportunityFeed.length + openBounties.length})` },
           { id: 'communities', label: isRtl ? `المجتمعات والدعوات (${joinedCommunityIds.size})` : `Communities & Invites (${joinedCommunityIds.size})` },

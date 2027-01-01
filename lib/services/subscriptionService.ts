@@ -922,9 +922,16 @@ export function getBillingWorkspaceSummary(
     return isSubscriptionProEffective(sub);
   }).length;
 
-  const realTgLimit = Math.max(PLAN_DEFINITIONS.free.maxTelegramGroups, proTgCount + MAX_FREE_WORKSPACES_PER_OWNER);
-  const realDcLimit = Math.max(PLAN_DEFINITIONS.free.maxDiscordServers, proDcCount + MAX_FREE_WORKSPACES_PER_OWNER);
-  const realCommLimit = Math.max(PLAN_DEFINITIONS.free.maxCommunities, proCommCount + MAX_FREE_WORKSPACES_PER_OWNER);
+  // Enforce consistent global MAX_FREE_WORKSPACES_PER_OWNER = 1 across ALL platforms
+  // (never advertise +1 free slot per platform independently).
+  const freeWorkspacesUsedTotal = countOwnerFreeWorkspaces(ownerUserId).freeCount;
+  const freeSlotsRemaining = Math.max(0, MAX_FREE_WORKSPACES_PER_OWNER - freeWorkspacesUsedTotal);
+  const freeTgUsed = Math.max(0, inv.telegramGroups.length - proTgCount);
+  const freeDcUsed = Math.max(0, inv.discordServers.length - proDcCount);
+  const freeCommUsed = Math.max(0, inv.communities.length - proCommCount);
+  const realTgLimit = proTgCount + freeTgUsed + freeSlotsRemaining;
+  const realDcLimit = proDcCount + freeDcUsed + freeSlotsRemaining;
+  const realCommLimit = proCommCount + freeCommUsed + freeSlotsRemaining;
 
   return {
     workspace: scopedWorkspaceView,
@@ -941,6 +948,8 @@ export function getBillingWorkspaceSummary(
     discordServersLimit: realDcLimit,
     communitiesUsed: inv.communities.length,
     communitiesLimit: realCommLimit,
+    freeWorkspacesUsedTotal,
+    freeSlotsRemaining,
     overFreeCap: {
       mam: overMam,
       telegramGroups: inv.telegramGroups.length > realTgLimit,

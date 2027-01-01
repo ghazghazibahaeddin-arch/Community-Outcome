@@ -763,7 +763,7 @@ export const FEATURE_ACCESS_REGISTRY: Record<string, FeatureAccessDefinition> = 
   project_deep_analytics: {
     key: 'project_deep_analytics',
     scope: 'personal',
-    accessRequirement: 'personal_advanced',
+    accessRequirement: 'free',
     usageLimitKey: null,
     creditOperationKey: 'project_deep_analytics',
     permission: 'self',
@@ -774,7 +774,7 @@ export const FEATURE_ACCESS_REGISTRY: Record<string, FeatureAccessDefinition> = 
   skill_proof_readiness_audit: {
     key: 'skill_proof_readiness_audit',
     scope: 'personal',
-    accessRequirement: 'personal_advanced',
+    accessRequirement: 'free',
     usageLimitKey: null,
     creditOperationKey: 'skill_proof_readiness_audit',
     permission: 'self',
@@ -785,7 +785,7 @@ export const FEATURE_ACCESS_REGISTRY: Record<string, FeatureAccessDefinition> = 
   weekly_story_full_export: {
     key: 'weekly_story_full_export',
     scope: 'personal',
-    accessRequirement: 'personal_advanced',
+    accessRequirement: 'free',
     usageLimitKey: null,
     creditOperationKey: 'weekly_story_full_export',
     permission: 'self',
@@ -953,6 +953,7 @@ export function expireStaleCredits(userId?: string, now: Date = new Date()): num
   let expiredCount = 0;
 
   for (const tx of db.creditTransactions!) {
+    if (tx.walletScope === 'workspace' || tx.workspaceId) continue;
     if (userId && tx.userId !== userId) continue;
     if (tx.type !== 'grant' || tx.status !== 'granted') continue;
     if (!tx.expiresAt) continue;
@@ -1014,10 +1015,15 @@ function computeBalanceBuckets(userId: string, now: Date = new Date()): {
   const cfg = getCreditPricingConfig();
   const activeBoost = getActivePersonalBoost(userId, now);
 
+  const txTypeOrder = (type: string): number =>
+    type === 'grant' ? 0 : type === 'reserve' || type === 'commit' ? 1 : 2;
   const userTxs = db.creditTransactions!
-    .filter((t) => t.userId === userId)
+    .filter((t) => t.userId === userId && t.walletScope !== 'workspace' && !t.workspaceId)
     .slice()
-    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    .sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+      return txTypeOrder(a.type) - txTypeOrder(b.type);
+    });
 
   // Track each grant batch separately (FIFO by earliest expiry inside each bucket)
   const promoBatches: Array<{ id: string; source: string; grantedAmount: number; remaining: number; expiresAt: string | null; createdAt: string; expired: boolean }> = [];
@@ -1135,7 +1141,7 @@ export function getCreditWalletSummary(userId: string, now: Date = new Date()) {
   const activeBoost = getActivePersonalBoost(userId, now);
   const ent = hasPersonalAdvancedEntitlement(userId, now);
   const recentTransactions = db.creditTransactions!
-    .filter((t) => t.userId === userId)
+    .filter((t) => t.userId === userId && t.walletScope !== 'workspace' && !t.workspaceId)
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
     .slice(0, 50);
 
@@ -1837,7 +1843,12 @@ export function tryGrantReferralBoost(
 
   // Collect unconsumed qualified referrals
   const unconsumed = db.qualifiedReferrals!.filter(
-    (r) => r.referrerUserId === referrerUserId && r.status === 'qualified' && !r.rewardCycleId
+    (r) =>
+      r.referrerUserId === referrerUserId &&
+      r.status === 'qualified' &&
+      !r.rewardCycleId &&
+      r.walletScope !== 'workspace' &&
+      !r.workspaceId
   );
   if (unconsumed.length < required) {
     return { granted: false, reason: 'not_enough_qualified_referrals' };
@@ -1894,7 +1905,9 @@ export function getReferralRewardSummary(userId: string, now: Date = new Date())
   const cfg = getCreditPricingConfig();
   const activeBoost = getActivePersonalBoost(userId, now);
 
-  const all = db.qualifiedReferrals!.filter((r) => r.referrerUserId === userId);
+  const all = db.qualifiedReferrals!.filter(
+    (r) => r.referrerUserId === userId && r.walletScope !== 'workspace' && !r.workspaceId
+  );
   const qualifiedUnconsumed = all.filter((r) => r.status === 'qualified' && !r.rewardCycleId);
   const qualifiedTotal = all.filter((r) => r.status === 'qualified').length;
   const pending = all.filter((r) => r.status === 'pending');

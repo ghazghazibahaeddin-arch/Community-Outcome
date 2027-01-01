@@ -30,6 +30,7 @@ export function MiniAppOpenRoomsTab({ lang }: MiniAppOpenRoomsTabProps) {
   const [question, setQuestion] = useState('');
   const [optionsText, setOptionsText] = useState('');
   const [replyDraft, setReplyDraft] = useState<Record<string, string>>({});
+  const [renderNowMs, setRenderNowMs] = useState<number>(() => Date.now());
 
   const loadRooms = useCallback(async () => {
     setLoading(true);
@@ -49,8 +50,34 @@ export function MiniAppOpenRoomsTab({ lang }: MiniAppOpenRoomsTabProps) {
   }, [isAr]);
 
   useEffect(() => {
-    loadRooms();
-  }, [loadRooms]);
+    const clockTimer = window.setInterval(() => setRenderNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(clockTimer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/growth', { credentials: 'include', cache: 'no-store' });
+        const json = await res.json();
+        if (cancelled) return;
+        if (res.ok && json?.success && json?.data?.rooms) {
+          setRooms(json.data.rooms);
+        } else if (!res.ok) {
+          setNotice({ type: 'err', text: json?.error || (isAr ? 'يرجى تسجيل الدخول لإدارة الغرف.' : 'Sign in to manage Open Rooms.') });
+        }
+      } catch {
+        if (!cancelled) {
+          setNotice({ type: 'err', text: isAr ? 'تعذر تحميل الغرف المفتوحة حالياً.' : 'Could not load Open Rooms right now.' });
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAr]);
 
   const callGrowth = async (action: string, payload: Record<string, any>, okMsg: string) => {
     setBusy(true);
@@ -78,17 +105,25 @@ export function MiniAppOpenRoomsTab({ lang }: MiniAppOpenRoomsTabProps) {
     }
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent, submitStatus: 'draft' | 'open' = 'open') => {
     e.preventDefault();
     const opts = optionsText
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean)
-      .map((label) => ({ label }));
+      .map((line) => {
+        const sep = line.indexOf('|');
+        if (sep === -1) return { label: line };
+        const label = line.slice(0, sep).trim();
+        const url = line.slice(sep + 1).trim();
+        return url ? { label, url } : { label };
+      });
     const ok = await callGrowth(
       'create_room',
-      { type, scope: 'public', title, question, options: opts, allowGuestVote: true, allowGuestComment: true },
-      isAr ? 'تم إنشاء الغرفة المفتوحة!' : 'Open Room created!'
+      { type, scope: 'public', status: submitStatus, title, question, options: opts, allowGuestVote: true, allowGuestComment: true },
+      submitStatus === 'draft'
+        ? isAr ? 'تم حفظ الغرفة كمسودة خاصة.' : 'Room saved as a private draft.'
+        : isAr ? 'تم إنشاء الغرفة المفتوحة!' : 'Open Room created!'
     );
     if (ok) {
       setTitle('');
@@ -170,17 +205,31 @@ export function MiniAppOpenRoomsTab({ lang }: MiniAppOpenRoomsTabProps) {
               required
               value={optionsText}
               onChange={(e) => setOptionsText(e.target.value)}
-              placeholder={isAr ? 'خيار واحد في كل سطر (خياران على الأقل)' : 'One option per line (min 2)'}
+              placeholder={
+                isAr
+                  ? 'خيار واحد في كل سطر (أو: خيار | https://رابط-صورة)'
+                  : 'One option per line (or: Label | https://image-url)'
+              }
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
             />
           )}
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 py-2 text-xs font-bold text-white min-h-[40px]"
-          >
-            {isAr ? 'إنشاء ومشاركة الغرفة' : 'Create Public Room'}
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-emerald-600 hover:bg-emerald-500 py-2 text-xs font-bold text-white min-h-[40px]"
+            >
+              {isAr ? 'نشر الغرفة' : 'Publish Room'}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={(e) => void handleCreate(e as unknown as React.FormEvent, 'draft')}
+              className="rounded-lg border border-slate-700 bg-slate-950 py-2 text-xs font-semibold text-slate-200 min-h-[40px]"
+            >
+              {isAr ? 'حفظ مسودة' : 'Save Draft'}
+            </button>
+          </div>
         </form>
       )}
 
@@ -203,11 +252,26 @@ export function MiniAppOpenRoomsTab({ lang }: MiniAppOpenRoomsTabProps) {
         rooms.map((rm) => {
           const url = getRoomUrl(rm.id);
           const shareTg = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(rm.title)}`;
+          const isExpired = Boolean(rm.expiresAt && new Date(rm.expiresAt).getTime() < renderNowMs);
+          const statusLabel = isExpired ? 'EXPIRED' : rm.status.toUpperCase();
           return (
             <div key={rm.id} className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
                 <span className="uppercase text-sky-300">{String(rm.type).replace('_', ' ')}</span>
-                <span>{rm.votes.length}v · {rm.responses.length}r</span>
+                <div className="flex items-center gap-1.5">
+                  <span>{rm.votes.length}v · {rm.responses.length}r</span>
+                  <span className={`rounded border px-1.5 py-0.5 font-bold ${
+                    isExpired
+                      ? 'border-rose-600/40 bg-rose-950/40 text-rose-300'
+                      : rm.status === 'draft'
+                        ? 'border-amber-600/40 bg-amber-950/40 text-amber-300'
+                        : rm.status === 'open'
+                          ? 'border-emerald-600/40 bg-emerald-950/40 text-emerald-300'
+                          : 'border-slate-700 bg-slate-900 text-slate-300'
+                  }`}>
+                    {statusLabel}
+                  </span>
+                </div>
               </div>
               <h3 className="text-sm font-bold text-white">{rm.title}</h3>
               <p className="text-xs text-slate-300">{rm.question}</p>
@@ -251,49 +315,93 @@ export function MiniAppOpenRoomsTab({ lang }: MiniAppOpenRoomsTabProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80 text-[11px]">
-                <Link href={`/room/${encodeURIComponent(rm.id)}`} className="inline-flex items-center gap-1 text-sky-300 hover:underline">
-                  <ExternalLink className="h-3 w-3" />
-                  <span>{isAr ? 'فتح الغرفة' : 'Open Page'}</span>
-                </Link>
-                <a
-                  href={shareTg}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) => {
-                    const tgApp = (window as any)?.Telegram?.WebApp;
-                    if (typeof tgApp?.openTelegramLink === 'function') {
-                      e.preventDefault();
-                      tgApp.openTelegramLink(shareTg);
-                    }
-                    void fetch(`/api/public/growth/room/${encodeURIComponent(rm.id)}`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      credentials: 'include',
-                      body: JSON.stringify({ action: 'share' })
-                    }).catch(() => {});
-                  }}
-                  className="inline-flex items-center gap-1 text-[#54bbf0] hover:underline"
-                >
-                  <Send className="h-3 w-3" />
-                  <span>{isAr ? 'مشاركة في تيليغرام' : 'Share in TG'}</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(url).catch(() => {});
-                    void fetch(`/api/public/growth/room/${encodeURIComponent(rm.id)}`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      credentials: 'include',
-                      body: JSON.stringify({ action: 'share' })
-                    }).catch(() => {});
-                    setNotice({ type: 'ok', text: isAr ? 'تم نسخ رابط الغرفة!' : 'Room link copied!' });
-                  }}
-                  className="inline-flex items-center gap-1 text-emerald-300 hover:underline"
-                >
-                  <Share2 className="h-3 w-3" />
-                  <span>{isAr ? 'نسخ الرابط' : 'Copy Link'}</span>
-                </button>
+                {rm.status !== 'draft' && (
+                  <>
+                    <Link href={`/room/${encodeURIComponent(rm.id)}`} className="inline-flex items-center gap-1 text-sky-300 hover:underline">
+                      <ExternalLink className="h-3 w-3" />
+                      <span>{isAr ? 'فتح الغرفة' : 'Open Page'}</span>
+                    </Link>
+                    <a
+                      href={shareTg}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        const tgApp = (window as any)?.Telegram?.WebApp;
+                        if (typeof tgApp?.openTelegramLink === 'function') {
+                          e.preventDefault();
+                          tgApp.openTelegramLink(shareTg);
+                        }
+                        void fetch(`/api/public/growth/room/${encodeURIComponent(rm.id)}`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          credentials: 'include',
+                          body: JSON.stringify({ action: 'share' })
+                        }).catch(() => {});
+                      }}
+                      className="inline-flex items-center gap-1 text-[#54bbf0] hover:underline"
+                    >
+                      <Send className="h-3 w-3" />
+                      <span>{isAr ? 'مشاركة في تيليغرام' : 'Share in TG'}</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(url).catch(() => {});
+                        void fetch(`/api/public/growth/room/${encodeURIComponent(rm.id)}`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          credentials: 'include',
+                          body: JSON.stringify({ action: 'share' })
+                        }).catch(() => {});
+                        setNotice({ type: 'ok', text: isAr ? 'تم نسخ رابط الغرفة!' : 'Room link copied!' });
+                      }}
+                      className="inline-flex items-center gap-1 text-emerald-300 hover:underline"
+                    >
+                      <Share2 className="h-3 w-3" />
+                      <span>{isAr ? 'نسخ الرابط' : 'Copy Link'}</span>
+                    </button>
+                  </>
+                )}
+                {rm.status === 'draft' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => callGrowth('update_room_status', { roomId: rm.id, status: 'open' }, isAr ? 'تم نشر الغرفة!' : 'Room published!')}
+                    className="rounded bg-emerald-600 px-2 py-0.5 font-semibold text-white"
+                  >
+                    {isAr ? 'نشر الآن' : 'Publish'}
+                  </button>
+                )}
+                {rm.status === 'open' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => callGrowth('update_room_status', { roomId: rm.id, status: 'draft' }, isAr ? 'تم سحب النشر (مسودة).' : 'Reverted to draft.')}
+                    className="text-amber-300 hover:underline"
+                  >
+                    {isAr ? 'سحب النشر' : 'Unpublish'}
+                  </button>
+                )}
+                {(rm.status === 'open' || rm.status === 'closed') && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => callGrowth('update_room_status', { roomId: rm.id, status: rm.status === 'open' ? 'closed' : 'open' }, isAr ? 'تم تحديث الحالة.' : 'Status updated.')}
+                    className="text-slate-300 hover:underline"
+                  >
+                    {rm.status === 'open' ? (isAr ? 'إغلاق' : 'Close') : (isAr ? 'إعادة فتح' : 'Reopen')}
+                  </button>
+                )}
+                {rm.status !== 'archived' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => callGrowth('update_room_status', { roomId: rm.id, status: 'archived' }, isAr ? 'تمت الأرشفة.' : 'Room archived.')}
+                    className="text-slate-400 hover:underline"
+                  >
+                    {isAr ? 'أرشفة' : 'Archive'}
+                  </button>
+                )}
               </div>
             </div>
           );

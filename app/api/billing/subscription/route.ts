@@ -15,6 +15,7 @@ import {
   PLAN_DEFINITIONS
 } from '@/lib/services/subscriptionService';
 import {
+  getHonestWhopCatalogMapping,
   getWhopApiKey,
   getWhopProPlanId,
   WHOP_PRO_PRODUCT_URL
@@ -65,6 +66,7 @@ export async function GET(req: NextRequest, _context?: any) {
     const baseCheckoutUrl = pricing.status === 'unavailable' ? '' : (pricing.checkoutUrl || '');
     const allowDirectCheckout = String(env.WHOP_ALLOW_DIRECT_CHECKOUT || '').toLowerCase() === 'true';
     const providerConfigured = Boolean(getWhopApiKey(env) || env.WHOP_WEBHOOK_SECRET);
+    const catalogMapping = getHonestWhopCatalogMapping(env);
 
     const dynamicPlans = {
       free: { ...PLAN_DEFINITIONS.free, priceSource: 'fixed_free' as const },
@@ -92,6 +94,7 @@ export async function GET(req: NextRequest, _context?: any) {
         targets: [],
         ownedCommunities: [],
         plans: dynamicPlans,
+        catalogMapping,
         checkout: {
           provider: 'whop',
           planId: pricing.planId,
@@ -165,6 +168,7 @@ export async function GET(req: NextRequest, _context?: any) {
         targets,
         ownedCommunities: [],
         plans: dynamicPlans,
+        catalogMapping,
         checkout: null,
         setupRequiredNotice: 'Create your first community before upgrading to Community Pro.'
       });
@@ -285,6 +289,7 @@ export async function GET(req: NextRequest, _context?: any) {
       connectionReadyReason: connectionReadyReason || null,
       ownedCommunities: ownerCommunities,
       plans: dynamicPlans,
+      catalogMapping,
       checkout: isOwner
         ? {
             provider: 'whop',

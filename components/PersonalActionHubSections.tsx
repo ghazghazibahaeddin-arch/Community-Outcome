@@ -91,7 +91,11 @@ export const PersonalActionHubSections: React.FC<PersonalActionHubSectionsProps>
     taskAssigned: currentUser.notificationPreferences?.taskAssigned ?? true,
     eventChanges: currentUser.notificationPreferences?.eventChanges ?? true,
     skillMatches: currentUser.notificationPreferences?.skillMatches ?? true,
-    digestFrequency: currentUser.notificationPreferences?.digestFrequency ?? 'instant'
+    digestFrequency: currentUser.notificationPreferences?.digestFrequency ?? 'instant',
+    quietHoursStart: currentUser.notificationPreferences?.quietHoursStart ?? '',
+    quietHoursEnd: currentUser.notificationPreferences?.quietHoursEnd ?? '',
+    groupSimilarEvents: currentUser.notificationPreferences?.groupSimilarEvents ?? true,
+    remindersEnabled: currentUser.notificationPreferences?.remindersEnabled ?? true
   };
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(defaultPrefs);
 
@@ -773,6 +777,44 @@ export const PersonalActionHubSections: React.FC<PersonalActionHubSectionsProps>
                 <option value="weekly">{isRtl ? 'أسبوعي' : 'Weekly'}</option>
                 <option value="off">{isRtl ? 'إيقاف' : 'Off'}</option>
               </select>
+            </div>
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 cursor-pointer">
+              <span className="text-slate-300">{isRtl ? 'تجميع الإشعارات المتشابهة' : 'Group similar events (60m)'}</span>
+              <input
+                type="checkbox"
+                checked={notifPrefs.groupSimilarEvents ?? true}
+                onChange={(e) => handleSaveNotifPrefs({ ...notifPrefs, groupSimilarEvents: e.target.checked })}
+                className="accent-sky-500 h-4 w-4"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 cursor-pointer">
+              <span className="text-slate-300">{isRtl ? 'تذكيرات اختيارية هادئة' : 'Opt-in gentle reminders'}</span>
+              <input
+                type="checkbox"
+                checked={notifPrefs.remindersEnabled ?? true}
+                onChange={(e) => handleSaveNotifPrefs({ ...notifPrefs, remindersEnabled: e.target.checked })}
+                className="accent-sky-500 h-4 w-4"
+              />
+            </label>
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 space-y-1.5">
+              <div className="text-slate-300">{isRtl ? 'ساعات الهدوء (اختياري)' : 'Quiet hours (optional)'}</div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="time"
+                  aria-label={isRtl ? 'بداية الهدوء' : 'Quiet hours start'}
+                  value={notifPrefs.quietHoursStart || ''}
+                  onChange={(e) => handleSaveNotifPrefs({ ...notifPrefs, quietHoursStart: e.target.value })}
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                />
+                <span className="text-slate-500">→</span>
+                <input
+                  type="time"
+                  aria-label={isRtl ? 'نهاية الهدوء' : 'Quiet hours end'}
+                  value={notifPrefs.quietHoursEnd || ''}
+                  onChange={(e) => handleSaveNotifPrefs({ ...notifPrefs, quietHoursEnd: e.target.value })}
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                />
+              </div>
             </div>
           </div>
         </section>

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   Community,
   CommunityExperienceState,
@@ -68,6 +69,9 @@ export const DiscoverPlaySection: React.FC<DiscoverPlaySectionProps> = ({
   const effectiveWorkKey = selectedWorkKey || firstWorkKey;
   const [kudosCategory, setKudosCategory] = useState<KudosCategory>('helpful');
   const [kudosMessage, setKudosMessage] = useState<string>('');
+  const [smallWinTitle, setSmallWinTitle] = useState<string>('');
+  const [smallWinDomain, setSmallWinDomain] = useState<string>('progress');
+  const [smallWinContext, setSmallWinContext] = useState<string>('');
 
   // Team picker per Team-vs-Team challenge
   const [selectedJoinTeamByChallenge, setSelectedJoinTeamByChallenge] = useState<Record<string, string>>({});
@@ -77,6 +81,8 @@ export const DiscoverPlaySection: React.FC<DiscoverPlaySectionProps> = ({
     setCheckInNote('');
     setQotdAnswer('');
     setKudosMessage('');
+    setSmallWinTitle('');
+    setSmallWinContext('');
     setSelectedJoinTeamByChallenge({});
     setFeedback(null);
   }, [community.id]);
@@ -238,6 +244,31 @@ export const DiscoverPlaySection: React.FC<DiscoverPlaySectionProps> = ({
       isRtl ? 'تم إرسال الشكر وإضافته لحائط التقدير!' : 'Kudos sent and added to the Thank You Wall!'
     );
     if (ok) setKudosMessage('');
+  };
+
+  const handleRecordSmallWin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (smallWinTitle.trim().length < 4) {
+      setFeedback({
+        type: 'error',
+        text: isRtl ? 'اكتب عنوان إنجازك الصغير (4 أحرف على الأقل).' : 'Enter a short small win title (at least 4 characters).'
+      });
+      return;
+    }
+    const ok = await callExperienceAction(
+      'small_win',
+      'experience_record_small_win',
+      {
+        title: smallWinTitle.trim(),
+        domain: smallWinDomain,
+        context: smallWinContext.trim() || undefined
+      },
+      isRtl ? 'تم تسجيل إنجازك الصغير وحفظه!' : 'Small win recorded and saved!'
+    );
+    if (ok) {
+      setSmallWinTitle('');
+      setSmallWinContext('');
+    }
   };
 
   const handleJoinChallenge = async (challengeId: string) => {
@@ -743,6 +774,23 @@ export const DiscoverPlaySection: React.FC<DiscoverPlaySectionProps> = ({
             </div>
           )}
 
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Link
+              href={`/achievement/${encodeURIComponent(currentUser.id)}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25 transition-colors"
+            >
+              <Award className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'بطاقات الإنجاز (Achievement Cards)' : 'Achievement Cards'}</span>
+            </Link>
+            <Link
+              href={`/recap/${encodeURIComponent(currentUser.id)}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 transition-colors"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'القصة الأسبوعية (Weekly Story)' : 'Weekly Story'}</span>
+            </Link>
+          </div>
+
           {/* Member Opt-In Controls */}
           <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2 text-xs">
             <div className="text-[11px] font-semibold text-slate-300">
@@ -956,10 +1004,53 @@ export const DiscoverPlaySection: React.FC<DiscoverPlaySectionProps> = ({
             )}
 
             {/* Live Thank You Wall & Small Wins */}
-            <div className="space-y-2 pt-2 border-t border-slate-800/80">
+            <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
               <div className="text-[11px] font-semibold text-slate-300">
                 {isRtl ? 'حائط الشكر والانتصارات الصغيرة' : 'Thank You Wall & Small Wins'}
               </div>
+              <form onSubmit={handleRecordSmallWin} className="rounded-lg border border-emerald-500/25 bg-emerald-950/15 p-2.5 space-y-2">
+                <div className="text-[10px] font-semibold text-emerald-300">
+                  {isRtl ? '🎉 سجّل إنجازاً صغيراً اليوم' : '🎉 Record a Small Win'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    value={smallWinTitle}
+                    onChange={(e) => setSmallWinTitle(e.target.value)}
+                    maxLength={140}
+                    placeholder={isRtl ? 'مثال: أنهيت تصميم الشاشة الأولى' : 'e.g. Finished first screen draft'}
+                    className="sm:col-span-2 min-h-[36px] rounded border border-slate-700 bg-slate-950 px-2.5 text-xs text-white placeholder:text-slate-500"
+                  />
+                  <select
+                    value={smallWinDomain}
+                    onChange={(e) => setSmallWinDomain(e.target.value)}
+                    className="min-h-[36px] rounded border border-slate-700 bg-slate-950 px-2 text-xs text-white"
+                  >
+                    <option value="progress">{isRtl ? 'تقدّم' : 'Progress'}</option>
+                    <option value="project">{isRtl ? 'مشروع' : 'Project'}</option>
+                    <option value="learning">{isRtl ? 'تعلّم' : 'Learning'}</option>
+                    <option value="helping">{isRtl ? 'مساعدة' : 'Helping'}</option>
+                    <option value="goal">{isRtl ? 'هدف' : 'Goal'}</option>
+                  </select>
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={smallWinContext}
+                    onChange={(e) => setSmallWinContext(e.target.value)}
+                    maxLength={280}
+                    placeholder={isRtl ? 'سياق أو رابط اختياري...' : 'Optional context or note...'}
+                    className="flex-1 min-h-[34px] rounded border border-slate-700 bg-slate-950 px-2.5 text-[11px] text-white placeholder:text-slate-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'small_win'}
+                    className="rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 px-3 text-[11px] font-semibold text-white shrink-0"
+                  >
+                    {busyKey === 'small_win' ? (isRtl ? 'حفظ...' : 'Saving...') : isRtl ? 'تسجيل' : 'Log Win'}
+                  </button>
+                </div>
+              </form>
               {kudosWall.length === 0 && smallWins.length === 0 ? (
                 <p className="text-[11px] text-slate-500">
                   {isRtl ? 'لا توجد رسائل شكر أو إنجازات معتمدة بعد.' : 'No thank-you notes or verified small wins yet.'}
@@ -978,9 +1069,12 @@ export const DiscoverPlaySection: React.FC<DiscoverPlaySectionProps> = ({
                       <div className="text-[10px] text-slate-500 truncate">{k.linkedEntityTitle}</div>
                     </div>
                   ))}
-                  {smallWins.slice(0, 3).map((w) => (
+                  {smallWins.slice(0, 6).map((w) => (
                     <div key={w.id} className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 px-2.5 py-2 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
-                      <span className="truncate">🎉 {isRtl && w.titleAr ? w.titleAr : w.title} — {w.userName}</span>
+                      <span className="truncate">
+                        🎉 {isRtl && w.titleAr ? w.titleAr : w.title} — {w.userName}
+                        {w.domain ? <span className="ms-1 text-[10px] text-emerald-400/80">({w.domain})</span> : null}
+                      </span>
                       <span className="text-[10px] text-slate-400 shrink-0">{new Date(w.timestamp).toLocaleDateString()}</span>
                     </div>
                   ))}

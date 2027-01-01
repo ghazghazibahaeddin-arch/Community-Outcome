@@ -196,17 +196,22 @@ try {
   }
   pass('6. Personal storage max file (10 MB), quota tracking, and 503 unconfigured check enforced');
 
-  // 7. Entitlement gate (403 even with credits) + atomic reserve/commit/refund, idempotency, never negative
-  assert.equal(runPaidPersonalOperation('u_a', 'project_deep_analytics').ok, false); // 0 credits & no entitlement!
+  // 7. Credit-metered personal ops are payable directly with Personal Credits (402 at 0 balance, NOT blocked by personal_advanced)
+  const zeroOp = runPaidPersonalOperation('u_a', 'project_deep_analytics');
+  assert.equal(zeroOp.ok, false);
+  assert.equal(zeroOp.status, 402); // 0 credits -> 402 insufficient credits
   const g1 = grantCredits({ userId: 'u_a', amount: 15, source: 'admin_test', idempotencyKey: 'g_u_a_1' });
   const g1Dup = grantCredits({ userId: 'u_a', amount: 15, source: 'admin_test', idempotencyKey: 'g_u_a_1' });
   assert.equal(g1.ok && g1Dup.duplicate, true);
   assert.equal(getCreditWalletSummary('u_a').totalBalance, 15);
-  // Even with 15 Credits, u_a has NO personal_advanced entitlement -> MUST return 403!
-  const lockedOp = runPaidPersonalOperation('u_a', 'project_deep_analytics', { idempotencyKey: 'op_locked_no_ent' });
-  assert.equal(lockedOp.ok, false);
-  assert.equal(lockedOp.status, 403);
-  assert.equal(getCreditWalletSummary('u_a').totalBalance, 15); // Zero deducted!
+  // With 15 Credits, u_a can pay directly for credit-metered ops (no hidden personal_advanced block!)
+  const directOp = runPaidPersonalOperation('u_a', 'project_deep_analytics', { idempotencyKey: 'op_direct_credits_ok' });
+  assert.equal(directOp.ok, true);
+  assert.equal(directOp.cost, 1);
+  assert.equal(getCreditWalletSummary('u_a').totalBalance, 14);
+  // Refund test balance back to 15 so subsequent arithmetic assertions remain exact
+  grantCredits({ userId: 'u_a', amount: 1, source: 'admin_test', idempotencyKey: 'g_u_a_restore_1' });
+  assert.equal(getCreditWalletSummary('u_a').totalBalance, 15);
 
   // Grant a temporary Personal Boost (NOT source='referral_reward') to exercise atomic execution ledger
   const dbBoost = getDatabase();
@@ -245,7 +250,7 @@ try {
   const dbClean = getDatabase();
   dbClean.personalBoosts = dbClean.personalBoosts.filter((b) => b.id !== 'pboost_test_temp');
   saveDatabase(dbClean);
-  pass('7. Entitlement gate (403 even with credits) + atomic ledger (idempotent, auto-refund, non-negative, real DB ops)');
+  pass('7. Credit-metered personal ops payable directly with credits (402 at 0 balance) + atomic ledger (idempotent, auto-refund, non-negative, real DB ops)');
 
   // 8. Referral Reward: 5 qualified friends -> 7d Personal Boost + 100 promo credits (20/day, 7d expiry, 60d cooldown, shared IP NOT auto-rejected!)
   const sharedDeviceHash = 'shared_office_wifi_hash_123';

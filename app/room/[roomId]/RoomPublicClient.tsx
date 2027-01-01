@@ -41,9 +41,13 @@ export interface PublicRoomData {
   materialUrl?: string;
   options: RoomOption[];
   totalVotes: number;
+  resultsHidden?: boolean;
+  resultsVisibility?: 'always' | 'after_vote' | 'after_close';
   responses: RoomResponseItem[];
   allowGuestVote: boolean;
   allowGuestComment: boolean;
+  allowReason?: boolean;
+  allowVoteChange?: boolean;
   status: string;
   expiresAt?: string;
   ownerId: string;
@@ -251,6 +255,14 @@ export function RoomPublicClient({ initialRoom }: { initialRoom: PublicRoomData 
               </p>
             )}
 
+            {room.resultsHidden && (
+              <p className="text-xs text-sky-300 bg-sky-950/30 border border-sky-500/30 rounded-lg px-3 py-2">
+                {room.resultsVisibility === 'after_close'
+                  ? 'Results are hidden until the host closes this room.'
+                  : 'Results will unlock right after you cast your vote.'}
+              </p>
+            )}
+
             {room.status === 'open' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
@@ -260,13 +272,15 @@ export function RoomPublicClient({ initialRoom }: { initialRoom: PublicRoomData 
                   placeholder="Your name (optional for guests)"
                   className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
                 />
-                <input
-                  type="text"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="Why this option? (optional)"
-                  className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                />
+                {room.allowReason !== false && (
+                  <input
+                    type="text"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Why this option? (optional)"
+                    className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  />
+                )}
               </div>
             )}
 
@@ -282,14 +296,37 @@ export function RoomPublicClient({ initialRoom }: { initialRoom: PublicRoomData 
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-1.5">
                         <div className="text-sm font-semibold text-white">{opt.label}</div>
-                        {opt.description && <div className="text-xs text-slate-400 mt-0.5">{opt.description}</div>}
+                        {opt.description && <div className="text-xs text-slate-400">{opt.description}</div>}
+                        {opt.url && /^https?:\/\//i.test(opt.url) && (
+                          <div className="pt-1 space-y-1.5">
+                            {/\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(opt.url) && (
+                              <img
+                                src={opt.url}
+                                alt={opt.label}
+                                loading="lazy"
+                                className="max-h-40 rounded-lg border border-slate-800 bg-slate-900 object-contain"
+                              />
+                            )}
+                            <a
+                              href={opt.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300 hover:underline"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span>View Attachment</span>
+                            </a>
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
-                        <span className="text-xs font-mono text-slate-300 tabular-nums">
-                          {opt.voteCount} ({pct}%)
-                        </span>
+                        {!room.resultsHidden && (
+                          <span className="text-xs font-mono text-slate-300 tabular-nums">
+                            {opt.voteCount} ({pct}%)
+                          </span>
+                        )}
                         {room.status === 'open' && (
                           <button
                             type="button"
@@ -297,17 +334,19 @@ export function RoomPublicClient({ initialRoom }: { initialRoom: PublicRoomData 
                             onClick={() => handleVote(opt.id)}
                             className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
                           >
-                            Vote
+                            {selectedOption && room.allowVoteChange ? 'Switch Vote' : 'Vote'}
                           </button>
                         )}
                       </div>
                     </div>
-                    <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500 transition-all duration-300"
-                        style={{ width: `${room.totalVotes > 0 ? pct : 0}%` }}
-                      />
-                    </div>
+                    {!room.resultsHidden && (
+                      <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-300"
+                          style={{ width: `${room.totalVotes > 0 ? pct : 0}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}

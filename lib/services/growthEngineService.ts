@@ -3,13 +3,15 @@
 // fork/remix attribution lineage, duplicate-vote protection, and cross-module linking.
 
 import crypto from 'crypto';
-import { getDatabase, saveDatabase } from '@/lib/db/store';
+import { getDatabase, isMembershipActive, saveDatabase } from '@/lib/db/store';
 import { isValidHttpUrl } from '@/lib/services/validation';
 import {
   checkPersonalQuota,
   recordPersonalUsage,
   refreshReferralQualification
 } from '@/lib/services/personalEconomyService';
+import { getPersonalShareLinkSlotSummary } from '@/lib/services/walletAndTrialsService';
+import { createSignedDeepLink } from '@/lib/services/deepLinkService';
 import type {
   DiscoveryCategory,
   FeedbackRequest,
@@ -113,7 +115,7 @@ export function trackGrowthEvent(
     const alreadyHasFirst = db.growthEvents!.some(
       (e) => e.userId === opts.userId && e.event === 'first_meaningful_action'
     );
-    if (!alreadyHasFirst && event !== 'room_visit' && event !== 'share_clicked' && event !== 'referral_signup') {
+    if (!alreadyHasFirst && event !== 'room_visit' && event !== 'share_clicked' && event !== 'challenge_passed' && event !== 'referral_signup') {
       db.growthEvents!.unshift({
         id: makeId('gev'),
         userId: opts.userId,
@@ -139,23 +141,66 @@ export function trackGrowthEvent(
   }
 }
 
+function isInQuietHours(startHHMM?: string, endHHMM?: string, now: Date = new Date()): boolean {
+  if (!startHHMM || !endHHMM) return false;
+  const parseMin = (v: string) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(v.trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const mm = Number(m[2]);
+    if (h < 0 || h > 23 || mm < 0 || mm > 59) return null;
+    return h * 60 + mm;
+  };
+  const s = parseMin(startHHMM);
+  const e = parseMin(endHHMM);
+  if (s === null || e === null || s === e) return false;
+  const cur = now.getUTCHours() * 60 + now.getUTCMinutes();
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+
+export function isLikelyCrawler(userAgent?: string | null): boolean {
+  const ua = String(userAgent || '').toLowerCase();
+  if (!ua) return false;
+  return /bot|crawler|spider|preview|facebookexternalhit|twitterbot|slackbot|telegrambot|discordbot|whatsapp|linkedinbot|headless|curl\/|wget\//.test(ua);
+}
+
 function addUserNotification(userId: string, title: string, message: string, link?: string) {
   const db = getDatabase();
   if (!userId) return;
   const target = db.users.find((u) => u.id === userId);
   if (!target) return;
-  if (target.notificationPreferences?.digestFrequency === 'off') return;
+  const prefs = target.notificationPreferences;
+  if (prefs?.digestFrequency === 'off') return;
+  const now = new Date();
+  const cleanTitle = title.slice(0, 100);
+  const cleanMsg = message.slice(0, 300);
+  const quiet = isInQuietHours(prefs?.quietHoursStart, prefs?.quietHoursEnd, now);
+  if (prefs?.groupSimilarEvents) {
+    const hourAgo = now.getTime() - 60 * 60_000;
+    const existing = db.notifications.find(
+      (n) =>
+        n.userId === userId &&
+        !n.read &&
+        n.title === cleanTitle &&
+        new Date(n.createdAt).getTime() >= hourAgo
+    );
+    if (existing) {
+      existing.message = cleanMsg;
+      existing.createdAt = now.toISOString();
+      return;
+    }
+  }
   db.notifications.unshift({
     id: makeId('ntf'),
     userId,
     communityId: 'personal',
     type: 'request',
-    title: title.slice(0, 100),
-    message: message.slice(0, 300),
+    title: cleanTitle,
+    message: quiet ? `[Quiet hours digest] ${cleanMsg}`.slice(0, 300) : cleanMsg,
     read: false,
     linkUrl: link || '/',
-    channelAttempts: { inApp: true, discord: false, telegram: false },
-    createdAt: new Date().toISOString()
+    channelAttempts: { inApp: !quiet, discord: false, telegram: false },
+    createdAt: now.toISOString()
   });
 }
 
@@ -272,7 +317,18 @@ const VALID_DISCOVERY = new Set<DiscoveryCategory>([
 export function getPersonalPreferences(userId: string): PersonalPreferences {
   const db = getDatabase();
   const user = db.users.find((u) => u.id === userId);
-  if (user?.personalPreferences) return user.personalPreferences;
+  const stored = user?.personalPreferences;
+  if (stored) {
+    return {
+      ...stored,
+      intents: Array.isArray(stored.intents) ? stored.intents : [],
+      interests: Array.isArray(stored.interests) ? stored.interests : [],
+      targetSkills: Array.isArray(stored.targetSkills) ? stored.targetSkills : [],
+      timeBudget: stored.timeBudget === 5 || stored.timeBudget === 30 ? stored.timeBudget : 15,
+      hiddenDiscoveryCategories: Array.isArray(stored.hiddenDiscoveryCategories) ? stored.hiddenDiscoveryCategories : [],
+      updatedAt: stored.updatedAt || new Date().toISOString()
+    };
+  }
   return {
     intents: [],
     interests: [],
@@ -335,10 +391,11 @@ export function createOpenProject(
     steps?: Array<{ title: string; milestone?: string } | string>;
     links?: Array<{ label: string; url: string; kind?: ProjectLink['kind'] }>;
     helpRequestNote?: string;
+    status?: 'draft' | 'active' | 'seeking_help';
     sourceIdeaId?: string;
     sourceRoomId?: string;
   }
-): { ok: true; project: OpenProject } | { ok: false; error: string } {
+): { ok: true; project: OpenProject } | { ok: false; error: string; status?: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const title = cleanStr(input.title, 120);
@@ -354,15 +411,28 @@ export function createOpenProject(
     const targetComm = (db.communities || []).find((c) => c.id === communityId);
     const isOwner = targetComm?.ownerId === ownerId;
     const isMember = (db.memberships || []).some(
-      (m) => m.communityId === communityId && m.userId === ownerId && (!m.status || m.status === 'verified')
+      (m) => m.communityId === communityId && m.userId === ownerId && isMembershipActive(m)
     );
     if (!targetComm || (!isOwner && !isMember)) {
-      return { ok: false, error: 'Forbidden: verified membership or ownership in the selected community is required.' };
+      return { ok: false, error: 'Forbidden: verified membership or ownership in the selected community is required.', status: 403 };
     }
   }
-  if (scope !== 'community') {
+  const initialStatus: OpenProject['status'] =
+    input.status === 'draft' ? 'draft' : input.helpRequestNote ? 'seeking_help' : 'active';
+  if (scope !== 'community' && initialStatus !== 'draft') {
     const quota = checkPersonalQuota(ownerId, 'active_open_projects');
-    if (!quota.ok) return { ok: false, error: quota.error };
+    if (!quota.ok) return { ok: false, error: quota.error, status: 429, code: quota.code };
+    if (scope === 'public') {
+      const slots = getPersonalShareLinkSlotSummary(ownerId);
+      if (slots.remainingSlots <= 0) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'share_link_slots_exhausted',
+          error: `Active personal share-link slots reached (${slots.usedSlots}/${slots.totalSlots}). Set a link private/archived or unlock +${slots.addonPackSlots} slots for ${slots.addonPackCostCredits} Credits (${slots.addonPackDays} days).`
+        };
+      }
+    }
   }
   const now = new Date().toISOString();
 
@@ -395,7 +465,7 @@ export function createOpenProject(
     summary: cleanStr(input.summary, 600),
     goal: cleanStr(input.goal, 400),
     tags: cleanTagList(input.tags, 10),
-    status: input.helpRequestNote ? 'seeking_help' : 'active',
+    status: initialStatus,
     steps,
     links,
     progressLog: [],
@@ -431,8 +501,9 @@ export function updateOpenProject(
     addLink?: { label: string; url: string; kind?: ProjectLink['kind'] };
     addProgressNote?: string;
     addCollaboratorId?: string;
+    addCollaboratorIdentifier?: string;
   }
-): { ok: true; project: OpenProject } | { ok: false; error: string; status: number } {
+): { ok: true; project: OpenProject } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const project = db.openProjects!.find((p) => p.id === projectId);
@@ -450,6 +521,7 @@ export function updateOpenProject(
     }
     if (patch.summary !== undefined) project.summary = cleanStr(patch.summary, 600);
     if (patch.goal !== undefined) project.goal = cleanStr(patch.goal, 400);
+    const prevWasPublicSlot = project.scope === 'public' && project.status !== 'archived' && project.status !== 'draft';
     if (patch.scope === 'personal' || patch.scope === 'public') {
       project.scope = patch.scope;
       project.communityId = undefined;
@@ -461,20 +533,36 @@ export function updateOpenProject(
       const targetComm = (db.communities || []).find((c) => c.id === targetCommunityId);
       const isCommOwner = targetComm?.ownerId === actorId;
       const isCommMember = (db.memberships || []).some(
-        (m) => m.communityId === targetCommunityId && m.userId === actorId && (!m.status || m.status === 'verified')
+        (m) => m.communityId === targetCommunityId && m.userId === actorId && isMembershipActive(m)
       );
       if (!targetComm || (!isCommOwner && !isCommMember)) {
         return { ok: false, error: 'Forbidden: verified membership or ownership in the community is required.', status: 403 };
       }
       project.scope = 'community';
     }
-    if (patch.status && ['active', 'seeking_help', 'completed', 'archived'].includes(patch.status)) {
+    const nextStatus =
+      patch.status && ['draft', 'active', 'paused', 'seeking_help', 'completed', 'archived'].includes(patch.status)
+        ? patch.status
+        : project.status;
+    const willBePublicSlot = project.scope === 'public' && nextStatus !== 'archived' && nextStatus !== 'draft';
+    if (!prevWasPublicSlot && willBePublicSlot) {
+      const slots = getPersonalShareLinkSlotSummary(project.ownerId);
+      if (slots.remainingSlots <= 0) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'share_link_slots_exhausted',
+          error: `Active personal share-link slots reached (${slots.usedSlots}/${slots.totalSlots}). Set a link private/archived or unlock +${slots.addonPackSlots} slots for ${slots.addonPackCostCredits} Credits (${slots.addonPackDays} days).`
+        };
+      }
+    }
+    if (patch.status && ['draft', 'active', 'paused', 'seeking_help', 'completed', 'archived'].includes(patch.status)) {
       const wasActive = project.status === 'active' || project.status === 'seeking_help';
       const willBeActive = patch.status === 'active' || patch.status === 'seeking_help';
       if (!wasActive && willBeActive && project.scope !== 'community') {
         const quota = checkPersonalQuota(project.ownerId, 'active_open_projects');
         if (!quota.ok) {
-          return { ok: false, error: quota.error, status: 429 };
+          return { ok: false, error: quota.error, status: 429, code: quota.code };
         }
       }
       project.status = patch.status;
@@ -483,9 +571,22 @@ export function updateOpenProject(
     if (patch.helpRequestNote !== undefined) {
       project.helpRequestNote = cleanStr(patch.helpRequestNote, 400) || undefined;
     }
-    if (patch.addCollaboratorId) {
-      const targetUser = db.users.find((u) => u.id === patch.addCollaboratorId);
-      if (targetUser && targetUser.id !== project.ownerId && !project.collaboratorIds.includes(targetUser.id)) {
+    const collabLookup = cleanStr(patch.addCollaboratorId || patch.addCollaboratorIdentifier, 160);
+    if (collabLookup) {
+      const lookupLower = collabLookup.toLowerCase();
+      const targetUser = db.users.find(
+        (u) =>
+          u.id === collabLookup ||
+          (u.email && u.email.toLowerCase() === lookupLower) ||
+          (u.name && u.name.toLowerCase() === lookupLower)
+      );
+      if (!targetUser) {
+        return { ok: false, error: 'Collaborator account not found (enter an exact user ID, email, or display name).', status: 404 };
+      }
+      if (targetUser.id === project.ownerId) {
+        return { ok: false, error: 'You are already the owner of this project.', status: 400 };
+      }
+      if (!project.collaboratorIds.includes(targetUser.id)) {
         project.collaboratorIds.push(targetUser.id);
         addUserNotification(targetUser.id, 'Added to Open Project', `You were invited to collaborate on "${project.title}".`, `/project/${project.id}`);
       }
@@ -542,7 +643,7 @@ export function updateOpenProject(
 export function forkOpenProject(
   actorId: string,
   projectId: string
-): { ok: true; project: OpenProject } | { ok: false; error: string; status: number } {
+): { ok: true; project: OpenProject } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const source = db.openProjects!.find((p) => p.id === projectId);
@@ -552,13 +653,13 @@ export function forkOpenProject(
   }
   const quota = checkPersonalQuota(actorId, 'active_open_projects');
   if (!quota.ok) {
-    return { ok: false, error: quota.error, status: 429 };
+    return { ok: false, error: quota.error, status: 429, code: quota.code };
   }
   const now = new Date().toISOString();
   const fork: OpenProject = {
     id: makeId('prj'),
     ownerId: actorId,
-    scope: 'public',
+    scope: source.scope === 'public' ? 'public' : 'personal',
     title: `${source.title} (Remix)`.slice(0, 120),
     summary: source.summary,
     goal: source.goal,
@@ -688,9 +789,13 @@ export function createOpenRoom(
     communityId?: string;
     allowGuestVote?: boolean;
     allowGuestComment?: boolean;
+    allowReason?: boolean;
+    allowVoteChange?: boolean;
+    resultsVisibility?: 'always' | 'after_vote' | 'after_close';
     expiresInDays?: number;
+    status?: 'draft' | 'open';
   }
-): { ok: true; room: OpenRoom } | { ok: false; error: string } {
+): { ok: true; room: OpenRoom } | { ok: false; error: string; status?: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const type: OpenRoomType = VALID_ROOM_TYPES.has(input.type) ? input.type : 'help_decide';
@@ -699,10 +804,26 @@ export function createOpenRoom(
   if (title.length < 3 || question.length < 5) {
     return { ok: false, error: 'Room title (min 3 chars) and question (min 5 chars) are required.' };
   }
-  const activeQuota = checkPersonalQuota(ownerId, 'active_open_rooms');
-  if (!activeQuota.ok) return { ok: false, error: activeQuota.error };
-  const monthlyQuota = checkPersonalQuota(ownerId, 'new_open_rooms_monthly');
-  if (!monthlyQuota.ok) return { ok: false, error: monthlyQuota.error };
+  const initialStatus: OpenRoom['status'] = input.status === 'draft' ? 'draft' : 'open';
+  const roomScope: ResourceScope =
+    input.scope === 'personal' || input.scope === 'community' ? input.scope : 'public';
+  if (initialStatus === 'open') {
+    const activeQuota = checkPersonalQuota(ownerId, 'active_open_rooms');
+    if (!activeQuota.ok) return { ok: false, error: activeQuota.error, status: 429, code: activeQuota.code };
+    const monthlyQuota = checkPersonalQuota(ownerId, 'new_open_rooms_monthly');
+    if (!monthlyQuota.ok) return { ok: false, error: monthlyQuota.error, status: 429, code: monthlyQuota.code };
+    if (roomScope !== 'personal') {
+      const slots = getPersonalShareLinkSlotSummary(ownerId);
+      if (slots.remainingSlots <= 0) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'share_link_slots_exhausted',
+          error: `Active personal share-link slots reached (${slots.usedSlots}/${slots.totalSlots}). Close/archive a room or unlock +${slots.addonPackSlots} slots for ${slots.addonPackCostCredits} Credits (${slots.addonPackDays} days).`
+        };
+      }
+    }
+  }
 
   const options: OpenRoomOption[] = [];
   for (const o of (Array.isArray(input.options) ? input.options : []).slice(0, 10)) {
@@ -727,8 +848,6 @@ export function createOpenRoom(
       ? new Date(Date.now() + days * 86_400_000).toISOString()
       : undefined;
 
-  const roomScope: ResourceScope =
-    input.scope === 'personal' || input.scope === 'community' ? input.scope : 'public';
   let roomCommunityId: string | undefined;
   if (roomScope === 'community') {
     roomCommunityId = cleanStr(input.communityId, 100) || undefined;
@@ -738,10 +857,10 @@ export function createOpenRoom(
     const targetComm = (db.communities || []).find((c) => c.id === roomCommunityId);
     const isOwner = targetComm?.ownerId === ownerId;
     const isMember = (db.memberships || []).some(
-      (m) => m.communityId === roomCommunityId && m.userId === ownerId && (!m.status || m.status === 'verified')
+      (m) => m.communityId === roomCommunityId && m.userId === ownerId && isMembershipActive(m)
     );
     if (!targetComm || (!isOwner && !isMember)) {
-      return { ok: false, error: 'Forbidden: verified membership or ownership in the selected community is required.' };
+      return { ok: false, error: 'Forbidden: verified membership or ownership in the selected community is required.', status: 403 };
     }
   }
 
@@ -761,7 +880,13 @@ export function createOpenRoom(
     responses: [],
     allowGuestVote: input.allowGuestVote !== false,
     allowGuestComment: input.allowGuestComment !== false,
-    status: 'open',
+    allowReason: input.allowReason !== false,
+    allowVoteChange: Boolean(input.allowVoteChange),
+    resultsVisibility:
+      input.resultsVisibility === 'after_vote' || input.resultsVisibility === 'after_close'
+        ? input.resultsVisibility
+        : 'always',
+    status: input.status === 'draft' ? 'draft' : 'open',
     expiresAt,
     viewCount: 0,
     shareClicks: 0,
@@ -772,8 +897,10 @@ export function createOpenRoom(
   db.openRooms!.unshift(room);
   trackGrowthEvent('room_created', { userId: ownerId, entityType: 'room', entityId: room.id });
   saveDatabase(db);
-  recordPersonalUsage(ownerId, 'new_open_rooms_monthly', { entityId: room.id, idempotencyKey: `room_create:${room.id}` });
-  refreshReferralQualification(ownerId, { meaningfulActionType: 'room_created' });
+  if (initialStatus === 'open') {
+    recordPersonalUsage(ownerId, 'new_open_rooms_monthly', { entityId: room.id, idempotencyKey: `room_create:${room.id}` });
+    refreshReferralQualification(ownerId, { meaningfulActionType: 'room_created' });
+  }
   return { ok: true, room };
 }
 
@@ -786,11 +913,12 @@ export function voteInOpenRoom(
     reason?: string;
     authorName?: string;
   }
-): { ok: true; room: OpenRoom } | { ok: false; error: string; status: number } {
+): { ok: true; room: OpenRoom } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const room = db.openRooms!.find((r) => r.id === roomId);
   if (!room) return { ok: false, error: 'Open Room not found.', status: 404 };
+  if (room.status === 'draft') return { ok: false, error: 'This Open Room is still a draft and not accepting votes yet.', status: 400 };
   if (room.status !== 'open') return { ok: false, error: 'This Open Room is closed.', status: 400 };
   if (room.expiresAt && new Date(room.expiresAt).getTime() < Date.now()) {
     return { ok: false, error: 'This Open Room has expired.', status: 400 };
@@ -808,27 +936,45 @@ export function voteInOpenRoom(
   if (!input.userId && !input.guestToken) {
     return { ok: false, error: 'Visitor verification token missing.', status: 400 };
   }
-  if (room.votes.some((v) => v.voterKey === voterKey)) {
+  const existingVote = room.votes.find((v) => v.voterKey === voterKey);
+  if (existingVote && !room.allowVoteChange) {
     return { ok: false, error: 'You have already voted in this Open Room.', status: 409 };
   }
 
+  const cleanedReason = room.allowReason === false ? '' : input.reason ? cleanStr(input.reason, 400) : '';
+  if (cleanedReason) {
+    const roomRespQuota = checkPersonalQuota(room.ownerId, 'room_valid_responses', { roomId: room.id });
+    if (!roomRespQuota.ok) {
+      return { ok: false, error: roomRespQuota.error, status: 429, code: roomRespQuota.code };
+    }
+  }
+
   const now = new Date().toISOString();
-  room.votes.push({
-    id: makeId('vt'),
-    voterKey,
-    userId: input.userId,
-    optionId: option.id,
-    reason: cleanStr(input.reason, 400) || undefined,
-    createdAt: now
-  });
-  option.voteCount += 1;
-  if (input.reason && cleanStr(input.reason, 400)) {
+  if (existingVote) {
+    const prevOpt = room.options.find((o) => o.id === existingVote.optionId);
+    if (prevOpt && prevOpt.id !== option.id && prevOpt.voteCount > 0) prevOpt.voteCount -= 1;
+    if (existingVote.optionId !== option.id) option.voteCount += 1;
+    existingVote.optionId = option.id;
+    existingVote.reason = cleanedReason || existingVote.reason;
+    existingVote.createdAt = now;
+  } else {
+    room.votes.push({
+      id: makeId('vt'),
+      voterKey,
+      userId: input.userId,
+      optionId: option.id,
+      reason: cleanedReason || undefined,
+      createdAt: now
+    });
+    option.voteCount += 1;
+  }
+  if (cleanedReason) {
     const authorName = input.userId ? getSafeAuthorInfo(input.userId).name : cleanStr(input.authorName, 60) || 'Guest';
     room.responses.unshift({
       id: makeId('rsp'),
       authorId: input.userId,
       authorName,
-      body: cleanStr(input.reason, 400),
+      body: cleanedReason,
       kind: 'vote_note',
       createdAt: now
     });
@@ -856,11 +1002,12 @@ export function respondInOpenRoom(
     kind?: OpenRoomResponse['kind'];
     resourceUrl?: string;
   }
-): { ok: true; response: OpenRoomResponse; room: OpenRoom } | { ok: false; error: string; status: number } {
+): { ok: true; response: OpenRoomResponse; room: OpenRoom } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const room = db.openRooms!.find((r) => r.id === roomId);
   if (!room) return { ok: false, error: 'Open Room not found.', status: 404 };
+  if (room.status === 'draft') return { ok: false, error: 'This Open Room is still a draft and not accepting responses yet.', status: 400 };
   if (room.status !== 'open') return { ok: false, error: 'This Open Room is closed.', status: 400 };
   if (room.expiresAt && new Date(room.expiresAt).getTime() < Date.now()) {
     return { ok: false, error: 'This Open Room has expired.', status: 400 };
@@ -871,7 +1018,7 @@ export function respondInOpenRoom(
   const body = cleanStr(input.body, 1000);
   if (body.length < 3) return { ok: false, error: 'Response must be at least 3 characters.', status: 400 };
   const roomRespQuota = checkPersonalQuota(room.ownerId, 'room_valid_responses', { roomId: room.id });
-  if (!roomRespQuota.ok) return { ok: false, error: roomRespQuota.error, status: 429 };
+  if (!roomRespQuota.ok) return { ok: false, error: roomRespQuota.error, status: 429, code: roomRespQuota.code };
 
   const kind: OpenRoomResponse['kind'] =
     input.kind && ['feedback', 'suggestion', 'step', 'idea', 'collab_offer', 'vote_note'].includes(input.kind)
@@ -908,14 +1055,31 @@ export function updateOpenRoomStatus(
   actorId: string,
   roomId: string,
   status: OpenRoom['status']
-): { ok: true; room: OpenRoom } | { ok: false; error: string; status: number } {
+): { ok: true; room: OpenRoom } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const room = db.openRooms!.find((r) => r.id === roomId);
   if (!room) return { ok: false, error: 'Room not found.', status: 404 };
   if (room.ownerId !== actorId) return { ok: false, error: 'Only the room owner can change its status.', status: 403 };
-  if (!['open', 'closed', 'archived'].includes(status)) {
+  if (!['draft', 'open', 'closed', 'archived'].includes(status)) {
     return { ok: false, error: 'Invalid status.', status: 400 };
+  }
+  if (room.status !== 'open' && status === 'open') {
+    const activeQuota = checkPersonalQuota(room.ownerId, 'active_open_rooms');
+    if (!activeQuota.ok) {
+      return { ok: false, error: activeQuota.error, status: 429, code: activeQuota.code };
+    }
+    if (room.scope !== 'personal') {
+      const slots = getPersonalShareLinkSlotSummary(room.ownerId);
+      if (slots.remainingSlots <= 0) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'share_link_slots_exhausted',
+          error: `Active personal share-link slots reached (${slots.usedSlots}/${slots.totalSlots}). Close/archive a room or unlock +${slots.addonPackSlots} slots for ${slots.addonPackCostCredits} Credits (${slots.addonPackDays} days).`
+        };
+      }
+    }
   }
   room.status = status;
   room.updatedAt = new Date().toISOString();
@@ -926,7 +1090,7 @@ export function updateOpenRoomStatus(
 export function promoteRoomToProject(
   actorId: string,
   roomId: string
-): { ok: true; project: OpenProject } | { ok: false; error: string; status: number } {
+): { ok: true; project: OpenProject } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const room = db.openRooms!.find((r) => r.id === roomId);
@@ -941,7 +1105,7 @@ export function promoteRoomToProject(
     steps: room.responses.slice(0, 5).map((r) => ({ title: r.body.slice(0, 100) })),
     sourceRoomId: room.id
   });
-  if (!res.ok) return { ok: false, error: res.error, status: 400 };
+  if (!res.ok) return { ok: false, error: res.error, status: res.status || 400, code: res.code };
   room.promotedToProjectId = res.project.id;
   room.updatedAt = new Date().toISOString();
   saveDatabase(db);
@@ -967,7 +1131,7 @@ export function submitSkillProof(
     explanation: string;
     isPublic?: boolean;
   }
-): { ok: true; proof: SkillProofSubmission } | { ok: false; error: string } {
+): { ok: true; proof: SkillProofSubmission } | { ok: false; error: string; status?: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const domain: SkillDomain = VALID_DOMAINS.has(input.domain) ? input.domain : 'coding';
@@ -980,7 +1144,7 @@ export function submitSkillProof(
     return { ok: false, error: 'Skill name, title (min 3 chars), and explanation (min 15 chars) are required.' };
   }
   const proofQuota = checkPersonalQuota(userId, 'skill_proof_submissions_monthly');
-  if (!proofQuota.ok) return { ok: false, error: proofQuota.error };
+  if (!proofQuota.ok) return { ok: false, error: proofQuota.error, status: 429, code: proofQuota.code };
   const now = new Date().toISOString();
   // STRICT HONESTY: self-declared without evidence stays self_declared; with evidence becomes evidence_submitted. Never auto-verified!
   const status = evidenceUrl ? 'evidence_submitted' : 'self_declared';
@@ -1012,13 +1176,18 @@ export function submitSkillProof(
 export function reviewSkillProof(
   reviewerId: string,
   proofId: string,
-  input: { rating: number; feedback: string; recommendsVerify?: boolean }
+  input: {
+    rating: number;
+    feedback: string;
+    recommendsVerify?: boolean;
+    decision?: 'peer_approve' | 'request_revision' | 'reject' | 'verify';
+  }
 ): { ok: true; proof: SkillProofSubmission } | { ok: false; error: string; status: number } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const proof = db.skillProofs!.find((p) => p.id === proofId);
   if (!proof) return { ok: false, error: 'Skill proof not found.', status: 404 };
-  if (proof.userId === reviewerId) return { ok: false, error: 'You cannot review your own skill proof.', status: 400 };
+  if (proof.userId === reviewerId) return { ok: false, error: 'You cannot review your own skill proof.', status: 403 };
   if (!proof.isPublic) return { ok: false, error: 'This skill proof is private.', status: 403 };
   if (proof.reviews.some((r) => r.reviewerId === reviewerId)) {
     return { ok: false, error: 'You have already reviewed this proof.', status: 409 };
@@ -1028,6 +1197,12 @@ export function reviewSkillProof(
   const rNum = Math.min(5, Math.max(1, Math.round(Number(input.rating) || 4))) as 1 | 2 | 3 | 4 | 5;
   const reviewerName = getSafeAuthorInfo(reviewerId).name;
   const now = new Date().toISOString();
+  const reviewer = db.users.find((u) => u.id === reviewerId);
+  const isAdmin = reviewer?.platformRole === 'platform_admin';
+  const requestedDecision = input.decision || (input.recommendsVerify ? (isAdmin ? 'verify' : 'peer_approve') : 'peer_approve');
+  if (requestedDecision === 'verify' && !isAdmin) {
+    return { ok: false, error: 'Only a platform administrator can grant Verified status; peer reviews advance proofs to peer_reviewed.', status: 403 };
+  }
 
   proof.reviews.push({
     id: makeId('prv'),
@@ -1035,17 +1210,28 @@ export function reviewSkillProof(
     reviewerName,
     rating: rNum,
     feedback,
-    recommendsVerify: Boolean(input.recommendsVerify),
+    recommendsVerify: requestedDecision === 'verify' || Boolean(input.recommendsVerify),
+    decision: requestedDecision,
     createdAt: now
   });
 
   // Honest anti-collusion status transition:
-  // - Regular peer reviews ONLY advance status to 'peer_reviewed' (never auto-verified by arbitrary accounts).
+  // - Regular peer reviews ONLY advance status to 'peer_reviewed' or 'revision_requested' (never auto-verified by arbitrary accounts).
   // - 'verified' requires a platform_admin explicitly recommending verification WITH submitted evidenceUrl.
-  const reviewer = db.users.find((u) => u.id === reviewerId);
   const prevStatus = proof.status;
   if (!Array.isArray(proof.verificationHistory)) proof.verificationHistory = [];
-  if (proof.evidenceUrl && reviewer?.platformRole === 'platform_admin' && input.recommendsVerify) {
+  if (requestedDecision === 'request_revision' || requestedDecision === 'reject') {
+    if (proof.status !== 'verified') {
+      proof.status = 'revision_requested';
+      proof.verificationHistory.push({
+        actorId: reviewerId,
+        fromStatus: prevStatus,
+        toStatus: 'revision_requested',
+        reason: requestedDecision === 'reject' ? 'peer_rejected_evidence' : 'revision_requested',
+        at: now
+      });
+    }
+  } else if (proof.evidenceUrl && isAdmin && (requestedDecision === 'verify' || input.recommendsVerify)) {
     proof.status = 'verified';
     proof.verifiedByUserId = reviewerId;
     proof.verifiedAt = now;
@@ -1076,7 +1262,7 @@ export function reviewSkillProof(
         });
       }
     }
-  } else if (proof.status === 'evidence_submitted' || proof.status === 'self_declared') {
+  } else if (proof.status === 'evidence_submitted' || proof.status === 'self_declared' || proof.status === 'revision_requested') {
     proof.status = 'peer_reviewed';
     proof.verificationHistory.push({
       actorId: reviewerId,
@@ -1138,7 +1324,7 @@ export function createSkillExchangeListing(
     locationMode?: SkillExchangeListing['locationMode'];
     location?: string;
   }
-): { ok: true; listing: SkillExchangeListing } | { ok: false; error: string } {
+): { ok: true; listing: SkillExchangeListing } | { ok: false; error: string; status?: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const title = cleanStr(input.title, 120);
@@ -1148,7 +1334,7 @@ export function createSkillExchangeListing(
   }
   const exMetric = input.kind === 'need' ? 'active_exchange_needs' : 'active_exchange_offers';
   const exQuota = checkPersonalQuota(userId, exMetric);
-  if (!exQuota.ok) return { ok: false, error: exQuota.error };
+  if (!exQuota.ok) return { ok: false, error: exQuota.error, status: 429, code: exQuota.code };
   const now = new Date().toISOString();
   const listing: SkillExchangeListing = {
     id: makeId('exc'),
@@ -1179,6 +1365,7 @@ export function findSkillExchangeMatches(listingId: string): Array<{
   listing: SkillExchangeListing;
   authorName: string;
   sharedSkills: string[];
+  matchReasons: string[];
   score: number;
 }> {
   const db = getDatabase();
@@ -1189,15 +1376,38 @@ export function findSkillExchangeMatches(listingId: string): Array<{
   const targetKind = source.kind === 'offer' ? 'need' : 'offer';
 
   return db.skillExchangeListings!
-    .filter((l) => l.id !== source.id && l.userId !== source.userId && l.kind === targetKind && l.status === 'open')
+    .filter((l) => l.id !== source.id && l.userId !== source.userId && l.scope === 'public' && l.kind === targetKind && l.status === 'open')
     .map((l) => {
       const sharedSkills = [...l.skills, ...l.interests].filter((t) => srcTokens.has(t.toLowerCase()));
       const uniqShared = Array.from(new Set(sharedSkills));
+      const matchReasons: string[] = [];
+      if (uniqShared.length > 0) {
+        matchReasons.push(`Shared skills: ${uniqShared.join(', ')}`);
+      }
+      const sameHelpType = l.helpType === source.helpType;
+      if (sameHelpType) {
+        matchReasons.push(`Matching format: ${l.helpType}`);
+      }
+      const sameLocationMode = l.locationMode === source.locationMode;
+      if (sameLocationMode) {
+        matchReasons.push(`Mode: ${l.locationMode}`);
+      }
+      const sameAvailability =
+        Boolean(source.availability && l.availability) &&
+        source.availability.trim().toLowerCase() === l.availability.trim().toLowerCase();
+      if (sameAvailability) {
+        matchReasons.push(`Availability: ${l.availability}`);
+      }
       return {
         listing: l,
         authorName: getSafeAuthorInfo(l.userId).name,
         sharedSkills: uniqShared,
-        score: uniqShared.length * 10 + (l.helpType === source.helpType ? 5 : 0) + (l.locationMode === source.locationMode ? 2 : 0)
+        matchReasons,
+        score:
+          uniqShared.length * 10 +
+          (sameHelpType ? 5 : 0) +
+          (sameLocationMode ? 2 : 0) +
+          (sameAvailability ? 2 : 0)
       };
     })
     .filter((m) => m.score > 0)
@@ -1268,8 +1478,8 @@ export function proposeSkillExchange(
 export function respondSkillExchangeMatch(
   actorId: string,
   matchId: string,
-  decision: 'accept' | 'decline' | 'complete',
-  outcome?: { summary?: string; outcomeUrl?: string; addToPortfolio?: boolean; portfolioIsPublic?: boolean; recordInLedger?: boolean; communityId?: string }
+  decision: 'accept' | 'decline' | 'complete' | 'cancel' | 'dispute',
+  outcome?: { summary?: string; outcomeUrl?: string; reason?: string; addToPortfolio?: boolean; portfolioIsPublic?: boolean; recordInLedger?: boolean; communityId?: string }
 ): { ok: true; match: SkillExchangeMatch } | { ok: false; error: string; status: number } {
   const db = getDatabase();
   ensureGrowthArrays(db);
@@ -1280,6 +1490,7 @@ export function respondSkillExchangeMatch(
 
   const now = new Date().toISOString();
   const listing = db.skillExchangeListings!.find((l) => l.id === match.offerListingId);
+  const otherParticipantId = actorId === match.initiatorId ? match.recipientId : match.initiatorId;
 
   if (decision === 'accept' || decision === 'decline') {
     if (actorId !== match.recipientId) {
@@ -1297,12 +1508,52 @@ export function respondSkillExchangeMatch(
       `Your proposal for "${listing?.title || 'Skill Exchange'}" was ${decision}ed.`,
       listing ? `/exchange/${listing.id}` : undefined
     );
+  } else if (decision === 'cancel') {
+    if (match.status !== 'pending' && match.status !== 'accepted') {
+      return { ok: false, error: 'Only pending or active exchanges can be cancelled.', status: 400 };
+    }
+    match.status = 'cancelled';
+    match.cancelledByUserId = actorId;
+    match.cancelReason = cleanStr(outcome?.reason || outcome?.summary, 400) || undefined;
+    if (listing && listing.status === 'in_progress') listing.status = 'open';
+    addUserNotification(
+      otherParticipantId,
+      'Skill Exchange Cancelled',
+      `The exchange for "${listing?.title || 'Skill Exchange'}" was cancelled.`,
+      listing ? `/exchange/${listing.id}` : undefined
+    );
+  } else if (decision === 'dispute') {
+    if (match.status !== 'accepted') {
+      return { ok: false, error: 'Only active accepted exchanges can be disputed.', status: 400 };
+    }
+    const reason = cleanStr(outcome?.reason || outcome?.summary, 600);
+    if (reason.length < 5) {
+      return { ok: false, error: 'Please explain the dispute reason (at least 5 characters).', status: 400 };
+    }
+    match.status = 'disputed';
+    match.disputedByUserId = actorId;
+    match.disputeReason = reason;
+    match.disputedAt = now;
+    addUserNotification(
+      otherParticipantId,
+      'Skill Exchange Disputed',
+      `A dispute was opened on "${listing?.title || 'Skill Exchange'}": ${reason}`,
+      listing ? `/exchange/${listing.id}` : undefined
+    );
   } else {
     if (match.status !== 'accepted') return { ok: false, error: 'Only accepted exchanges can be completed.', status: 400 };
     if (actorId === match.initiatorId) {
       match.initiatorCompletedAt = match.initiatorCompletedAt || now;
+      if (typeof outcome?.addToPortfolio === 'boolean') {
+        match.initiatorAddToPortfolio = outcome.addToPortfolio;
+        match.initiatorPortfolioIsPublic = Boolean(outcome.portfolioIsPublic);
+      }
     } else {
       match.recipientCompletedAt = match.recipientCompletedAt || now;
+      if (typeof outcome?.addToPortfolio === 'boolean') {
+        match.recipientAddToPortfolio = outcome.addToPortfolio;
+        match.recipientPortfolioIsPublic = Boolean(outcome.portfolioIsPublic);
+      }
     }
     if (outcome?.summary) {
       match.outcomeSummary = cleanStr(outcome.summary, 500);
@@ -1321,10 +1572,20 @@ export function respondSkillExchangeMatch(
         entityType: 'exchange_match',
         entityId: match.id
       });
-      if (outcome?.addToPortfolio) {
+      const maybeAddPortfolio = (
+        participantId: string,
+        optedIn: boolean | undefined,
+        isPublic: boolean | undefined
+      ) => {
+        if (!optedIn) return;
+        const alreadyId =
+          participantId === match.initiatorId
+            ? match.initiatorPortfolioItemId
+            : match.recipientPortfolioItemId;
+        if (alreadyId) return;
         const pItem = {
           id: makeId('pf'),
-          userId: actorId,
+          userId: participantId,
           title: `Skill Exchange: ${listing?.title || 'Collaboration'}`,
           communityName: 'Public Skill Exchange',
           role: 'Collaborator',
@@ -1332,13 +1593,15 @@ export function respondSkillExchangeMatch(
           summary: match.outcomeSummary,
           tags: listing?.skills || ['collaboration'],
           evidenceUrl: match.outcomeUrl || (listing ? `/exchange/${listing.id}` : undefined),
-          isPublic: Boolean(outcome?.portfolioIsPublic),
+          isPublic: Boolean(isPublic),
           verificationStatus: 'personal_entry' as const
         };
         db.portfolioItems.unshift(pItem as any);
-        if (actorId === match.initiatorId) match.initiatorPortfolioItemId = pItem.id;
+        if (participantId === match.initiatorId) match.initiatorPortfolioItemId = pItem.id;
         else match.recipientPortfolioItemId = pItem.id;
-      }
+      };
+      maybeAddPortfolio(match.initiatorId, match.initiatorAddToPortfolio, match.initiatorPortfolioIsPublic);
+      maybeAddPortfolio(match.recipientId, match.recipientAddToPortfolio, match.recipientPortfolioIsPublic);
       if (outcome?.recordInLedger) {
         if (!outcome.communityId) {
           return { ok: false, error: 'Select a community to record this exchange in the Contribution Ledger.', status: 400 };
@@ -1347,7 +1610,7 @@ export function respondSkillExchangeMatch(
         const hasMembership = Boolean(
           targetComm &&
             (db.memberships || []).some(
-              (m) => m.communityId === outcome.communityId && m.userId === actorId && (!m.status || m.status === 'verified')
+              (m) => m.communityId === outcome.communityId && m.userId === actorId && isMembershipActive(m)
             )
         );
         if (!hasMembership) {
@@ -1389,11 +1652,13 @@ export function createRelayChallenge(
     category?: RelayChallengeCategory;
     difficulty?: RelayChallenge['difficulty'];
     skillTags?: string[] | string;
+    requiredSkills?: string[] | string;
     durationDays?: number;
+    submissionMethod?: RelayChallenge['submissionMethod'];
     submissionGuide?: string;
     sourceProjectId?: string;
   }
-): { ok: true; challenge: RelayChallenge } | { ok: false; error: string } {
+): { ok: true; challenge: RelayChallenge } | { ok: false; error: string; status?: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const title = cleanStr(input.title, 120);
@@ -1402,7 +1667,7 @@ export function createRelayChallenge(
     return { ok: false, error: 'Title (min 3 chars) and description (min 10 chars) are required.' };
   }
   const chQuota = checkPersonalQuota(creatorId, 'challenges_created_monthly');
-  if (!chQuota.ok) return { ok: false, error: chQuota.error };
+  if (!chQuota.ok) return { ok: false, error: chQuota.error, status: 429, code: chQuota.code };
   const now = new Date().toISOString();
   const challenge: RelayChallenge = {
     id: makeId('rly'),
@@ -1414,12 +1679,19 @@ export function createRelayChallenge(
     category: input.category || 'skill',
     difficulty: input.difficulty || 'medium',
     skillTags: cleanTagList(input.skillTags, 8),
+    requiredSkills: cleanTagList(input.requiredSkills ?? input.skillTags, 8),
     durationDays: Number.isFinite(Number(input.durationDays)) && Number(input.durationDays) > 0
       ? Math.min(90, Math.round(Number(input.durationDays)))
       : undefined,
+    submissionMethod:
+      input.submissionMethod && ['link', 'text', 'file', 'mixed'].includes(input.submissionMethod)
+        ? input.submissionMethod
+        : 'mixed',
     submissionGuide: cleanStr(input.submissionGuide, 400) || 'Attach a link or concise summary of your result.',
     participantIds: [creatorId],
     submissions: [],
+    contributorIds: [creatorId],
+    isRemix: false,
     sourceProjectId: cleanStr(input.sourceProjectId, 80) || undefined,
     forkCount: 0,
     invitePassCount: 0,
@@ -1476,7 +1748,7 @@ export function submitRelayResult(
   userId: string,
   challengeId: string,
   input: { summary: string; evidenceUrl?: string; promoteToSkillProof?: boolean; domain?: SkillDomain }
-): { ok: true; challenge: RelayChallenge; proofId?: string } | { ok: false; error: string; status: number } {
+): { ok: true; challenge: RelayChallenge; proofId?: string } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const ch = db.relayChallenges!.find((c) => c.id === challengeId);
@@ -1507,7 +1779,7 @@ export function submitRelayResult(
       isPublic: false
     });
     if (!pRes.ok) {
-      return { ok: false, error: `Challenge submission aborted: could not create Skill Proof (${pRes.error})`, status: 400 };
+      return { ok: false, error: `Challenge submission aborted: could not create Skill Proof (${pRes.error})`, status: pRes.status || 400, code: pRes.code };
     }
     proofId = pRes.proof.id;
   }
@@ -1518,18 +1790,20 @@ export function submitRelayResult(
     summary,
     evidenceUrl: evUrl,
     promotedToProofId: proofId,
+    reviewStatus: 'pending',
     createdAt: new Date().toISOString()
   });
   ch.updatedAt = new Date().toISOString();
   trackGrowthEvent('challenge_submitted', { userId, entityType: 'relay', entityId: ch.id });
   saveDatabase(db);
+  refreshReferralQualification(userId, { meaningfulActionType: 'challenge_submitted' });
   return { ok: true, challenge: ch, proofId };
 }
 
 export function forkRelayChallenge(
   actorId: string,
   challengeId: string
-): { ok: true; challenge: RelayChallenge } | { ok: false; error: string; status: number } {
+): { ok: true; challenge: RelayChallenge } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const src = db.relayChallenges!.find((c) => c.id === challengeId);
@@ -1538,7 +1812,7 @@ export function forkRelayChallenge(
     return { ok: false, error: 'Forbidden: cannot remix a private challenge.', status: 403 };
   }
   const chQuota = checkPersonalQuota(actorId, 'challenges_created_monthly');
-  if (!chQuota.ok) return { ok: false, error: chQuota.error, status: 429 };
+  if (!chQuota.ok) return { ok: false, error: chQuota.error, status: 429, code: chQuota.code };
   const now = new Date().toISOString();
   const fork: RelayChallenge = {
     id: makeId('rly'),
@@ -1550,13 +1824,17 @@ export function forkRelayChallenge(
     category: src.category,
     difficulty: src.difficulty,
     skillTags: [...src.skillTags],
+    requiredSkills: src.requiredSkills ? [...src.requiredSkills] : [...src.skillTags],
     durationDays: src.durationDays,
+    submissionMethod: src.submissionMethod || 'mixed',
     submissionGuide: src.submissionGuide,
     participantIds: [actorId],
     submissions: [],
     parentChallengeId: src.id,
     rootChallengeId: src.rootChallengeId || src.id,
     originalAuthorId: src.originalAuthorId || src.creatorId,
+    contributorIds: Array.from(new Set([...(src.contributorIds || [src.creatorId]), actorId])),
+    isRemix: false,
     forkCount: 0,
     invitePassCount: 0,
     viewCount: 0,
@@ -1578,6 +1856,259 @@ export function forkRelayChallenge(
     idempotencyKey: `challenge_fork:${fork.id}`
   });
   return { ok: true, challenge: fork };
+}
+
+export function remixRelayChallenge(
+  actorId: string,
+  challengeId: string,
+  patch: {
+    title?: string;
+    description?: string;
+    rules?: string;
+    category?: RelayChallengeCategory;
+    difficulty?: RelayChallenge['difficulty'];
+    requiredSkills?: string[] | string;
+    durationDays?: number;
+    submissionMethod?: RelayChallenge['submissionMethod'];
+    submissionGuide?: string;
+  } = {}
+): { ok: true; challenge: RelayChallenge } | { ok: false; error: string; status: number; code?: string } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const src = db.relayChallenges!.find((c) => c.id === challengeId);
+  if (!src) return { ok: false, error: 'Challenge not found.', status: 404 };
+  if (src.scope !== 'public' && src.creatorId !== actorId) {
+    return { ok: false, error: 'Forbidden: cannot remix a private challenge.', status: 403 };
+  }
+  const chQuota = checkPersonalQuota(actorId, 'challenges_created_monthly');
+  if (!chQuota.ok) return { ok: false, error: chQuota.error, status: 429, code: chQuota.code };
+  const now = new Date().toISOString();
+  const remix: RelayChallenge = {
+    id: makeId('rly'),
+    creatorId: actorId,
+    scope: 'public',
+    title: cleanStr(patch.title, 120) || `${src.title} (Remix)`.slice(0, 120),
+    description: cleanStr(patch.description, 1000) || src.description,
+    rules: cleanStr(patch.rules, 600) || src.rules,
+    category: patch.category || src.category,
+    difficulty: patch.difficulty || src.difficulty,
+    skillTags: [...src.skillTags],
+    requiredSkills: patch.requiredSkills ? cleanTagList(patch.requiredSkills, 8) : [...(src.requiredSkills || src.skillTags)],
+    durationDays: Number.isFinite(Number(patch.durationDays)) && Number(patch.durationDays) > 0
+      ? Math.min(90, Math.round(Number(patch.durationDays)))
+      : src.durationDays,
+    submissionMethod: patch.submissionMethod && ['link', 'text', 'file', 'mixed'].includes(patch.submissionMethod)
+      ? patch.submissionMethod
+      : src.submissionMethod || 'mixed',
+    submissionGuide: cleanStr(patch.submissionGuide, 400) || src.submissionGuide,
+    participantIds: [actorId],
+    submissions: [],
+    parentChallengeId: src.id,
+    rootChallengeId: src.rootChallengeId || src.id,
+    originalAuthorId: src.originalAuthorId || src.creatorId,
+    contributorIds: Array.from(new Set([...(src.contributorIds || [src.creatorId]), actorId])),
+    isRemix: true,
+    forkCount: 0,
+    invitePassCount: 0,
+    viewCount: 0,
+    status: 'active',
+    createdAt: now,
+    updatedAt: now
+  };
+  src.forkCount = (src.forkCount || 0) + 1;
+  db.relayChallenges!.unshift(remix);
+  trackGrowthEvent('challenge_forked', {
+    userId: actorId,
+    entityType: 'relay',
+    entityId: remix.id,
+    referrerUserId: src.originalAuthorId || src.creatorId
+  });
+  saveDatabase(db);
+  recordPersonalUsage(actorId, 'challenges_created_monthly', {
+    entityId: remix.id,
+    idempotencyKey: `challenge_remix:${remix.id}`
+  });
+  return { ok: true, challenge: remix };
+}
+
+export function remixAndPassRelayChallenge(
+  actorId: string,
+  challengeId: string,
+  patch: Parameters<typeof remixRelayChallenge>[2] = {}
+): { ok: true; challenge: RelayChallenge; sharePath: string; deepLinkToken: string; deepLinkPath: string } | { ok: false; error: string; status: number; code?: string } {
+  const r = remixRelayChallenge(actorId, challengeId, patch);
+  if (!r.ok) return r;
+  const p = passRelayChallenge(actorId, r.challenge.id);
+  if (!p.ok) return { ok: false, error: p.error, status: p.status };
+  const dl = createSignedDeepLink({
+    purpose: 'challenge',
+    targetPath: `/relay/${r.challenge.id}`,
+    entityId: r.challenge.id,
+    referrerUserId: actorId
+  });
+  return {
+    ok: true,
+    challenge: p.challenge,
+    sharePath: p.sharePath,
+    deepLinkToken: dl.ok ? dl.token : '',
+    deepLinkPath: dl.ok ? dl.path : p.sharePath
+  };
+}
+
+export function promoteRelaySubmissionToSkillProof(
+  actorId: string,
+  challengeId: string,
+  submissionId: string,
+  opts: { domain?: SkillDomain; isPublic?: boolean } = {}
+): { ok: true; proofId: string; duplicate?: boolean } | { ok: false; error: string; status: number; code?: string } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const ch = db.relayChallenges!.find((c) => c.id === challengeId);
+  if (!ch) return { ok: false, error: 'Challenge not found.', status: 404 };
+  const sub = ch.submissions.find((s) => s.id === submissionId);
+  if (!sub) return { ok: false, error: 'Challenge submission not found.', status: 404 };
+  if (sub.userId !== actorId) {
+    return { ok: false, error: 'Only the submission owner can promote it as skill evidence.', status: 403 };
+  }
+  if (sub.promotedToProofId) {
+    return { ok: true, proofId: sub.promotedToProofId, duplicate: true };
+  }
+  const pRes = submitSkillProof(actorId, {
+    sourceRelayChallengeId: ch.id,
+    domain: opts.domain || 'problem_analysis',
+    skillName: (ch.requiredSkills && ch.requiredSkills[0]) || ch.skillTags[0] || ch.category,
+    title: `Challenge Evidence: ${ch.title}`,
+    evidenceUrl: sub.evidenceUrl,
+    explanation: sub.summary,
+    isPublic: Boolean(opts.isPublic)
+  });
+  if (!pRes.ok) {
+    return { ok: false, error: pRes.error, status: pRes.status || 400, code: pRes.code };
+  }
+  sub.promotedToProofId = pRes.proof.id;
+  ch.updatedAt = new Date().toISOString();
+  saveDatabase(db);
+  return { ok: true, proofId: pRes.proof.id };
+}
+
+export function consentOutcomeForWeeklyStory(
+  actorId: string,
+  matchId: string,
+  consent: boolean
+): { ok: true; match: SkillExchangeMatch; shared: boolean } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const match = db.skillExchangeMatches!.find((m) => m.id === matchId);
+  if (!match) return { ok: false, error: 'Exchange match not found.', status: 404 };
+  if (actorId !== match.initiatorId && actorId !== match.recipientId) {
+    return { ok: false, error: 'Forbidden: only exchange participants can consent to Weekly Story sharing.', status: 403 };
+  }
+  if (match.status !== 'completed') {
+    return { ok: false, error: 'Both parties must confirm the outcome before sharing to Weekly Story.', status: 400 };
+  }
+  if (actorId === match.initiatorId) match.initiatorWeeklyStoryConsent = consent;
+  else match.recipientWeeklyStoryConsent = consent;
+  const bothConsented = Boolean(match.initiatorWeeklyStoryConsent && match.recipientWeeklyStoryConsent);
+  if (bothConsented && !match.weeklyStorySharedAt) {
+    match.weeklyStorySharedAt = new Date().toISOString();
+  }
+  if (!bothConsented) {
+    match.weeklyStorySharedAt = undefined;
+  }
+  match.updatedAt = new Date().toISOString();
+  saveDatabase(db);
+  return { ok: true, match, shared: bothConsented };
+}
+
+export function passRelayChallenge(
+  actorId: string,
+  challengeId: string
+): { ok: true; challenge: RelayChallenge; sharePath: string } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const ch = db.relayChallenges!.find((c) => c.id === challengeId);
+  if (!ch) return { ok: false, error: 'Challenge not found.', status: 404 };
+  if (ch.scope !== 'public' && ch.creatorId !== actorId) {
+    return { ok: false, error: 'Forbidden: cannot pass a private challenge.', status: 403 };
+  }
+  if (ch.status !== 'active') {
+    return { ok: false, error: 'This challenge is closed and cannot be passed.', status: 400 };
+  }
+  if (ch.durationDays && ch.durationDays > 0) {
+    const expiryMs = new Date(ch.createdAt).getTime() + ch.durationDays * 86_400_000;
+    if (Number.isFinite(expiryMs) && Date.now() > expiryMs) {
+      return { ok: false, error: 'This challenge has expired and cannot be passed.', status: 400 };
+    }
+  }
+  ch.invitePassCount = (ch.invitePassCount || 0) + 1;
+  ch.updatedAt = new Date().toISOString();
+  trackGrowthEvent('challenge_passed', {
+    userId: actorId,
+    entityType: 'relay',
+    entityId: ch.id,
+    referrerUserId: ch.creatorId
+  });
+  saveDatabase(db);
+  return { ok: true, challenge: ch, sharePath: `/relay/${ch.id}` };
+}
+
+export function closeRelayChallenge(
+  ownerId: string,
+  challengeId: string,
+  status: 'active' | 'closed' | 'archived'
+): { ok: true; challenge: RelayChallenge } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const ch = db.relayChallenges!.find((c) => c.id === challengeId);
+  if (!ch) return { ok: false, error: 'Challenge not found.', status: 404 };
+  if (ch.creatorId !== ownerId) {
+    return { ok: false, error: 'Only the challenge creator can change its status.', status: 403 };
+  }
+  if (!['active', 'closed', 'archived'].includes(status)) {
+    return { ok: false, error: 'Invalid challenge status.', status: 400 };
+  }
+  ch.status = status;
+  ch.updatedAt = new Date().toISOString();
+  saveDatabase(db);
+  return { ok: true, challenge: ch };
+}
+
+export function reviewRelaySubmission(
+  ownerId: string,
+  challengeId: string,
+  submissionId: string,
+  decision: 'verified' | 'revision_requested' | 'rejected',
+  note?: string
+): { ok: true; challenge: RelayChallenge } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const ch = db.relayChallenges!.find((c) => c.id === challengeId);
+  if (!ch) return { ok: false, error: 'Challenge not found.', status: 404 };
+  if (ch.creatorId !== ownerId) {
+    return { ok: false, error: 'Only the challenge creator can review submissions.', status: 403 };
+  }
+  if (!['verified', 'revision_requested', 'rejected'].includes(decision)) {
+    return { ok: false, error: 'Invalid review decision.', status: 400 };
+  }
+  const sub = ch.submissions.find((s) => s.id === submissionId);
+  if (!sub) return { ok: false, error: 'Submission not found.', status: 404 };
+  if (sub.userId === ownerId && decision === 'verified') {
+    return { ok: false, error: 'Challenge creators cannot self-verify their own submissions.', status: 403 };
+  }
+  const now = new Date().toISOString();
+  sub.reviewStatus = decision;
+  sub.reviewerNote = cleanStr(note, 400) || undefined;
+  sub.reviewedByUserId = ownerId;
+  sub.reviewedAt = now;
+  ch.updatedAt = now;
+  addUserNotification(
+    sub.userId,
+    'Challenge Submission Reviewed',
+    `Your submission on "${ch.title}" was marked ${decision.replace('_', ' ')}.`,
+    `/relay/${ch.id}`
+  );
+  saveDatabase(db);
+  return { ok: true, challenge: ch };
 }
 
 // ---------------------------------------------------------------------------
@@ -1692,13 +2223,14 @@ export function addFeedbackResponse(
     addUserNotification(req.ownerId, 'New Feedback Received', `Someone reviewed "${req.title}".`, `/feedback/${req.id}`);
   }
   saveDatabase(db);
+  refreshReferralQualification(authorId, { meaningfulActionType: 'feedback_replied' });
   return { ok: true, request: req };
 }
 
 export function manageFeedbackRequest(
   ownerId: string,
   requestId: string,
-  action: { close?: boolean; markBestResponseId?: string; askClarification?: { responseId: string; text: string } }
+  action: { close?: boolean; reopen?: boolean; markBestResponseId?: string; askClarification?: { responseId: string; text: string } }
 ): { ok: true; request: FeedbackRequest } | { ok: false; error: string; status: number } {
   const db = getDatabase();
   ensureGrowthArrays(db);
@@ -1706,6 +2238,7 @@ export function manageFeedbackRequest(
   if (!req) return { ok: false, error: 'Feedback request not found.', status: 404 };
   if (req.ownerId !== ownerId) return { ok: false, error: 'Only the owner can manage this feedback request.', status: 403 };
   if (action.close) req.status = 'closed';
+  if (action.reopen) req.status = 'open';
   if (action.markBestResponseId) {
     for (const r of req.responses) r.isBest = r.id === action.markBestResponseId;
   }
@@ -1716,6 +2249,144 @@ export function manageFeedbackRequest(
   req.updatedAt = new Date().toISOString();
   saveDatabase(db);
   return { ok: true, request: req };
+}
+
+export function promoteFeedbackResponseToProjectStep(
+  ownerId: string,
+  requestId: string,
+  responseId: string
+): { ok: true; project: OpenProject; stepId: string; duplicate?: boolean } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const req = db.feedbackRequests!.find((r) => r.id === requestId);
+  if (!req) return { ok: false, error: 'Feedback request not found.', status: 404 };
+  if (req.ownerId !== ownerId) return { ok: false, error: 'Only the feedback owner can convert responses.', status: 403 };
+  if (!req.linkedProjectId) {
+    return { ok: false, error: 'This feedback request is not linked to an Open Project.', status: 400 };
+  }
+  const project = db.openProjects!.find((p) => p.id === req.linkedProjectId);
+  if (!project) return { ok: false, error: 'Linked Open Project not found.', status: 404 };
+  if (project.ownerId !== ownerId) {
+    return { ok: false, error: 'Only the project owner can add steps from feedback.', status: 403 };
+  }
+  const resp = req.responses.find((r) => r.id === responseId);
+  if (!resp) return { ok: false, error: 'Feedback response not found.', status: 404 };
+
+  const marker = `fb_step:${requestId}:${responseId}`;
+  const existing = project.steps.find((s) => s.id === marker);
+  if (existing) return { ok: true, project, stepId: existing.id, duplicate: true };
+
+  const now = new Date().toISOString();
+  const title = cleanStr(`Feedback (${resp.authorName}): ${resp.body}`, 140);
+  project.steps.push({
+    id: marker,
+    title,
+    done: false,
+    milestone: `feedback:${req.id}`
+  });
+  project.progressLog.unshift({
+    id: makeId('plog'),
+    authorId: ownerId,
+    note: `Added step from feedback by ${resp.authorName} on "${req.title}".`,
+    createdAt: now
+  });
+  project.updatedAt = now;
+  saveDatabase(db);
+  return { ok: true, project, stepId: marker };
+}
+
+export function promoteFeedbackResponseToTask(
+  ownerId: string,
+  requestId: string,
+  responseId: string,
+  communityId: string
+): { ok: true; taskId: string; duplicate?: boolean } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const req = db.feedbackRequests!.find((r) => r.id === requestId);
+  if (!req) return { ok: false, error: 'Feedback request not found.', status: 404 };
+  if (req.ownerId !== ownerId) return { ok: false, error: 'Only the feedback owner can convert responses.', status: 403 };
+  const resp = req.responses.find((r) => r.id === responseId);
+  if (!resp) return { ok: false, error: 'Feedback response not found.', status: 404 };
+  const comm = (db.communities || []).find((c) => c.id === communityId);
+  if (!comm) return { ok: false, error: 'Community not found.', status: 404 };
+  const isMember = comm.ownerId === ownerId || (db.memberships || []).some((m) => m.communityId === communityId && m.userId === ownerId && isMembershipActive(m));
+  if (!isMember) return { ok: false, error: 'Forbidden: verified community membership required.', status: 403 };
+
+  const taskId = `tsk_fb_${requestId.slice(-8)}_${responseId.slice(-8)}`;
+  if ((db.tasks || []).some((t) => t.id === taskId)) {
+    return { ok: true, taskId, duplicate: true };
+  }
+  const now = new Date().toISOString();
+  const due = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  db.tasks.unshift({
+    id: taskId,
+    communityId,
+    title: cleanStr(`Feedback Action: ${resp.body}`, 120),
+    description: `Converted from feedback by ${resp.authorName} on "${req.title}" (/feedback/${req.id}).`,
+    expectedOutput: 'Applied improvement or documented decision.',
+    acceptanceCriteria: 'Marked completed by owner after review.',
+    assigneeId: ownerId,
+    deadline: due,
+    status: 'todo',
+    checklist: [],
+    evidenceIds: [],
+    deliverableUrl: `/feedback/${req.id}`,
+    createdAt: now
+  });
+  saveDatabase(db);
+  return { ok: true, taskId };
+}
+
+export function promoteFeedbackResponseToContribution(
+  ownerId: string,
+  requestId: string,
+  responseId: string,
+  communityId: string
+): { ok: true; contributionId: string; duplicate?: boolean } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const req = db.feedbackRequests!.find((r) => r.id === requestId);
+  if (!req) return { ok: false, error: 'Feedback request not found.', status: 404 };
+  if (req.ownerId !== ownerId) return { ok: false, error: 'Only the feedback owner can credit responses.', status: 403 };
+  const resp = req.responses.find((r) => r.id === responseId);
+  if (!resp) return { ok: false, error: 'Feedback response not found.', status: 404 };
+  const comm = (db.communities || []).find((c) => c.id === communityId);
+  if (!comm) return { ok: false, error: 'Community not found.', status: 404 };
+  const isMember = comm.ownerId === ownerId || (db.memberships || []).some((m) => m.communityId === communityId && m.userId === ownerId && isMembershipActive(m));
+  if (!isMember) return { ok: false, error: 'Forbidden: verified community membership required.', status: 403 };
+
+  const contributionId = `cnt_fb_${requestId.slice(-8)}_${responseId.slice(-8)}`;
+  if ((db.contributions || []).some((c) => c.id === contributionId)) {
+    return { ok: true, contributionId, duplicate: true };
+  }
+  const now = new Date().toISOString();
+  db.contributions.unshift({
+    id: contributionId,
+    communityId,
+    memberId: resp.authorId,
+    categoryId: 'review',
+    title: cleanStr(`Helpful Feedback on "${req.title}"`, 120),
+    description: resp.body.slice(0, 500),
+    evidence: [
+      {
+        id: `ev_${contributionId}`,
+        type: 'link',
+        url: `/feedback/${req.id}`,
+        description: `Feedback response #${resp.id}`,
+        submittedAt: now
+      }
+    ],
+    submissionDate: now,
+    createdAt: now,
+    reviewStatus: 'pending',
+    firstPartyConfirmed: true,
+    secondPartyConfirmed: false,
+    secondPartyId: ownerId,
+    sharingValidity: false
+  });
+  saveDatabase(db);
+  return { ok: true, contributionId };
 }
 
 export function replyFeedbackClarification(
@@ -1773,6 +2444,7 @@ export function createIdeaEntry(
     authorId,
     scope: resolvedScope,
     visibility: requestedVis,
+    status: input.seekingCollaborators ? 'seeking_collaborator' : 'open',
     kind: input.kind === 'question' || input.kind === 'solution' ? input.kind : 'idea',
     title,
     body,
@@ -1791,6 +2463,34 @@ export function createIdeaEntry(
   return { ok: true, idea };
 }
 
+export function updateIdeaStatus(
+  actorId: string,
+  ideaId: string,
+  patch: { status?: IdeaEntry['status']; seekingCollaborators?: boolean }
+): { ok: true; idea: IdeaEntry } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const idea = db.ideaEntries!.find((i) => i.id === ideaId);
+  if (!idea) return { ok: false, error: 'Idea not found.', status: 404 };
+  if (idea.authorId !== actorId) {
+    return { ok: false, error: 'Only the idea author can update its status.', status: 403 };
+  }
+  if (patch.status && ['open', 'seeking_collaborator', 'converted', 'closed', 'archived'].includes(patch.status)) {
+    idea.status = patch.status;
+    if (patch.status === 'seeking_collaborator') idea.seekingCollaborators = true;
+    if (patch.status === 'closed' || patch.status === 'archived') idea.seekingCollaborators = false;
+  }
+  if (typeof patch.seekingCollaborators === 'boolean') {
+    idea.seekingCollaborators = patch.seekingCollaborators;
+    if (idea.status !== 'closed' && idea.status !== 'archived' && idea.status !== 'converted') {
+      idea.status = patch.seekingCollaborators ? 'seeking_collaborator' : 'open';
+    }
+  }
+  idea.updatedAt = new Date().toISOString();
+  saveDatabase(db);
+  return { ok: true, idea };
+}
+
 export function contributeToIdea(
   authorId: string,
   ideaId: string,
@@ -1802,6 +2502,9 @@ export function contributeToIdea(
   if (!idea) return { ok: false, error: 'Idea not found.', status: 404 };
   if (idea.scope !== 'public' && idea.authorId !== authorId) {
     return { ok: false, error: 'Forbidden: this idea is private.', status: 403 };
+  }
+  if (idea.status === 'closed' || idea.status === 'archived') {
+    return { ok: false, error: 'This idea is closed or archived and cannot accept new contributions.', status: 400 };
   }
   const body = cleanStr(input.body, 800);
   if (body.length < 5) return { ok: false, error: 'Contribution must be at least 5 characters.', status: 400 };
@@ -1868,7 +2571,7 @@ export function forkIdeaEntry(
 export function convertIdeaToProject(
   actorId: string,
   ideaId: string
-): { ok: true; project: OpenProject } | { ok: false; error: string; status: number } {
+): { ok: true; project: OpenProject } | { ok: false; error: string; status: number; code?: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
   const idea = db.ideaEntries!.find((i) => i.id === ideaId);
@@ -1885,21 +2588,112 @@ export function convertIdeaToProject(
     steps: idea.lineage.filter((l) => l.kind === 'solution' || l.kind === 'refinement').slice(0, 5).map((l) => ({ title: l.body.slice(0, 100) })),
     sourceIdeaId: idea.id
   });
-  if (!res.ok) return { ok: false, error: res.error, status: 400 };
+  if (!res.ok) return { ok: false, error: res.error, status: res.status || 400, code: res.code };
   if (idea.authorId === actorId) {
     idea.convertedToProjectId = res.project.id;
+    idea.status = 'converted';
     idea.updatedAt = new Date().toISOString();
     saveDatabase(db);
   }
   return { ok: true, project: res.project };
 }
 
+function isKnowledgeArticleAccessible(
+  db: ReturnType<typeof getDatabase>,
+  article: { communityId?: string; status?: string },
+  userId: string
+): boolean {
+  if (!article.communityId || article.status === 'superseded') return false;
+  const comm = (db.communities || []).find((c) => c.id === article.communityId);
+  if (!comm) return false;
+  if (!comm.settings?.requireInviteCode) return true;
+  if (comm.ownerId === userId) return true;
+  return (db.memberships || []).some(
+    (m) => m.communityId === comm.id && m.userId === userId && isMembershipActive(m)
+  );
+}
+
+export function forkKnowledgeResource(
+  actorId: string,
+  articleId: string
+): { ok: true; idea: IdeaEntry } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const article = (db.knowledge || []).find((k) => k.id === articleId);
+  if (!article) return { ok: false, error: 'Resource not found.', status: 404 };
+  if (article.status === 'superseded') {
+    return { ok: false, error: 'This resource has been superseded and cannot be remixed.', status: 400 };
+  }
+  const comm = (db.communities || []).find((c) => c.id === article.communityId);
+  if (!comm) return { ok: false, error: 'Source community not found.', status: 404 };
+  if (!isKnowledgeArticleAccessible(db, article, actorId)) {
+    return { ok: false, error: 'Forbidden: invite-only community resource cannot be remixed without verified membership.', status: 403 };
+  }
+  const isPublicCommunity = !comm.settings?.requireInviteCode;
+  const now = new Date().toISOString();
+  const fork: IdeaEntry = {
+    id: makeId('ida'),
+    authorId: actorId,
+    scope: isPublicCommunity ? 'public' : 'personal',
+    visibility: isPublicCommunity ? 'public' : 'private',
+    kind: 'idea',
+    title: `${article.title} (Remix)`.slice(0, 120),
+    body: cleanStr(article.content || article.title, 2000),
+    interests: cleanTagList([article.category], 6),
+    seekingCollaborators: false,
+    lineage: [
+      {
+        id: makeId('iln'),
+        authorId: actorId,
+        authorName: getSafeAuthorInfo(actorId).name,
+        kind: 'fork',
+        body: `Remixed from community resource "${article.title}" (${comm.name}) with full source credit.`,
+        createdAt: now
+      }
+    ],
+    originalAuthorId: article.authorId,
+    forkCount: 0,
+    viewCount: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+  db.ideaEntries!.unshift(fork);
+  trackGrowthEvent('idea_forked', {
+    userId: actorId,
+    entityType: 'idea',
+    entityId: fork.id,
+    referrerUserId: article.authorId
+  });
+  saveDatabase(db);
+  return { ok: true, idea: fork };
+}
+
 // ---------------------------------------------------------------------------
 // 9. FOCUS SPRINTS (10 / 25 / 45 min, Solo or Public — zero camera tracking)
 // ---------------------------------------------------------------------------
+const FOCUS_RELIABILITY_WINDOW_MS = 24 * 60 * 60_000;
+
+function syncFocusSprintExpiry(sprint: FocusSprint, nowMs = Date.now()): boolean {
+  if (sprint.status === 'active') {
+    const endsMs = Date.parse(sprint.endsAt || '');
+    if (Number.isFinite(endsMs) && nowMs > endsMs + FOCUS_RELIABILITY_WINDOW_MS) {
+      sprint.status = sprint.outcomesByUser?.[sprint.hostUserId] ? 'completed' : 'expired';
+      return true;
+    }
+  }
+  return false;
+}
+
 export function startFocusSprint(
   hostUserId: string,
-  input: { title: string; taskNote?: string; durationMinutes?: FocusDuration; scope?: 'personal' | 'public' }
+  input: {
+    title: string;
+    taskNote?: string;
+    durationMinutes?: FocusDuration;
+    scope?: 'personal' | 'public';
+    projectId?: string;
+    goalId?: string;
+  }
 ): { ok: true; sprint: FocusSprint } | { ok: false; error: string } {
   const db = getDatabase();
   ensureGrowthArrays(db);
@@ -1921,6 +2715,8 @@ export function startFocusSprint(
     status: 'active',
     startedAt: startedAt.toISOString(),
     endsAt: endsAt.toISOString(),
+    projectId: cleanStr(input.projectId, 100) || undefined,
+    goalId: cleanStr(input.goalId, 100) || undefined,
     outcomesByUser: {}
   };
   db.focusSprints!.unshift(sprint);
@@ -1936,6 +2732,10 @@ export function joinFocusSprint(
   ensureGrowthArrays(db);
   const sprint = db.focusSprints!.find((s) => s.id === sprintId);
   if (!sprint) return { ok: false, error: 'Focus sprint not found.', status: 404 };
+  if (syncFocusSprintExpiry(sprint)) saveDatabase(db);
+  if (sprint.status === 'expired' || sprint.status === 'cancelled' || sprint.status === 'completed') {
+    return { ok: false, error: `This focus sprint is ${sprint.status} and cannot be joined.`, status: 400 };
+  }
   if (sprint.scope !== 'public' && sprint.hostUserId !== userId) {
     return { ok: false, error: 'This focus sprint is private.', status: 403 };
   }
@@ -1943,6 +2743,78 @@ export function joinFocusSprint(
     sprint.participantIds.push(userId);
     saveDatabase(db);
   }
+  return { ok: true, sprint };
+}
+
+export function pauseFocusSprint(
+  userId: string,
+  sprintId: string
+): { ok: true; sprint: FocusSprint } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const sprint = db.focusSprints!.find((s) => s.id === sprintId);
+  if (!sprint) return { ok: false, error: 'Focus sprint not found.', status: 404 };
+  if (sprint.hostUserId !== userId) {
+    return { ok: false, error: 'Only the sprint host can pause this session.', status: 403 };
+  }
+  if (syncFocusSprintExpiry(sprint)) {
+    saveDatabase(db);
+    return { ok: false, error: 'This focus sprint has already expired.', status: 400 };
+  }
+  if (sprint.status !== 'active') {
+    return { ok: false, error: `Cannot pause a ${sprint.status} focus sprint.`, status: 400 };
+  }
+  const nowMs = Date.now();
+  const remSec = Math.max(10, Math.floor((Date.parse(sprint.endsAt) - nowMs) / 1000));
+  sprint.status = 'paused';
+  sprint.pausedAt = new Date(nowMs).toISOString();
+  sprint.remainingSecondsOnPause = remSec;
+  saveDatabase(db);
+  return { ok: true, sprint };
+}
+
+export function resumeFocusSprint(
+  userId: string,
+  sprintId: string
+): { ok: true; sprint: FocusSprint } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const sprint = db.focusSprints!.find((s) => s.id === sprintId);
+  if (!sprint) return { ok: false, error: 'Focus sprint not found.', status: 404 };
+  if (sprint.hostUserId !== userId) {
+    return { ok: false, error: 'Only the sprint host can resume this session.', status: 403 };
+  }
+  if (sprint.status !== 'paused') {
+    return { ok: false, error: `Cannot resume a ${sprint.status} focus sprint.`, status: 400 };
+  }
+  const nowMs = Date.now();
+  const remSec = Math.max(10, sprint.remainingSecondsOnPause ?? sprint.durationMinutes * 60);
+  sprint.status = 'active';
+  sprint.pausedAt = undefined;
+  sprint.remainingSecondsOnPause = undefined;
+  sprint.endsAt = new Date(nowMs + remSec * 1000).toISOString();
+  saveDatabase(db);
+  return { ok: true, sprint };
+}
+
+export function cancelFocusSprint(
+  userId: string,
+  sprintId: string
+): { ok: true; sprint: FocusSprint } | { ok: false; error: string; status: number } {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const sprint = db.focusSprints!.find((s) => s.id === sprintId);
+  if (!sprint) return { ok: false, error: 'Focus sprint not found.', status: 404 };
+  if (sprint.hostUserId !== userId) {
+    return { ok: false, error: 'Only the sprint host can stop this session.', status: 403 };
+  }
+  if (sprint.status === 'completed' || sprint.status === 'cancelled') {
+    return { ok: true, sprint };
+  }
+  sprint.status = 'cancelled';
+  sprint.pausedAt = undefined;
+  sprint.remainingSecondsOnPause = undefined;
+  saveDatabase(db);
   return { ok: true, sprint };
 }
 
@@ -1955,15 +2827,24 @@ export function completeFocusSprint(
   ensureGrowthArrays(db);
   const sprint = db.focusSprints!.find((s) => s.id === sprintId);
   if (!sprint) return { ok: false, error: 'Focus sprint not found.', status: 404 };
+  if (syncFocusSprintExpiry(sprint)) saveDatabase(db);
   if (!sprint.participantIds.includes(userId)) {
     return { ok: false, error: 'Join this sprint before recording completion.', status: 403 };
+  }
+  if (sprint.status === 'cancelled') {
+    return { ok: false, error: 'This focus sprint was stopped.', status: 400 };
   }
   const cleanSum = cleanStr(summary, 400);
   if (cleanSum.length < 3) return { ok: false, error: 'Record a brief summary of what you completed.', status: 400 };
   sprint.outcomesByUser[userId] = { summary: cleanSum, completedAt: new Date().toISOString() };
-  if (userId === sprint.hostUserId) sprint.status = 'completed';
+  if (userId === sprint.hostUserId) {
+    sprint.status = 'completed';
+    sprint.pausedAt = undefined;
+    sprint.remainingSecondsOnPause = undefined;
+  }
   trackGrowthEvent('focus_completed', { userId, entityType: 'focus_sprint', entityId: sprint.id });
   saveDatabase(db);
+  refreshReferralQualification(userId, { meaningfulActionType: 'focus_sprint' });
   return { ok: true, sprint };
 }
 
@@ -2131,8 +3012,8 @@ export function buildMyNextMoves(
     actionTab: 'focus'
   });
 
-  // 8) Open community help request (only if user is a member)
-  const myCommIds = new Set(db.memberships.filter((m) => m.userId === userId).map((m) => m.communityId));
+  // 8) Open community help request (only if user is an active verified member)
+  const myCommIds = new Set(db.memberships.filter((m) => m.userId === userId && isMembershipActive(m)).map((m) => m.communityId));
   const openReq = db.requests.find((r) => myCommIds.has(r.communityId) && r.status === 'open' && r.creatorId !== userId);
   if (openReq) {
     moves.push({
@@ -2146,9 +3027,9 @@ export function buildMyNextMoves(
     });
   }
 
-  // Filter strictly by chosen budget (keep 5m items always eligible for 15/30) and cap at 5 crisp moves
+  // Filter strictly by chosen budget (keep 5m items always eligible for 15/30) and cap at 3 crisp moves
   const filtered = moves.filter((m) => m.estimatedMinutes <= budget);
-  return (filtered.length >= 2 ? filtered : moves).slice(0, 5);
+  return (filtered.length >= 2 ? filtered : moves).slice(0, 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -2213,7 +3094,7 @@ export function buildDiscoveryRadar(userId: string) {
     resources: hidden.has('resources')
       ? []
       : db.knowledge
-          .filter((k) => k.communityId)
+          .filter((k) => isKnowledgeArticleAccessible(db, k, userId))
           .slice(0, 6)
           .map((k) => ({ id: k.id, title: k.title, summary: (k.content || '').slice(0, 140) }))
   };
@@ -2225,7 +3106,8 @@ export function buildDiscoveryRadar(userId: string) {
 export function computeGrowthMetrics() {
   const db = getDatabase();
   ensureGrowthArrays(db);
-  const weekAgo = Date.now() - 7 * 86_400_000;
+  const nowMs = Date.now();
+  const weekAgo = nowMs - 7 * 86_400_000;
   const activeEvents = db.growthEvents!.filter((e) => new Date(e.createdAt).getTime() >= weekAgo);
   const weeklyValueUsers = new Set(
     activeEvents
@@ -2233,9 +3115,52 @@ export function computeGrowthMetrics() {
       .map((e) => e.userId!)
   );
   const totalUsers = Math.max(1, db.users.length);
-  const firstActionUsers = new Set(
-    db.growthEvents!.filter((e) => e.event === 'first_meaningful_action' && e.userId).map((e) => e.userId!)
-  );
+  const firstActionEvents = new Map<string, number>();
+  for (const e of db.growthEvents!) {
+    if (e.event === 'first_meaningful_action' && e.userId) {
+      const ts = new Date(e.createdAt).getTime();
+      const prev = firstActionEvents.get(e.userId);
+      if (prev === undefined || ts < prev) firstActionEvents.set(e.userId, ts);
+    }
+  }
+  const firstActionUsers = new Set(firstActionEvents.keys());
+
+  // Time to first outcome (hours) — average across users with completed/submitted outcome after signup
+  const outcomeDeltasHours: number[] = [];
+  for (const u of db.users) {
+    const signupMs = new Date(u.createdAt || '').getTime();
+    const firstMs = firstActionEvents.get(u.id);
+    if (Number.isFinite(signupMs) && firstMs !== undefined && firstMs >= signupMs) {
+      outcomeDeltasHours.push((firstMs - signupMs) / 3_600_000);
+    }
+  }
+  const avgTimeToFirstOutcomeHours =
+    outcomeDeltasHours.length > 0
+      ? Number((outcomeDeltasHours.reduce((a, b) => a + b, 0) / outcomeDeltasHours.length).toFixed(2))
+      : null;
+
+  // Return retention D1 / D7 / D30 based on real distinct user activity events after signup
+  const retentionForDays = (days: number) => {
+    const eligible = db.users.filter((u) => {
+      const s = new Date(u.createdAt || '').getTime();
+      return Number.isFinite(s) && nowMs - s >= days * 86_400_000;
+    });
+    if (eligible.length === 0) return null;
+    let returned = 0;
+    for (const u of eligible) {
+      const signupMs = new Date(u.createdAt || '').getTime();
+      const targetMs = signupMs + days * 86_400_000;
+      const didReturn = db.growthEvents!.some(
+        (e) =>
+          e.userId === u.id &&
+          e.event !== 'room_visit' &&
+          new Date(e.createdAt).getTime() >= targetMs
+      );
+      if (didReturn) returned += 1;
+    }
+    return Math.round((returned / eligible.length) * 100);
+  };
+
   const totalProjects = db.openProjects!.length;
   const progressedProjects = db.openProjects!.filter(
     (p) => p.steps.some((s) => s.done) || p.progressLog.length > 0
@@ -2246,13 +3171,33 @@ export function computeGrowthMetrics() {
     db.relayChallenges!.reduce((a, b) => a + (b.forkCount || 0), 0) +
     db.ideaEntries!.reduce((a, b) => a + (b.forkCount || 0), 0);
 
+  const shareLinkVisits = db.growthEvents!.filter((e) => e.event === 'room_visit' || e.event === 'share_clicked').length;
+  const signupEvents = db.growthEvents!.filter((e) => e.event === 'referral_signup' && e.userId);
+  const referralSignupUsers = new Set(signupEvents.map((e) => e.userId!));
+  const visitorToSignupConversionPct =
+    shareLinkVisits > 0 ? Math.min(100, Math.round((referralSignupUsers.size / shareLinkVisits) * 100)) : 0;
+  const firstUsefulActionAfterSignup = Array.from(referralSignupUsers).filter((uid) => firstActionUsers.has(uid)).length;
+  const firstUsefulActionAfterSignupPct =
+    referralSignupUsers.size > 0
+      ? Math.round((firstUsefulActionAfterSignup / referralSignupUsers.size) * 100)
+      : 0;
+
   return {
     weeklyValueProducers: weeklyValueUsers.size,
+    firstUsefulActionUsers: firstActionUsers.size,
     firstActionCompletionPct: Math.round((firstActionUsers.size / totalUsers) * 100),
+    avgTimeToFirstOutcomeHours,
+    retentionD1Pct: retentionForDays(1),
+    retentionD7Pct: retentionForDays(7),
+    retentionD30Pct: retentionForDays(30),
     projectsStarted: totalProjects,
     projectsProgressed: progressedProjects,
     proofsSubmitted: db.skillProofs!.length,
     feedbackRequestsAnswered: feedbackAnswered,
+    usefulContributions: (db.contributions || []).filter((c) => c.reviewStatus === 'verified').length,
+    shareLinkVisits,
+    visitorToSignupConversionPct,
+    firstUsefulActionAfterSignupPct,
     openRoomsActive: db.openRooms!.filter((r) => r.status === 'open').length,
     totalForksAndRemixes: totalForks,
     relayChallengesActive: db.relayChallenges!.filter((c) => c.status === 'active').length,
@@ -2264,17 +3209,25 @@ export function computeGrowthMetrics() {
 // ---------------------------------------------------------------------------
 // 14. PUBLIC READ-ONLY VIEW BUILDERS (Privacy-safe, unauthenticated OG pages)
 // ---------------------------------------------------------------------------
-export function getPublicRoomView(roomId: string, opts?: { trackView?: boolean }) {
+export function getPublicRoomView(
+  roomId: string,
+  opts?: { trackView?: boolean; hasVoted?: boolean; userAgent?: string | null; viewerKey?: string }
+) {
   const db = getDatabase();
   ensureGrowthArrays(db);
-  const room = db.openRooms!.find((r) => r.id === roomId && r.scope === 'public');
+  const room = db.openRooms!.find((r) => r.id === roomId && r.scope === 'public' && r.status !== 'draft');
   if (!room) return null;
-  if (opts?.trackView !== false) {
+  const isBot = isLikelyCrawler(opts?.userAgent);
+  if (opts?.trackView !== false && !isBot) {
     room.viewCount = (room.viewCount || 0) + 1;
     trackGrowthEvent('room_visit', { entityType: 'room', entityId: room.id, referrerUserId: room.ownerId });
     saveDatabase(db);
   }
   const owner = getSafeAuthorInfo(room.ownerId);
+  const visibility = room.resultsVisibility || 'always';
+  const resultsHidden =
+    (visibility === 'after_close' && room.status === 'open') ||
+    (visibility === 'after_vote' && room.status === 'open' && !opts?.hasVoted);
   return {
     id: room.id,
     type: room.type,
@@ -2282,8 +3235,10 @@ export function getPublicRoomView(roomId: string, opts?: { trackView?: boolean }
     question: room.question,
     description: room.description,
     materialUrl: room.materialUrl,
-    options: room.options,
-    totalVotes: room.votes.length,
+    options: resultsHidden ? room.options.map((o) => ({ ...o, voteCount: 0 })) : room.options,
+    totalVotes: resultsHidden ? 0 : room.votes.length,
+    resultsHidden,
+    resultsVisibility: visibility,
     responses: room.responses.slice(0, 50).map((r) => ({
       id: r.id,
       authorName: r.authorName,
@@ -2295,6 +3250,8 @@ export function getPublicRoomView(roomId: string, opts?: { trackView?: boolean }
     })),
     allowGuestVote: room.allowGuestVote,
     allowGuestComment: room.allowGuestComment,
+    allowReason: room.allowReason !== false,
+    allowVoteChange: Boolean(room.allowVoteChange),
     status: room.status,
     expiresAt: room.expiresAt,
     ownerId: owner.id,
@@ -2307,7 +3264,7 @@ export function getPublicRoomView(roomId: string, opts?: { trackView?: boolean }
 export function getPublicProjectView(projectId: string, opts?: { trackView?: boolean }) {
   const db = getDatabase();
   ensureGrowthArrays(db);
-  const p = db.openProjects!.find((x) => x.id === projectId && x.scope === 'public');
+  const p = db.openProjects!.find((x) => x.id === projectId && x.scope === 'public' && x.status !== 'draft');
   if (!p) return null;
   if (opts?.trackView !== false) {
     p.viewCount = (p.viewCount || 0) + 1;
@@ -2351,6 +3308,31 @@ export function getPublicExchangeView(listingId: string, opts?: { trackView?: bo
     ...l,
     authorName: getSafeAuthorInfo(l.userId).name,
     matches: findSkillExchangeMatches(l.id).slice(0, 4)
+  };
+}
+
+export function getPublicOutcomeView(matchId: string) {
+  const db = getDatabase();
+  ensureGrowthArrays(db);
+  const match = db.skillExchangeMatches!.find((m) => m.id === matchId && m.status === 'completed');
+  if (!match) return null;
+  const listing = db.skillExchangeListings!.find(
+    (l) => l.id === match.offerListingId && l.scope === 'public'
+  );
+  if (!listing) return null;
+  return {
+    id: match.id,
+    offerListingId: listing.id,
+    listingTitle: listing.title,
+    listingKind: listing.kind,
+    skills: listing.skills.slice(0, 8),
+    initiatorName: getSafeAuthorInfo(match.initiatorId).name,
+    recipientName: getSafeAuthorInfo(match.recipientId).name,
+    outcomeSummary: match.outcomeSummary || 'Completed mutual skill exchange.',
+    outcomeUrl: match.outcomeUrl,
+    completedAt: match.completedAt || match.updatedAt,
+    initiatorAddedToPortfolio: Boolean(match.initiatorPortfolioItemId),
+    recipientAddedToPortfolio: Boolean(match.recipientPortfolioItemId)
   };
 }
 
@@ -2401,6 +3383,37 @@ export function getPublicProofView(proofId: string) {
 export function getGrowthDashboardForUser(userId: string) {
   const db = getDatabase();
   ensureGrowthArrays(db);
+  const myOpenListings = db.skillExchangeListings!.filter(
+    (l) => l.userId === userId && l.status === 'open'
+  );
+  const suggestionMap = new Map<
+    string,
+    {
+      sourceListingId: string;
+      sourceListingTitle: string;
+      listing: SkillExchangeListing;
+      authorName: string;
+      sharedSkills: string[];
+      matchReasons: string[];
+      score: number;
+    }
+  >();
+  for (const mine of myOpenListings) {
+    for (const cand of findSkillExchangeMatches(mine.id)) {
+      const existing = suggestionMap.get(cand.listing.id);
+      if (!existing || cand.score > existing.score) {
+        suggestionMap.set(cand.listing.id, {
+          sourceListingId: mine.id,
+          sourceListingTitle: mine.title,
+          ...cand
+        });
+      }
+    }
+  }
+  const exchangeSuggestions = Array.from(suggestionMap.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6);
+
   return {
     preferences: getPersonalPreferences(userId),
     nextMoves: buildMyNextMoves(userId),
@@ -2415,11 +3428,15 @@ export function getGrowthDashboardForUser(userId: string) {
     exchangeMatches: db.skillExchangeMatches!.filter(
       (m) => m.initiatorId === userId || m.recipientId === userId
     ).slice(0, 40),
+    exchangeSuggestions,
     relayChallenges: db.relayChallenges!.filter((c) => c.creatorId === userId || c.scope === 'public').slice(0, 40),
     feedbackRequests: db.feedbackRequests!.filter((f) => f.ownerId === userId || f.scope === 'public').slice(0, 40),
     ideas: db.ideaEntries!.filter((i) => i.authorId === userId || i.scope === 'public').slice(0, 40),
     focusSprints: db.focusSprints!.filter((s) => s.hostUserId === userId || s.scope === 'public').slice(0, 30),
     ownerProposals: db.ownerIntegrationProposals!.filter((o) => o.proposerUserId === userId).slice(0, 20),
+    myCommunities: (db.communities || [])
+      .filter((c) => c.ownerId === userId || (db.memberships || []).some((m) => m.communityId === c.id && m.userId === userId && isMembershipActive(m)))
+      .map((c) => ({ id: c.id, name: c.name })),
     metrics: computeGrowthMetrics()
   };
 }
@@ -2500,7 +3517,7 @@ export function getPublicDiscoveryCatalog() {
         createdAt: r.createdAt
       })),
     projects: db.openProjects!
-      .filter((p) => p.scope === 'public')
+      .filter((p) => p.scope === 'public' && p.status !== 'draft')
       .slice(0, 30)
       .map((p) => ({
         id: p.id,
@@ -2554,7 +3571,7 @@ export function getPublicDiscoveryCatalog() {
         createdAt: f.createdAt
       })),
     ideas: db.ideaEntries!
-      .filter((i) => i.scope === 'public')
+      .filter((i) => i.scope === 'public' && i.status !== 'archived')
       .slice(0, 24)
       .map((i) => ({
         id: i.id,

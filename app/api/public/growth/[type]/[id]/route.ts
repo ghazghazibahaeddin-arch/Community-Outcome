@@ -66,7 +66,7 @@ export async function GET(
 
   let data: any = null;
   switch (type) {
-    case 'room': data = getPublicRoomView(id, { trackView }); break;
+    case 'room': data = getPublicRoomView(id, { trackView, userAgent: req.headers.get('user-agent') }); break;
     case 'project': data = getPublicProjectView(id, { trackView }); break;
     case 'relay': data = getPublicRelayView(id, { trackView }); break;
     case 'exchange': data = getPublicExchangeView(id, { trackView }); break;
@@ -167,6 +167,17 @@ export async function POST(
   let res: any;
   if (parsed.data.action === 'vote') {
     if (!authUser) {
+      // Short burst limit blocks rapid cookie-clear spam while keeping NAT tolerance for shared networks.
+      const burstRl = await checkRateLimitAsync(
+        { key: `guest_vote_fp_burst:${id}:${networkFingerprint}`, limit: 2, windowMs: 60_000 },
+        env
+      );
+      if (!burstRl.allowed) {
+        return NextResponse.json(
+          { success: false, error: 'Too many rapid guest votes from this network. Please wait a moment or sign in.', code: 'vote_burst_limited' },
+          { status: 429 }
+        );
+      }
       // Allow up to 5 guest votes per shared network fingerprint (NAT tolerance),
       // while strictly limiting each verified opaque guest cookie to 1 vote.
       const voteRl = await checkRateLimitAsync(
@@ -201,6 +212,18 @@ export async function POST(
     });
   } else if (parsed.data.action === 'respond') {
     if (!authUser) {
+      if (verifiedNonce) {
+        const guestRespCookieRl = await checkRateLimitAsync(
+          { key: `guest_resp_ck:${id}:${verifiedNonce}`, limit: 2, windowMs: 24 * 60 * 60_000 },
+          env
+        );
+        if (!guestRespCookieRl.allowed) {
+          return NextResponse.json(
+            { success: false, error: 'Please sign in to post repeated responses in this Open Room.', code: 'auth_required_for_repeat_response' },
+            { status: 401 }
+          );
+        }
+      }
       const guestRespRl = await checkRateLimitAsync(
         { key: `guest_resp_fp:${id}:${networkFingerprint}`, limit: 3, windowMs: 24 * 60 * 60_000 },
         env
@@ -224,7 +247,10 @@ export async function POST(
   }
 
   if (!res.ok) {
-    return NextResponse.json({ success: false, error: res.error }, { status: res.status });
+    return NextResponse.json(
+      { success: false, error: res.error, ...(res.code ? { code: res.code } : {}) },
+      { status: res.status }
+    );
   }
   const persistRes = await persistDatabaseNow(env);
   if (!persistRes.ok) {
@@ -233,7 +259,10 @@ export async function POST(
       { status: 503 }
     );
   }
-  const publicView = getPublicRoomView(id, { trackView: false });
+  const publicView = getPublicRoomView(id, {
+    trackView: false,
+    hasVoted: parsed.data.action === 'vote'
+  });
   const response = NextResponse.json({ success: true, data: publicView });
   if (!authUser && issuedCookieToken) {
     const isHttps = req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https';

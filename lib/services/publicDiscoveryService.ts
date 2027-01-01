@@ -638,11 +638,15 @@ export interface PublicWeeklyRecapData {
     focusSprintsCompleted?: number;
   };
   highlights: {
+    key: string;
     kind: 'contribution' | 'task' | 'badge' | 'goal' | 'project' | 'proof' | 'relay' | 'exchange' | 'sprint';
     title: string;
     date: string;
     href?: string;
+    hiddenFromPublic?: boolean;
   }[];
+  storyNote?: string;
+  hiddenKeys?: string[];
   hasActivity: boolean;
   passportUrl: string;
   achievementUrl: string;
@@ -701,7 +705,7 @@ export function buildPublicWeeklyRecapData(
   const weekRelaySubs = (db.relayChallenges || []).flatMap((ch) =>
     (ch.submissions || [])
       .filter((s) => s.userId === user.id && (isSelf || ch.scope === 'public') && inWeek(s.createdAt))
-      .map((s) => ({ challengeId: ch.id, title: ch.title, summary: s.summary, date: s.createdAt }))
+      .map((s) => ({ challengeId: ch.id, subId: s.id, title: ch.title, summary: s.summary, date: s.createdAt }))
   );
   const weekExchangesDone = (db.skillExchangeMatches || []).filter(
     (m) =>
@@ -724,57 +728,73 @@ export function buildPublicWeeklyRecapData(
   weekQotd.forEach((q) => activeCommIds.add(q.communityId));
   weekAcceptedOffers.forEach((o) => activeCommIds.add(o.communityId));
 
+  const hiddenSet = new Set<string>(
+    Array.isArray(user.privacy?.weeklyStoryHiddenKeys) ? user.privacy!.weeklyStoryHiddenKeys! : []
+  );
+
   const showCommunities = isSelf || user.privacy?.showCommunities !== false;
-  const highlights: PublicWeeklyRecapData['highlights'] = [
+  const rawHighlights: PublicWeeklyRecapData['highlights'] = [
     ...weekContribs.slice(0, 4).map((c) => ({
+      key: `contribution:${c.id}`,
       kind: 'contribution' as const,
       title: c.title,
       date: c.createdAt || '',
       href: `/c/${encodeURIComponent(c.id)}`
     })),
     ...weekTasks.slice(0, 3).map((t) => ({
+      key: `task:${t.id}`,
       kind: 'task' as const,
       title: t.title,
       date: t.createdAt || ''
     })),
     ...weekBadges.slice(0, 3).map((b) => ({
+      key: `badge:${b.id || b.badgeKey}`,
       kind: 'badge' as const,
       title: b.badgeKey.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()),
       date: b.awardedAt || ''
     })),
     ...weekProjects.slice(0, 3).map((p) => ({
+      key: `project:${p.id}`,
       kind: 'project' as const,
       title: p.title,
       date: p.updatedAt || p.createdAt || '',
       href: p.scope === 'public' ? `/project/${encodeURIComponent(p.id)}` : undefined
     })),
     ...weekProofs.slice(0, 3).map((sp) => ({
+      key: `proof:${sp.id}`,
       kind: 'proof' as const,
       title: sp.title,
       date: sp.updatedAt || sp.createdAt || '',
       href: sp.isPublic ? `/proof/${encodeURIComponent(sp.id)}` : undefined
     })),
     ...weekRelaySubs.slice(0, 2).map((rs) => ({
+      key: `relay:${rs.challengeId}:${rs.subId || rs.date}`,
       kind: 'relay' as const,
       title: rs.title,
       date: rs.date || '',
       href: `/relay/${encodeURIComponent(rs.challengeId)}`
     })),
     ...weekFocusSprints.slice(0, 2).map((fs) => ({
+      key: `sprint:${fs.id}`,
       kind: 'sprint' as const,
       title: fs.title,
       date: fs.outcomesByUser?.[user.id]?.completedAt || fs.startedAt || ''
     })),
     ...(isSelf
       ? weekGoalsDone.slice(0, 3).map((g) => ({
+          key: `goal:${g.id}`,
           kind: 'goal' as const,
           title: g.title,
           date: g.completedAt || g.updatedAt || ''
         }))
       : [])
-  ]
+  ];
+
+  const highlights = rawHighlights
+    .filter((h) => isSelf || !hiddenSet.has(h.key))
+    .map((h) => (isSelf ? { ...h, hiddenFromPublic: hiddenSet.has(h.key) } : h))
     .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
-    .slice(0, 12);
+    .slice(0, 16);
 
   const totalActions =
     weekTasks.length +
@@ -790,6 +810,8 @@ export function buildPublicWeeklyRecapData(
     weekExchangesDone.length +
     weekFocusSprints.length +
     (isSelf ? weekGoalsDone.length : 0);
+
+  const rawNote = typeof user.privacy?.weeklyStoryNote === 'string' ? user.privacy.weeklyStoryNote.trim() : '';
 
   return {
     userId: user.id,
@@ -815,6 +837,8 @@ export function buildPublicWeeklyRecapData(
       focusSprintsCompleted: weekFocusSprints.length
     },
     highlights,
+    ...(rawNote ? { storyNote: rawNote } : {}),
+    ...(isSelf ? { hiddenKeys: Array.from(hiddenSet) } : {}),
     hasActivity: totalActions > 0,
     passportUrl: `${appUrl}/p/${encodeURIComponent(user.id)}`,
     achievementUrl: `${appUrl}/achievement/${encodeURIComponent(user.id)}`,

@@ -31,7 +31,8 @@ import {
   Lock,
   LayoutGrid,
   Search,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Users
 } from 'lucide-react';
 
 export type WorkspaceMode = 'owner' | 'member' | 'modules' | 'billing' | 'privacy';
@@ -55,6 +56,9 @@ interface HeaderProps {
   // Workspace integration
   workspaceMode: WorkspaceMode;
   onSelectWorkspaceMode: (mode: WorkspaceMode) => void;
+  onOpenPersonalSpace?: () => void;
+  onOpenMyCommunities?: () => void;
+  activeMemberSubTab?: string;
   onSelectOwnerSection?: (section: 'operations' | 'connect') => void;
   // Real authenticated user
   authUser: User | null;
@@ -85,6 +89,9 @@ export const Header: React.FC<HeaderProps> = ({
   isRefreshing = false,
   workspaceMode,
   onSelectWorkspaceMode,
+  onOpenPersonalSpace,
+  onOpenMyCommunities,
+  activeMemberSubTab,
   onSelectOwnerSection,
   authUser,
   currentUserRole,
@@ -375,8 +382,37 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </Link>
 
-        {/* Zone 2: Clean Single-Row Role-Aware Navigation */}
+        {/* Zone 2: Three Primary Context Destinations + Secondary Workspace Links */}
         <nav className="hidden lg:flex items-center gap-1 rounded-xl border border-slate-800/80 bg-[#101724] p-1 text-xs font-medium text-slate-400">
+          <button
+            type="button"
+            onClick={() => (onOpenPersonalSpace ? onOpenPersonalSpace() : onSelectWorkspaceMode('member'))}
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'member' && activeMemberSubTab !== 'communities'
+                ? 'bg-indigo-600 text-white font-semibold'
+                : 'hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            <span>{isRtl ? 'المساحة الشخصية' : 'Personal Space'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => (onOpenMyCommunities ? onOpenMyCommunities() : onSelectWorkspaceMode('member'))}
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'member' && activeMemberSubTab === 'communities'
+                ? 'bg-indigo-600 text-white font-semibold'
+                : 'hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>
+              {isRtl ? 'مجتمعاتي' : 'My Communities'}
+              {joinedCommunities.length > 0 ? ` (${joinedCommunities.length})` : ''}
+            </span>
+          </button>
+
           {canOpenOwnerWorkspace && (
             <button
               type="button"
@@ -388,22 +424,14 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               <Shield className="h-3.5 w-3.5" />
-              <span>{isRtl ? 'مساحة المالك' : 'Owner'}</span>
+              <span>
+                {isRtl ? 'مساحات أديرها' : 'Workspaces I Manage'}
+                {ownedCommunities.length > 0 ? ` (${ownedCommunities.length})` : ''}
+              </span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => onSelectWorkspaceMode('member')}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
-              workspaceMode === 'member'
-                ? 'bg-indigo-600 text-white font-semibold'
-                : 'hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <UserCheck className="h-3.5 w-3.5" />
-            <span>{isRtl ? 'مساحة العضو' : 'Member'}</span>
-          </button>
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-slate-800" />
 
           <button
             type="button"
@@ -411,7 +439,7 @@ export const Header: React.FC<HeaderProps> = ({
               onSelectWorkspaceMode('modules');
               onSelectTab(activeTab || 'hub');
             }}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-3 whitespace-nowrap shrink-0 transition-colors ${
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 whitespace-nowrap shrink-0 transition-colors ${
               workspaceMode === 'modules'
                 ? 'bg-indigo-600 text-white font-semibold'
                 : 'hover:text-white hover:bg-slate-800/60'

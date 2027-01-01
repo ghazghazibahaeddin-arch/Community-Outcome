@@ -89,6 +89,10 @@ export interface NotificationPreferences {
   eventChanges: boolean;
   skillMatches: boolean;
   digestFrequency: 'instant' | 'daily' | 'weekly' | 'off';
+  quietHoursStart?: string; // e.g. '22:00' UTC/local HH:MM
+  quietHoursEnd?: string;   // e.g. '07:00'
+  groupSimilarEvents?: boolean;
+  remindersEnabled?: boolean;
 }
 
 export interface PrivacySettings {
@@ -103,6 +107,8 @@ export interface PrivacySettings {
   showActivity?: boolean;
   showContact?: boolean;
   showRecap?: boolean;
+  weeklyStoryNote?: string;
+  weeklyStoryHiddenKeys?: string[];
 }
 
 export interface MemberPassport {
@@ -1111,6 +1117,8 @@ export interface WorkspaceSummary {
   discordServersLimit: number;
   communitiesUsed: number;
   communitiesLimit: number;
+  freeWorkspacesUsedTotal?: number;
+  freeSlotsRemaining?: number;
   overFreeCap: {
     mam: boolean;
     telegramGroups: boolean;
@@ -1439,6 +1447,17 @@ export interface KudosRecord {
   createdAt: string;
 }
 
+export interface SmallWinRecord {
+  id: string;
+  communityId: string;
+  userId: string;
+  title: string;
+  domain: string;
+  context?: string;
+  linkedUrl?: string;
+  createdAt: string;
+}
+
 export type ChallengeMode = 'individual' | 'collective' | 'team';
 export type ChallengeSchedule = 'daily' | 'weekly' | 'monthly' | 'custom';
 export type ChallengeMetric =
@@ -1655,13 +1674,15 @@ export interface CommunityExperienceState {
   } | null;
   smallWins: Array<{
     id: string;
-    kind: 'contribution' | 'task' | 'badge' | 'kudos' | 'streak' | 'challenge';
+    kind: 'contribution' | 'task' | 'badge' | 'kudos' | 'streak' | 'challenge' | 'member_win';
     title: string;
     titleAr: string;
     subtitle: string;
     subtitleAr: string;
     userId: string;
     userName: string;
+    domain?: string;
+    linkedUrl?: string;
     timestamp: string;
   }>;
   communityMemory: Array<{

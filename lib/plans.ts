@@ -187,20 +187,40 @@ export interface PlanCatalogEntry {
  */
 export function getPlanCatalog(explicitEnv?: CloudflareEnv): Record<`${PlanCatalogPlatform}_${PlanTier}`, PlanCatalogEntry> {
   const env = getRuntimeEnv(explicitEnv);
-  const proPlanId = String(env.WHOP_PRO_PLAN_ID || '').trim() || getWhopProPlanId(env) || null;
-  const proProductId = String(env.WHOP_PRO_PRODUCT_ID || '').trim() || null;
-  const proVariantId = proPlanId;
+  const envAny = env as Record<string, string | undefined>;
+  const communityProPlanId = String(env.WHOP_PRO_PLAN_ID || '').trim() || getWhopProPlanId(env) || null;
+  const communityProProductId = String(env.WHOP_PRO_PRODUCT_ID || '').trim() || null;
+  // Separate platform products must ONLY be reported when explicitly configured in env.
+  // Do NOT fabricate independent Telegram/Discord Whop products from community-os-pro.
+  const telegramProPlanId = String(envAny.WHOP_TELEGRAM_PRO_PLAN_ID || '').trim() || null;
+  const discordProPlanId = String(envAny.WHOP_DISCORD_PRO_PLAN_ID || '').trim() || null;
+  const telegramProProductId = String(envAny.WHOP_TELEGRAM_PRO_PRODUCT_ID || '').trim() || null;
+  const discordProProductId = String(envAny.WHOP_DISCORD_PRO_PRODUCT_ID || '').trim() || null;
 
   const makeEntry = (platform: PlanCatalogPlatform, tier: PlanTier): PlanCatalogEntry => {
     const ent = PLAN_DEFINITIONS[tier];
     const isFree = tier === 'free';
+    const planId = isFree
+      ? null
+      : platform === 'telegram'
+        ? telegramProPlanId
+        : platform === 'discord'
+          ? discordProPlanId
+          : communityProPlanId;
+    const productId = isFree
+      ? null
+      : platform === 'telegram'
+        ? telegramProProductId
+        : platform === 'discord'
+          ? discordProProductId
+          : communityProProductId;
     return {
       catalogKey: `${platform}_${tier}`,
       platform,
       tier,
-      planId: isFree ? null : proPlanId,
-      productId: isFree ? null : proProductId,
-      variantId: isFree ? null : proVariantId,
+      planId,
+      productId,
+      variantId: planId,
       amount: isFree ? 0 : null,
       currency: isFree ? 'USD' : null,
       billingType: isFree ? 'unknown' : 'unknown',
@@ -238,4 +258,24 @@ export function getPlanCatalogEntry(
   const catalog = getPlanCatalog(explicitEnv);
   return catalog[`${platform}_${tier}`];
 }
+
+export function getHonestWhopCatalogMapping(explicitEnv?: CloudflareEnv) {
+  const catalog = getPlanCatalog(explicitEnv);
+  return (Object.values(catalog) as PlanCatalogEntry[]).map((entry) => ({
+    catalogKey: entry.catalogKey,
+    platform: entry.platform,
+    tier: entry.tier,
+    planId: entry.planId,
+    productId: entry.productId,
+    status:
+      entry.tier === 'free'
+        ? 'free_active'
+        : entry.planId
+          ? 'plan_id_set_price_requires_whop_api'
+          : 'not_configured',
+    priceSource: entry.priceSource,
+    amount: entry.amount
+  }));
+}
+
 

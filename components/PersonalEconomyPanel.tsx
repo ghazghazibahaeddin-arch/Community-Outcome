@@ -202,6 +202,42 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
     qualifiedReferralsRequired: number;
   } | null>(null);
 
+  const [extraMeta, setExtraMeta] = useState<{
+    personalWalletV2?: { totalBalance: number; buckets: { purchased: number; trial: number; promotional: number; referral: number } };
+    shareLinkSlots?: {
+      baseSlots: number;
+      extraSlots: number;
+      totalSlots: number;
+      usedSlots: number;
+      remainingSlots: number;
+      addonPackSlots: number;
+      addonPackCostCredits: number;
+      addonPackDays: number;
+      breakdown?: {
+        publicPassport: number;
+        weeklyStory: number;
+        publicProjects: number;
+        openRooms: number;
+        publicPortfolio: number;
+      };
+    };
+    creditPackCatalog?: Array<{ id: string; credits: number; proposedPriceUsd: number; billingType: string; checkoutStatus: string }>;
+    whopCreditPackReadiness?: Record<string, { configured: boolean; envVar: string }>;
+    personalRecurringReferrals?: {
+      requiredPerCycle: number;
+      rewardCreditsPerCycle: number;
+      validityDays: number;
+      qualifiedTotal: number;
+      pendingCount: number;
+      cyclesCompleted: number;
+      creditsEarnedTotal: number;
+      carryoverCount: number;
+      remainingToNextReward: number;
+      activeReferralBalance: number;
+      noCooldownBlockingCycles: boolean;
+    };
+  } | null>(null);
+
   const loadEconomy = useCallback(async () => {
     setLoading(true);
     try {
@@ -210,6 +246,13 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
       if (res.ok && json.economy) {
         const eco = json.economy as EconomyData;
         setData(eco);
+        setExtraMeta({
+          personalWalletV2: json.personalWalletV2,
+          shareLinkSlots: json.shareLinkSlots,
+          creditPackCatalog: json.creditPackCatalog,
+          whopCreditPackReadiness: json.whopCreditPackReadiness,
+          personalRecurringReferrals: json.personalRecurringReferrals
+        });
         setAdminLimitsDraft({
           activeOpenProjects: eco.limits.activeOpenProjects,
           newOpenRoomsPerMonth: eco.limits.newOpenRoomsPerMonth,
@@ -242,7 +285,13 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
   }, []);
 
   useEffect(() => {
-    void loadEconomy();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void loadEconomy();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [loadEconomy, currentUserId]);
 
   const requestOperationPreview = async (operationKey: string) => {
@@ -604,6 +653,168 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
             </div>
           </div>
 
+          {/* 4-Bucket Ledger + First-Time Trial + Share-Link Slots + Proposed Credit Packs */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  {isRtl ? 'تفصيل المحفظة الشخصية (4 مصادر)' : 'Personal Wallet Buckets (4 Sources)'}
+                </h4>
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={async () => {
+                    setBusyKey('claim_personal_trial');
+                    setNotice(null);
+                    try {
+                      const res = await fetch('/api/economy', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ action: 'claim_personal_trial' })
+                      });
+                      const json = await res.json();
+                      setNotice({
+                        type: res.ok && json.success ? 'ok' : 'err',
+                        text:
+                          res.ok && json.success
+                            ? isRtl
+                              ? 'تم تفعيل 20 رصيداً تجريبياً لمدة 14 يوماً!'
+                              : 'Claimed 20 Personal Trial Credits (14 days)!'
+                            : json.error || (isRtl ? 'التجربة مستخدمة مسبقاً.' : 'Trial already claimed.')
+                      });
+                      await loadEconomy();
+                    } finally {
+                      setBusyKey(null);
+                    }
+                  }}
+                  className="rounded-md border border-indigo-500/40 bg-indigo-600/20 hover:bg-indigo-600/30 px-2 py-1 text-[10px] font-semibold text-indigo-200 disabled:opacity-50"
+                >
+                  {isRtl ? 'تجربة 20 رصيداً (14 يوماً)' : 'Claim 20 Trial (14d)'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 flex justify-between">
+                  <span className="text-slate-400">{isRtl ? 'مشتراة' : 'Purchased'}</span>
+                  <span className="text-white">{extraMeta?.personalWalletV2?.buckets.purchased ?? 0}</span>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 flex justify-between">
+                  <span className="text-slate-400">{isRtl ? 'تجريبية' : 'Trial'}</span>
+                  <span className="text-sky-300">{extraMeta?.personalWalletV2?.buckets.trial ?? 0}</span>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 flex justify-between">
+                  <span className="text-slate-400">{isRtl ? 'ترويجية' : 'Promo'}</span>
+                  <span className="text-emerald-300">{extraMeta?.personalWalletV2?.buckets.promotional ?? 0}</span>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 flex justify-between">
+                  <span className="text-slate-400">{isRtl ? 'إحالات' : 'Referral'}</span>
+                  <span className="text-amber-300">{extraMeta?.personalWalletV2?.buckets.referral ?? 0}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  {isRtl ? 'خانات الروابط الشخصية النشطة' : 'Active Personal Share-Link Slots'}
+                </h4>
+                <span className="font-mono text-xs text-white">
+                  {extraMeta?.shareLinkSlots?.usedSlots ?? 0} / {extraMeta?.shareLinkSlots?.totalSlots ?? 5}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {isRtl
+                  ? 'المشاهدات والزيارات مجانية وغير محدودة. 5 خانات أساسية مجاناً، وتُفرض عند نشر روابط عامة جديدة.'
+                  : 'Link views are free & unlimited. 5 active personal slots included free and enforced when publishing new public links.'}
+              </p>
+              {extraMeta?.shareLinkSlots?.breakdown && (
+                <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-300">
+                  <span className="rounded border border-slate-800 bg-slate-900/70 px-1.5 py-0.5">
+                    {isRtl ? 'جواز' : 'Passport'}: {extraMeta.shareLinkSlots.breakdown.publicPassport}
+                  </span>
+                  <span className="rounded border border-slate-800 bg-slate-900/70 px-1.5 py-0.5">
+                    {isRtl ? 'قصة' : 'Story'}: {extraMeta.shareLinkSlots.breakdown.weeklyStory}
+                  </span>
+                  <span className="rounded border border-slate-800 bg-slate-900/70 px-1.5 py-0.5">
+                    {isRtl ? 'مشاريع' : 'Projects'}: {extraMeta.shareLinkSlots.breakdown.publicProjects}
+                  </span>
+                  <span className="rounded border border-slate-800 bg-slate-900/70 px-1.5 py-0.5">
+                    {isRtl ? 'غرف' : 'Rooms'}: {extraMeta.shareLinkSlots.breakdown.openRooms}
+                  </span>
+                  <span className="rounded border border-slate-800 bg-slate-900/70 px-1.5 py-0.5">
+                    {isRtl ? 'محفظة' : 'Portfolio'}: {extraMeta.shareLinkSlots.breakdown.publicPortfolio}
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={async () => {
+                  setBusyKey('buy_share_link_slots');
+                  setNotice(null);
+                  try {
+                    const res = await fetch('/api/economy', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      credentials: 'include',
+                      body: JSON.stringify({ action: 'buy_share_link_slots' })
+                    });
+                    const json = await res.json();
+                    setNotice({
+                      type: res.ok && json.success ? 'ok' : 'err',
+                      text:
+                        res.ok && json.success
+                          ? isRtl
+                            ? 'تمت إضافة 5 خانات روابط لمدة 30 يوماً (10 أرصدة).'
+                            : 'Added +5 share-link slots for 30 days (10 Credits).'
+                          : json.error || (isRtl ? 'الرصيد غير كافٍ.' : 'Insufficient credits.')
+                    });
+                    await loadEconomy();
+                  } finally {
+                    setBusyKey(null);
+                  }
+                }}
+                className="w-full rounded-md border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/30 py-1.5 text-[11px] font-semibold text-emerald-200 disabled:opacity-50"
+              >
+                {isRtl ? '+5 خانات إضافية (30 يوماً) — 10 أرصدة' : '+5 Extra Slots (30 days) — 10 Credits'}
+              </button>
+            </div>
+          </div>
+
+          {extraMeta?.creditPackCatalog && extraMeta.creditPackCatalog.length > 0 && (
+            <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/50 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  {isRtl ? 'باقات شراء أرصدة (لمرة واحدة — مقترحة)' : 'One-Time Credit Packs (Proposed)'}
+                </h4>
+                <span className="rounded border border-amber-500/40 bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                  {isRtl ? 'يتطلب إعداد Checkout على Whop' : 'Setup required on Whop Checkout'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                {extraMeta.creditPackCatalog.map((pack) => {
+                  const readiness = extraMeta.whopCreditPackReadiness?.[pack.id];
+                  const isReady = Boolean(readiness?.configured);
+                  return (
+                    <div key={pack.id} className="rounded-lg border border-slate-800 bg-slate-900/50 p-2.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-white">{pack.credits.toLocaleString()} {isRtl ? 'رصيد' : 'Credits'}</span>
+                        <span className="font-mono text-amber-300">${pack.proposedPriceUsd.toFixed(2)}</span>
+                      </div>
+                      <div className={`text-[10px] font-mono ${isReady ? 'text-emerald-300' : 'text-amber-300/80'}`}>
+                        {isReady
+                          ? isRtl ? 'خطة Whop مهيأة' : 'Whop plan configured'
+                          : isRtl
+                            ? `غير متاح للشراء (${readiness?.envVar || 'WHOP_CREDIT_PACK_*_PLAN_ID'} غير مضبوط)`
+                            : `Unavailable (${readiness?.envVar || 'WHOP_CREDIT_PACK_*_PLAN_ID'} missing)`}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Credit Batches (FIFO per-batch expiry tracking) */}
           {data.wallet.batches && data.wallet.batches.length > 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
@@ -819,35 +1030,95 @@ export const PersonalEconomyPanel: React.FC<PersonalEconomyPanelProps> = ({ lang
       {/* TAB 3: REFERRAL REWARDS */}
       {activeTab === 'referrals' && (
         <div className="space-y-4">
+          {extraMeta?.personalRecurringReferrals && (() => {
+            const rr = extraMeta.personalRecurringReferrals;
+            const cyclePct = Math.min(100, Math.round(((rr.carryoverCount % rr.requiredPerCycle) / rr.requiredPerCycle) * 100));
+            return (
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold text-emerald-200 flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-emerald-400" />
+                      {isRtl
+                        ? `الإحالات المتكررة التراكمية: كل ${rr.requiredPerCycle} مؤهلين → ${rr.rewardCreditsPerCycle} رصيد`
+                        : `Cumulative Recurring Referrals: every ${rr.requiredPerCycle} qualified → ${rr.rewardCreditsPerCycle} Credits`}
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      {isRtl
+                        ? `صلاحية ${rr.validityDays} يوماً · بدون فترة تبريد تمنع الدورات التالية · الفائض يُحفظ تلقائياً للدورة القادمة · مخصصة للمحفظة الشخصية فقط.`
+                        : `${rr.validityDays}-day validity · No cooldown blocking next cycles · Overflow carries forward automatically · Personal Wallet only.`}
+                    </p>
+                  </div>
+                  <span className="font-mono text-sm font-bold text-emerald-300">
+                    {rr.carryoverCount % rr.requiredPerCycle} / {rr.requiredPerCycle}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div className="h-full bg-emerald-400 transition-all" style={{ width: `${cyclePct}%` }} />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                    <div className="text-slate-400">{isRtl ? 'إجمالي المؤهلين' : 'Qualified Total'}</div>
+                    <div className="font-mono font-bold text-white">{rr.qualifiedTotal}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                    <div className="text-slate-400">{isRtl ? 'الدورات المكتملة' : 'Cycles Completed'}</div>
+                    <div className="font-mono font-bold text-emerald-300">{rr.cyclesCompleted}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                    <div className="text-slate-400">{isRtl ? 'الرصيد المكتسب' : 'Credits Earned'}</div>
+                    <div className="font-mono font-bold text-emerald-300">{rr.creditsEarnedTotal} Cr</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                    <div className="text-slate-400">{isRtl ? 'الرصيد المتاح حالياً' : 'Active Ref Balance'}</div>
+                    <div className="font-mono font-bold text-white">{rr.activeReferralBalance} Cr</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                  <span>
+                    {isRtl
+                      ? `الفائض المحفوظ للدورة التالية: ${rr.carryoverCount} / ${rr.requiredPerCycle}`
+                      : `Carryover preserved: ${rr.carryoverCount} / ${rr.requiredPerCycle}`}
+                  </span>
+                  <span>
+                    {isRtl
+                      ? `المتبقي للمكافأة القادمة: ${rr.remainingToNextReward}`
+                      : `Remaining to next reward: ${rr.remainingToNextReward}`}
+                  </span>
+                  <span>
+                    {isRtl
+                      ? `قيد الانتظار: ${rr.pendingCount}`
+                      : `Pending: ${rr.pendingCount}`}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-sm font-bold text-white flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-amber-400" />
+                <div className="text-xs font-bold text-slate-200 flex items-center gap-2">
+                  <Zap className="w-3.5 h-3.5 text-amber-400" />
                   {isRtl
-                    ? `ادعُ ${data.referrals.requiredCount} أصدقاء مؤهلين → ${data.referrals.rewardBoostDays} أيام Personal Boost + ${data.referrals.rewardCredits} رصيد`
-                    : `Invite ${data.referrals.requiredCount} qualified friends → ${data.referrals.rewardBoostDays} days Personal Boost + ${data.referrals.rewardCredits} promo credits`}
+                    ? 'حالة صلاحية Personal Boost (للميزات الشخصية المتقدمة)'
+                    : 'Personal Boost Entitlement Status (for Advanced Personal Ops)'}
                 </div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   {isRtl
-                    ? `حد إنفاق يومي ${data.referrals.boostDailyCreditLimit} رصيد/يوم · فترة انتظار ${data.referrals.cooldownDays} يوماً · بدون بطاقة · لا يمنح اشتراك مجتمع Pro.`
-                    : `${data.referrals.boostDailyCreditLimit} promo credits/day spend cap · ${data.referrals.cooldownDays}-day cooldown · No card required · Never grants Workspace Pro.`}
+                    ? `حد إنفاق ترويجي ${data.referrals.boostDailyCreditLimit} رصيد/يوم · لا يمنح اشتراك مجتمع Pro أبداً · الرصيد وحده لا يتجاوز متطلب الصلاحية.`
+                    : `${data.referrals.boostDailyCreditLimit} promo credits/day cap · Never grants Workspace Pro · Credits alone do not bypass entitlement gating.`}
                 </p>
               </div>
-              <span className="font-mono text-sm font-bold text-amber-300">
+              <span className="font-mono text-xs font-bold text-amber-300">
                 {data.referrals.qualifiedCount} / {data.referrals.requiredCount}
               </span>
             </div>
-            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+            <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
               <div className="h-full bg-amber-400 transition-all" style={{ width: `${refPct}%` }} />
             </div>
             <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
-              <span>{isRtl ? `المتبقي: ${data.referrals.remainingToReward}` : `Remaining: ${data.referrals.remainingToReward}`}</span>
-              {data.referrals.cooldownUntil && (
-                <span className="text-amber-300">
-                  {isRtl ? `فترة الانتظار حتى: ${data.referrals.cooldownUntil.slice(0, 10)}` : `Cooldown until: ${data.referrals.cooldownUntil.slice(0, 10)}`}
-                </span>
-              )}
+              <span>{isRtl ? `المتبقي لتفعيل Boost: ${data.referrals.remainingToReward}` : `Remaining for Boost: ${data.referrals.remainingToReward}`}</span>
               {data.referrals.activeBoost && (
                 <span className="text-emerald-300">
                   {isRtl

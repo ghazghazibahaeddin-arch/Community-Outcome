@@ -33,12 +33,19 @@ export function RecapPublicClient({
   const isRtl = lang === 'ar';
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('cos_lang');
-      if (saved === 'ar' || saved === 'en') setLang(saved);
-    } catch {
-      // ignore
-    }
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const saved = localStorage.getItem('cos_lang');
+        if (saved === 'ar' || saved === 'en') setLang(saved);
+      } catch {
+        // ignore
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {

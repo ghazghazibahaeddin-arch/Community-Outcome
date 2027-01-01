@@ -91,6 +91,7 @@ import {
   QuestionPrompt,
   QuestionResponse,
   KudosRecord,
+  SmallWinRecord,
   CommunityChallenge,
   ChallengeParticipant,
   CommunityTeam,
@@ -120,7 +121,10 @@ import {
   CreditTransaction,
   PersonalBoostRecord,
   QualifiedReferralRecord,
-  PersonalStorageFileMeta
+  PersonalStorageFileMeta,
+  WorkspaceProTrialRecord,
+  ShareLinkSlotAddon,
+  PromoPostSubmission
 } from '../types';
 
 export interface DatabaseSchema {
@@ -170,6 +174,9 @@ export interface DatabaseSchema {
   personalBoosts?: PersonalBoostRecord[];
   qualifiedReferrals?: QualifiedReferralRecord[];
   personalStorageFiles?: PersonalStorageFileMeta[];
+  workspaceProTrials?: WorkspaceProTrialRecord[];
+  shareLinkSlotAddons?: ShareLinkSlotAddon[];
+  promoPostSubmissions?: PromoPostSubmission[];
   knowledge: KnowledgeArticle[];
   sourceCards: TrustedSourceCard[];
   links: CommunityLink[];
@@ -203,8 +210,53 @@ export interface DatabaseSchema {
   qotdPrompts?: QuestionPrompt[];
   qotdResponses?: QuestionResponse[];
   kudosRecords?: KudosRecord[];
+  smallWinRecords?: SmallWinRecord[];
   communityChallenges?: CommunityChallenge[];
   challengeParticipants?: ChallengeParticipant[];
+  proMatchingRules?: Array<{
+    id: string;
+    communityId: string;
+    name: string;
+    minScore: number;
+    requiredTags: string[];
+    preferredHelpTypes: string[];
+    autoPrioritizeUrgent: boolean;
+    maxSuggestions: number;
+    active: boolean;
+    createdBy: string;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  proDisputeSlaItems?: Array<{
+    id: string;
+    communityId: string;
+    sourceType: 'contribution_dispute' | 'exchange_dispute' | 'manual';
+    sourceId: string;
+    title: string;
+    summary: string;
+    severity: 'normal' | 'high' | 'critical';
+    status: 'open' | 'investigating' | 'escalated' | 'resolved';
+    slaHours: number;
+    dueAt: string;
+    assignedReviewerId?: string;
+    resolutionNote?: string;
+    createdBy: string;
+    createdAt: string;
+    updatedAt: string;
+    resolvedAt?: string;
+    history: Array<{ timestamp: string; actorId: string; action: string; note?: string }>;
+  }>;
+  proExports?: Array<{
+    id: string;
+    communityId: string;
+    exportType: 'trustgraph' | 'audit_compliance';
+    format: 'json' | 'csv';
+    recordCount: number;
+    checksumSha256: string;
+    filters?: Record<string, string>;
+    createdBy: string;
+    createdAt: string;
+  }>;
   communityTeams?: CommunityTeam[];
   customBadges?: CustomBadgeDefinition[];
   earnedBadges?: EarnedBadge[];
@@ -1524,6 +1576,9 @@ function getInitialSeedData(): DatabaseSchema {
     personalBoosts: [],
     qualifiedReferrals: [],
     personalStorageFiles: [],
+    workspaceProTrials: [],
+    shareLinkSlotAddons: [],
+    promoPostSubmissions: [],
     knowledge,
     sourceCards,
     links,
@@ -1568,6 +1623,7 @@ function getInitialSeedData(): DatabaseSchema {
     qotdPrompts: [],
     qotdResponses: [],
     kudosRecords: [],
+    smallWinRecords: [],
     communityChallenges: [],
     challengeParticipants: [],
     communityTeams: [],
@@ -1632,6 +1688,9 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     personalBoosts: [],
     qualifiedReferrals: [],
     personalStorageFiles: [],
+    workspaceProTrials: [],
+    shareLinkSlotAddons: [],
+    promoPostSubmissions: [],
     knowledge: [],
     sourceCards: [],
     links: [],
@@ -1665,6 +1724,7 @@ export function getEmptyProductionSchema(): DatabaseSchema {
     qotdPrompts: [],
     qotdResponses: [],
     kudosRecords: [],
+    smallWinRecords: [],
     communityChallenges: [],
     challengeParticipants: [],
     communityTeams: [],
@@ -1989,6 +2049,9 @@ export async function ensureDatabaseHydrated(
         if (remote.personalBoosts?.length) db.personalBoosts = mergeById(db.personalBoosts || [], remote.personalBoosts, 'id');
         if (remote.qualifiedReferrals?.length) db.qualifiedReferrals = mergeById(db.qualifiedReferrals || [], remote.qualifiedReferrals, 'id');
         if (remote.personalStorageFiles?.length) db.personalStorageFiles = mergeById(db.personalStorageFiles || [], remote.personalStorageFiles, 'id');
+        if (remote.workspaceProTrials?.length) db.workspaceProTrials = mergeById(db.workspaceProTrials || [], remote.workspaceProTrials, 'id');
+        if (remote.shareLinkSlotAddons?.length) db.shareLinkSlotAddons = mergeById(db.shareLinkSlotAddons || [], remote.shareLinkSlotAddons, 'id');
+        if (remote.promoPostSubmissions?.length) db.promoPostSubmissions = mergeById(db.promoPostSubmissions || [], remote.promoPostSubmissions, 'id');
         if (remote.knowledge?.length) db.knowledge = mergeById(db.knowledge, remote.knowledge, 'id');
         if (remote.sourceCards?.length) db.sourceCards = mergeById(db.sourceCards, remote.sourceCards, 'id');
         if (remote.links?.length) db.links = mergeById(db.links, remote.links, 'id');
@@ -2152,6 +2215,7 @@ export function getDatabase(): DatabaseSchema {
     if (!db.qotdPrompts) db.qotdPrompts = [];
     if (!db.qotdResponses) db.qotdResponses = [];
     if (!db.kudosRecords) db.kudosRecords = [];
+    if (!db.smallWinRecords) db.smallWinRecords = [];
     if (!db.communityChallenges) db.communityChallenges = [];
     if (!db.challengeParticipants) db.challengeParticipants = [];
     if (!db.communityTeams) db.communityTeams = [];
@@ -2640,6 +2704,7 @@ export const dbOperations = {
       digestFrequency: 'instant'
     };
     const allowedDigest = ['instant', 'daily', 'weekly', 'off'];
+    const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
     const merged: NotificationPreferences = {
       replies: typeof prefs.replies === 'boolean' ? prefs.replies : (user.notificationPreferences?.replies ?? defaults.replies),
       offerAccepted: typeof prefs.offerAccepted === 'boolean' ? prefs.offerAccepted : (user.notificationPreferences?.offerAccepted ?? defaults.offerAccepted),
@@ -2649,7 +2714,23 @@ export const dbOperations = {
       skillMatches: typeof prefs.skillMatches === 'boolean' ? prefs.skillMatches : (user.notificationPreferences?.skillMatches ?? defaults.skillMatches),
       digestFrequency: prefs.digestFrequency && allowedDigest.includes(prefs.digestFrequency)
         ? prefs.digestFrequency
-        : (user.notificationPreferences?.digestFrequency ?? defaults.digestFrequency)
+        : (user.notificationPreferences?.digestFrequency ?? defaults.digestFrequency),
+      quietHoursStart: prefs.quietHoursStart === ''
+        ? undefined
+        : (typeof prefs.quietHoursStart === 'string' && hhmm.test(prefs.quietHoursStart)
+            ? prefs.quietHoursStart
+            : user.notificationPreferences?.quietHoursStart),
+      quietHoursEnd: prefs.quietHoursEnd === ''
+        ? undefined
+        : (typeof prefs.quietHoursEnd === 'string' && hhmm.test(prefs.quietHoursEnd)
+            ? prefs.quietHoursEnd
+            : user.notificationPreferences?.quietHoursEnd),
+      groupSimilarEvents: typeof prefs.groupSimilarEvents === 'boolean'
+        ? prefs.groupSimilarEvents
+        : (user.notificationPreferences?.groupSimilarEvents ?? true),
+      remindersEnabled: typeof prefs.remindersEnabled === 'boolean'
+        ? prefs.remindersEnabled
+        : (user.notificationPreferences?.remindersEnabled ?? true)
     };
     user.notificationPreferences = merged;
     saveDatabase(db);
@@ -4849,6 +4930,7 @@ export const dbOperations = {
     db.qotdPrompts = (db.qotdPrompts || []).filter((q) => q.communityId !== targetId);
     db.qotdResponses = (db.qotdResponses || []).filter((q) => q.communityId !== targetId);
     db.kudosRecords = (db.kudosRecords || []).filter((k) => k.communityId !== targetId);
+    db.smallWinRecords = (db.smallWinRecords || []).filter((w) => w.communityId !== targetId);
     db.communityChallenges = (db.communityChallenges || []).filter((c) => c.communityId !== targetId);
     db.challengeParticipants = (db.challengeParticipants || []).filter((c) => c.communityId !== targetId);
     db.communityTeams = (db.communityTeams || []).filter((t) => t.communityId !== targetId);
